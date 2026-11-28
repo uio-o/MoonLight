@@ -533,7 +533,7 @@ mod tests {
         channel_kind.kind = CHANNEL_PROBE_KIND_CHANNEL.to_string();
         channel_kind.model_name = None;
         assert!(!channel_kind.scope_key().contains("model-a"));
-        assert!(channel_kind.is_model_kind() == false);
+        assert!(!channel_kind.is_model_kind());
     }
 
     #[test]
@@ -594,19 +594,25 @@ mod tests {
         assert!(ChannelProbeTargetPatch::default().is_empty());
         assert!(ChannelProbeTargetPatch::default().validate().is_ok());
 
-        let mut bad = ChannelProbeTargetPatch::default();
-        bad.offset_minutes = Some(60);
+        let bad = ChannelProbeTargetPatch {
+            offset_minutes: Some(60),
+            ..Default::default()
+        };
         assert!(bad.validate().is_err());
 
-        let mut bad_freq = ChannelProbeTargetPatch::default();
-        bad_freq.freq = Some("fortnight".to_string());
+        let bad_freq = ChannelProbeTargetPatch {
+            freq: Some("fortnight".to_string()),
+            ..Default::default()
+        };
         assert!(
             bad_freq.validate().is_ok(),
             "freq vocabulary lives in cadence.rs"
         );
 
-        let mut zero = ChannelProbeTargetPatch::default();
-        zero.interval_n = Some(0);
+        let zero = ChannelProbeTargetPatch {
+            interval_n: Some(0),
+            ..Default::default()
+        };
         assert!(zero.validate().is_err());
     }
 
@@ -616,21 +622,27 @@ mod tests {
         // non-empty and non-control" check, reaches Postgres, and comes back as
         // `value too long for type character varying(8)` — a 500 with a raw
         // database message instead of a 400 naming the field.
-        let mut long_freq = ChannelProbeTargetPatch::default();
-        long_freq.freq = Some("f".repeat(33));
+        let long_freq = ChannelProbeTargetPatch {
+            freq: Some("f".repeat(33)),
+            ..Default::default()
+        };
         assert!(
             long_freq.validate().is_err(),
             "an over-long freq must be rejected before it reaches SQL"
         );
 
-        let mut long_week_days = ChannelProbeTargetPatch::default();
-        long_week_days.week_days = Some("1,".repeat(20));
+        let long_week_days = ChannelProbeTargetPatch {
+            week_days: Some("1,".repeat(20)),
+            ..Default::default()
+        };
         assert!(long_week_days.validate().is_err());
 
         // The longest legitimate value still fits: seven ISO weekdays as a
         // comma-separated list is 13 bytes.
-        let mut legal = ChannelProbeTargetPatch::default();
-        legal.week_days = Some("1,2,3,4,5,6,7".to_string());
+        let legal = ChannelProbeTargetPatch {
+            week_days: Some("1,2,3,4,5,6,7".to_string()),
+            ..Default::default()
+        };
         assert!(legal.validate().is_ok());
     }
 
