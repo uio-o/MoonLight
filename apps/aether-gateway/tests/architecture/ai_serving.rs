@@ -5024,13 +5024,14 @@ fn retired_api_format_occurrences_are_whitelisted() {
         "crates/aether-ai/formats/src/formats/id.rs",
         "crates/aether-ai/formats/src/formats/matrix.rs",
         "crates/aether-ai/formats/src/formats/registry.rs",
+        "crates/aether-ai/metadata/src/id.rs",
         "crates/aether-data/runtime/src/migrate.rs",
         "crates/aether-data/runtime/src/lifecycle/migrate/tests.rs",
         "crates/aether-data/runtime/src/lifecycle/migrate/tests/policy_nulls.rs",
         "crates/aether-usage/runtime/src/report.rs",
         "frontend/src/api/endpoints/types/__tests__/api-format.spec.ts",
-        "frontend/src/views/admin/module-management/modelDirectivesConfig.ts",
-        "frontend/src/views/admin/module-management/__tests__/modelDirectivesConfig.spec.ts",
+        "frontend/src/features/model-directives/modelDirectivesConfig.ts",
+        "frontend/src/features/model-directives/__tests__/modelDirectivesConfig.spec.ts",
     ];
     let allowed = allowed_paths
         .into_iter()

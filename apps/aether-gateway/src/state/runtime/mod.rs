@@ -13,6 +13,7 @@ mod auth;
 mod background_tasks;
 mod billing;
 mod candidate_queries;
+mod channel_probe;
 mod gemini_files;
 mod monitoring;
 mod payments;

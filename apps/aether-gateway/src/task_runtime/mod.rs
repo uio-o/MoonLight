@@ -55,6 +55,11 @@ pub(crate) const TASK_KEY_STATS_HOURLY_AGG: &str = "maintenance.stats.hourly.agg
 pub(crate) const TASK_KEY_USAGE_SYNC_REPORT: &str = "usage.sync.report";
 pub(crate) const TASK_KEY_PROVIDER_OAUTH_ACCOUNT_REFRESH: &str = "provider.oauth.account.refresh";
 pub(crate) const TASK_KEY_PROVIDER_BALANCE_REFRESH: &str = "provider.ops.balance.refresh";
+/// One worker for all channel probe kinds. The four schedules were designed as
+/// independent, but they share one scan loop and one concurrency budget, and
+/// splitting them into four workers would mean four catalog reads per tick for
+/// no benefit — the cadence is per target, not per worker.
+pub(crate) const TASK_KEY_CHANNEL_PROBE: &str = "channel.probe.worker";
 const PROVIDER_DELETE_LOCK_TTL_SECS: u64 = 60 * 60 * 6;
 
 const RETRY_ONCE: RetryPolicy = RetryPolicy { max_attempts: 1 };
@@ -265,6 +270,14 @@ const TASK_DEFINITIONS: &[TaskDefinition] = &[
     ),
     TaskDefinition::new(
         TASK_KEY_POOL_QUOTA_PROBE,
+        TaskKind::Scheduled,
+        "interval",
+        true,
+        true,
+        RETRY_ONCE,
+    ),
+    TaskDefinition::new(
+        TASK_KEY_CHANNEL_PROBE,
         TaskKind::Scheduled,
         "interval",
         true,

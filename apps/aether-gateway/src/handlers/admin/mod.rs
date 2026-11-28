@@ -1,6 +1,7 @@
 mod announcements;
 pub(super) mod auth;
 mod billing;
+mod channel_probe;
 pub(super) mod endpoint;
 pub(super) mod features;
 mod model;

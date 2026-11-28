@@ -64,6 +64,11 @@ export const adminRoutes: RouteRecordRaw[] = [
         component: view(() => import('@/views/admin/PoolManagement.vue'))
       },
       {
+        path: 'channel-probe',
+        name: 'ChannelProbe',
+        component: view(() => import('@/views/admin/ChannelProbeView.vue'))
+      },
+      {
         path: 'models',
         name: 'ModelManagement',
         component: view(() => import('@/views/admin/ModelManagement.vue'))

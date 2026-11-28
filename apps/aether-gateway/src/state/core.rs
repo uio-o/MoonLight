@@ -54,6 +54,7 @@ use super::super::router::RequestAdmissionError;
 use super::super::{control::GatewayControlDecision, error::GatewayError};
 use super::super::{provider_transport, usage};
 
+use crate::channel_probe::spawn_channel_probe_worker;
 use crate::cli_client_profile::{
     spawn_worker as spawn_cli_client_profile_worker, CLAUDE_CODE_CLI_PROFILE, CLI_PROFILES,
     CODEX_CLI_PROFILE, XAI_CLI_PROFILE,
@@ -2332,6 +2333,10 @@ impl AppState {
         supervise_worker(
             crate::task_runtime::TASK_KEY_POOL_QUOTA_PROBE,
             spawn_pool_quota_probe_worker(background_state.clone()),
+        );
+        supervise_worker(
+            crate::task_runtime::TASK_KEY_CHANNEL_PROBE,
+            spawn_channel_probe_worker(background_state.clone()),
         );
         supervise_worker(
             crate::task_runtime::TASK_KEY_STATS_HOURLY_AGG,

@@ -11,6 +11,7 @@ use crate::repository::background_tasks::BackgroundTaskReadRepository;
 use crate::repository::billing::BillingReadRepository;
 use crate::repository::candidate_selection::MinimalCandidateSelectionReadRepository;
 use crate::repository::candidates::RequestCandidateReadRepository;
+use crate::repository::channel_probe::ChannelProbeTargetReadRepository;
 use crate::repository::gemini_file_mappings::GeminiFileMappingReadRepository;
 use crate::repository::global_models::GlobalModelReadRepository;
 use crate::repository::management_tokens::ManagementTokenReadRepository;
@@ -35,6 +36,7 @@ pub struct DataReadRepositories {
     background_tasks: Option<Arc<dyn BackgroundTaskReadRepository>>,
     billing: Option<Arc<dyn BillingReadRepository>>,
     gemini_file_mappings: Option<Arc<dyn GeminiFileMappingReadRepository>>,
+    channel_probe_targets: Option<Arc<dyn ChannelProbeTargetReadRepository>>,
     global_models: Option<Arc<dyn GlobalModelReadRepository>>,
     management_tokens: Option<Arc<dyn ManagementTokenReadRepository>>,
     oauth_providers: Option<Arc<dyn OAuthProviderReadRepository>>,
@@ -64,6 +66,10 @@ impl fmt::Debug for DataReadRepositories {
             .field(
                 "has_gemini_file_mappings",
                 &self.gemini_file_mappings.is_some(),
+            )
+            .field(
+                "has_channel_probe_targets",
+                &self.channel_probe_targets.is_some(),
             )
             .field("has_global_models", &self.global_models.is_some())
             .field("has_management_tokens", &self.management_tokens.is_some())
@@ -126,6 +132,11 @@ impl DataReadRepositories {
             self.gemini_file_mappings = Some(PostgresBackend::gemini_file_mapping_read_repository(
                 backend,
             ));
+        }
+        if self.channel_probe_targets.is_none() {
+            self.channel_probe_targets = Some(
+                PostgresBackend::channel_probe_target_read_repository(backend),
+            );
         }
         if self.global_models.is_none() {
             self.global_models = Some(PostgresBackend::global_model_read_repository(backend));
@@ -214,6 +225,10 @@ impl DataReadRepositories {
         self.gemini_file_mappings.clone()
     }
 
+    pub fn channel_probe_targets(&self) -> Option<Arc<dyn ChannelProbeTargetReadRepository>> {
+        self.channel_probe_targets.clone()
+    }
+
     pub fn global_models(&self) -> Option<Arc<dyn GlobalModelReadRepository>> {
         self.global_models.clone()
     }
@@ -284,6 +299,7 @@ impl DataReadRepositories {
             || self.background_tasks.is_some()
             || self.billing.is_some()
             || self.gemini_file_mappings.is_some()
+            || self.channel_probe_targets.is_some()
             || self.global_models.is_some()
             || self.management_tokens.is_some()
             || self.oauth_providers.is_some()

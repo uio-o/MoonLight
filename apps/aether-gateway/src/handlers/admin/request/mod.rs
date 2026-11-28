@@ -1,6 +1,7 @@
 mod auth;
 mod billing;
 mod capabilities;
+mod channel_probe;
 mod context;
 mod endpoint;
 mod features;

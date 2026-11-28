@@ -68,6 +68,9 @@ pub(crate) use aether_ai_formats::api::{
     OPENAI_VIDEO_CONTENT_PLAN_KIND, OPENAI_VIDEO_DELETE_SYNC_PLAN_KIND,
     OPENAI_VIDEO_REMIX_SYNC_PLAN_KIND,
 };
+/// SSE record framing re-exported for the execution-runtime stream reader, which
+/// must reach the formats crate through this seam rather than naming it directly.
+pub(crate) use aether_ai_formats::formats::shared::sse::SseRecordReader;
 pub(crate) use aether_ai_formats::protocol::stream::CanonicalUsage as StreamingCanonicalUsage;
 /// Codex client identity accessors re-exported for out-of-crate probe binaries,
 /// which must reach the runtime profile through this seam.

@@ -1,6 +1,6 @@
 use super::{
-    announcements, auth, billing, endpoint, features, model, observability, provider, referrals,
-    request, routing, system, users,
+    announcements, auth, billing, channel_probe, endpoint, features, model, observability,
+    provider, referrals, request, routing, system, users,
 };
 
 pub(crate) async fn maybe_build_local_admin_response(
@@ -21,6 +21,20 @@ pub(crate) async fn maybe_build_local_admin_response(
     }
 
     if let Some(response) = routing::maybe_build_local_admin_routing_response(request).await? {
+        return Ok(Some(response));
+    }
+
+    // Placed to mirror the classification chain in `control/route/admin.rs`:
+    // the probe family is tested after the routing families and before the
+    // provider-ops families, so a handler order that differs would only be
+    // confusing.
+    if let Some(response) = channel_probe::maybe_build_local_admin_channel_probe_response(
+        &request.state(),
+        &request.request_context(),
+        request.request_body(),
+    )
+    .await?
+    {
         return Ok(Some(response));
     }
 

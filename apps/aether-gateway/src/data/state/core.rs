@@ -415,6 +415,9 @@ impl GatewayDataState {
                 background_task_writer: None,
                 gemini_file_mapping_reader: None,
                 gemini_file_mapping_writer: None,
+                channel_probe_target_reader: None,
+                channel_probe_target_writer: None,
+                channel_probe_run_repository: None,
                 global_model_reader: None,
                 global_model_writer: None,
                 minimal_candidate_selection_reader: None,
@@ -508,6 +511,9 @@ impl GatewayDataState {
         let usage_writer = backends.write().usage();
         let user_telegram_binding_reader = backends.read().user_telegram_bindings();
         let user_telegram_binding_writer = backends.write().user_telegram_bindings();
+        let channel_probe_target_reader = backends.read().channel_probe_targets();
+        let channel_probe_target_writer = backends.write().channel_probe_targets();
+        let channel_probe_run_repository = backends.write().channel_probe_runs();
         let user_reader = backends.read().users();
         let usage_worker_queue = None;
         let video_task_reader = backends.read().video_tasks();
@@ -553,6 +559,9 @@ impl GatewayDataState {
             usage_writer,
             user_telegram_binding_reader,
             user_telegram_binding_writer,
+            channel_probe_target_reader,
+            channel_probe_target_writer,
+            channel_probe_run_repository,
             user_reader,
             user_preferences: None,
             usage_worker_queue,
@@ -775,6 +784,18 @@ impl GatewayDataState {
 
     pub(crate) fn has_user_telegram_binding_writer(&self) -> bool {
         self.user_telegram_binding_writer.is_some()
+    }
+
+    pub(crate) fn has_channel_probe_target_reader(&self) -> bool {
+        self.channel_probe_target_reader.is_some()
+    }
+
+    pub(crate) fn has_channel_probe_target_writer(&self) -> bool {
+        self.channel_probe_target_writer.is_some()
+    }
+
+    pub(crate) fn has_channel_probe_run_repository(&self) -> bool {
+        self.channel_probe_run_repository.is_some()
     }
 
     pub(crate) fn has_usage_counter_flush_backend(&self) -> bool {

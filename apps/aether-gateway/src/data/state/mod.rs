@@ -30,6 +30,9 @@ use aether_data::repository::auth_modules::{
     AuthModuleReadRepository, AuthModuleWriteRepository, CompareAndSwapLdapConfigResult,
     LdapBindPasswordUpdate, StoredLdapModuleConfig, StoredOAuthProviderModuleConfig,
 };
+use aether_data::repository::channel_probe::{
+    ChannelProbeRunRepository, ChannelProbeTargetReadRepository, ChannelProbeTargetWriteRepository,
+};
 use aether_data::repository::gemini_file_mappings::{
     GeminiFileMappingListQuery, GeminiFileMappingReadRepository, GeminiFileMappingStats,
     GeminiFileMappingWriteRepository, StoredGeminiFileMapping, StoredGeminiFileMappingListPage,
@@ -193,6 +196,9 @@ pub(crate) struct GatewayDataState {
     background_task_writer: Option<Arc<dyn BackgroundTaskWriteRepository>>,
     gemini_file_mapping_reader: Option<Arc<dyn GeminiFileMappingReadRepository>>,
     gemini_file_mapping_writer: Option<Arc<dyn GeminiFileMappingWriteRepository>>,
+    channel_probe_target_reader: Option<Arc<dyn ChannelProbeTargetReadRepository>>,
+    channel_probe_target_writer: Option<Arc<dyn ChannelProbeTargetWriteRepository>>,
+    channel_probe_run_repository: Option<Arc<dyn ChannelProbeRunRepository>>,
     global_model_reader: Option<Arc<dyn GlobalModelReadRepository>>,
     global_model_writer: Option<Arc<dyn GlobalModelWriteRepository>>,
     minimal_candidate_selection_reader: Option<Arc<dyn MinimalCandidateSelectionReadRepository>>,
@@ -332,6 +338,18 @@ impl fmt::Debug for GatewayDataState {
                 &self.gemini_file_mapping_writer.is_some(),
             )
             .field(
+                "has_channel_probe_target_reader",
+                &self.channel_probe_target_reader.is_some(),
+            )
+            .field(
+                "has_channel_probe_target_writer",
+                &self.channel_probe_target_writer.is_some(),
+            )
+            .field(
+                "has_channel_probe_run_repository",
+                &self.channel_probe_run_repository.is_some(),
+            )
+            .field(
                 "has_global_model_reader",
                 &self.global_model_reader.is_some(),
             )
@@ -406,6 +424,7 @@ mod auth;
 mod auth_api_key_cache;
 mod candidate_cache;
 mod catalog;
+mod channel_probe;
 mod core;
 mod integrations;
 mod models;

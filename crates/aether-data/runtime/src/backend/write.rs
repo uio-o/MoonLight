@@ -8,6 +8,9 @@ use crate::repository::auth::AuthApiKeyWriteRepository;
 use crate::repository::auth_modules::AuthModuleWriteRepository;
 use crate::repository::background_tasks::BackgroundTaskWriteRepository;
 use crate::repository::candidates::RequestCandidateWriteRepository;
+use crate::repository::channel_probe::{
+    ChannelProbeRunRepository, ChannelProbeTargetWriteRepository,
+};
 use crate::repository::gemini_file_mappings::GeminiFileMappingWriteRepository;
 use crate::repository::global_models::GlobalModelWriteRepository;
 use crate::repository::management_tokens::ManagementTokenWriteRepository;
@@ -31,6 +34,8 @@ pub struct DataWriteRepositories {
     background_tasks: Option<Arc<dyn BackgroundTaskWriteRepository>>,
     request_candidates: Option<Arc<dyn RequestCandidateWriteRepository>>,
     gemini_file_mappings: Option<Arc<dyn GeminiFileMappingWriteRepository>>,
+    channel_probe_targets: Option<Arc<dyn ChannelProbeTargetWriteRepository>>,
+    channel_probe_runs: Option<Arc<dyn ChannelProbeRunRepository>>,
     global_models: Option<Arc<dyn GlobalModelWriteRepository>>,
     management_tokens: Option<Arc<dyn ManagementTokenWriteRepository>>,
     oauth_providers: Option<Arc<dyn OAuthProviderWriteRepository>>,
@@ -58,6 +63,11 @@ impl fmt::Debug for DataWriteRepositories {
                 "has_gemini_file_mappings",
                 &self.gemini_file_mappings.is_some(),
             )
+            .field(
+                "has_channel_probe_targets",
+                &self.channel_probe_targets.is_some(),
+            )
+            .field("has_channel_probe_runs", &self.channel_probe_runs.is_some())
             .field("has_global_models", &self.global_models.is_some())
             .field("has_management_tokens", &self.management_tokens.is_some())
             .field("has_oauth_providers", &self.oauth_providers.is_some())
@@ -113,6 +123,14 @@ impl DataWriteRepositories {
             self.gemini_file_mappings = Some(
                 PostgresBackend::gemini_file_mapping_write_repository(backend),
             );
+        }
+        if self.channel_probe_targets.is_none() {
+            self.channel_probe_targets = Some(
+                PostgresBackend::channel_probe_target_write_repository(backend),
+            );
+        }
+        if self.channel_probe_runs.is_none() {
+            self.channel_probe_runs = Some(PostgresBackend::channel_probe_run_repository(backend));
         }
         if self.global_models.is_none() {
             self.global_models = Some(PostgresBackend::global_model_write_repository(backend));
@@ -193,6 +211,14 @@ impl DataWriteRepositories {
         self.gemini_file_mappings.clone()
     }
 
+    pub fn channel_probe_targets(&self) -> Option<Arc<dyn ChannelProbeTargetWriteRepository>> {
+        self.channel_probe_targets.clone()
+    }
+
+    pub fn channel_probe_runs(&self) -> Option<Arc<dyn ChannelProbeRunRepository>> {
+        self.channel_probe_runs.clone()
+    }
+
     pub fn global_models(&self) -> Option<Arc<dyn GlobalModelWriteRepository>> {
         self.global_models.clone()
     }
@@ -248,6 +274,8 @@ impl DataWriteRepositories {
             || self.background_tasks.is_some()
             || self.request_candidates.is_some()
             || self.gemini_file_mappings.is_some()
+            || self.channel_probe_targets.is_some()
+            || self.channel_probe_runs.is_some()
             || self.global_models.is_some()
             || self.management_tokens.is_some()
             || self.oauth_providers.is_some()

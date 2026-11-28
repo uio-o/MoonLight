@@ -8,6 +8,7 @@ mod background_tasks;
 mod billing;
 mod candidate_selection;
 mod candidates;
+mod channel_probe;
 mod error;
 mod gemini_file_mappings;
 mod global_models;
@@ -40,6 +41,7 @@ pub use background_tasks::SqlxBackgroundTaskRepository;
 pub use billing::SqlxBillingReadRepository;
 pub use candidate_selection::SqlxMinimalCandidateSelectionReadRepository;
 pub use candidates::SqlxRequestCandidateReadRepository;
+pub use channel_probe::SqlxChannelProbeRepository;
 pub use gemini_file_mappings::SqlxGeminiFileMappingRepository;
 pub use global_models::SqlxGlobalModelReadRepository;
 pub use lease::{

@@ -35,6 +35,7 @@ mod auth;
 mod backup;
 mod bark_push;
 mod cache;
+mod channel_probe;
 mod cli_client_profile;
 mod client_session_affinity;
 mod clock;

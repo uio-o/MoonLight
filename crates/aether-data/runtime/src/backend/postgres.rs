@@ -26,6 +26,10 @@ use crate::repository::candidates::{
     RequestCandidateReadRepository, RequestCandidateWriteRepository,
     SqlxRequestCandidateReadRepository,
 };
+use crate::repository::channel_probe::{
+    ChannelProbeRunRepository, ChannelProbeTargetReadRepository, ChannelProbeTargetWriteRepository,
+    SqlxChannelProbeRepository,
+};
 use crate::repository::gemini_file_mappings::{
     GeminiFileMappingReadRepository, GeminiFileMappingWriteRepository,
     SqlxGeminiFileMappingRepository,
@@ -247,6 +251,22 @@ impl PostgresBackend {
         &self,
     ) -> Arc<dyn UserTelegramBindingWriteRepository> {
         Arc::new(SqlxUserTelegramBindingRepository::new(self.pool_clone()))
+    }
+
+    pub fn channel_probe_target_read_repository(
+        &self,
+    ) -> Arc<dyn ChannelProbeTargetReadRepository> {
+        Arc::new(SqlxChannelProbeRepository::new(self.pool_clone()))
+    }
+
+    pub fn channel_probe_target_write_repository(
+        &self,
+    ) -> Arc<dyn ChannelProbeTargetWriteRepository> {
+        Arc::new(SqlxChannelProbeRepository::new(self.pool_clone()))
+    }
+
+    pub fn channel_probe_run_repository(&self) -> Arc<dyn ChannelProbeRunRepository> {
+        Arc::new(SqlxChannelProbeRepository::new(self.pool_clone()))
     }
 
     pub fn wallet_read_repository(&self) -> Arc<dyn WalletReadRepository> {
