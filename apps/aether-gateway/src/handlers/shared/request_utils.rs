@@ -231,7 +231,13 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 request_context.request_method.clone(),
                 decision.route_kind.as_deref(),
             ) {
-                (Some("endpoints_manage"), http::Method::POST, Some("create_provider_key"))
+                (Some("channel_probe"), http::Method::POST, Some("enroll"))
+                | (
+                    Some("channel_probe"),
+                    http::Method::PATCH | http::Method::PUT,
+                    Some("patch_target"),
+                )
+                | (Some("endpoints_manage"), http::Method::POST, Some("create_provider_key"))
                 | (Some("endpoints_health"), http::Method::PUT, Some("health_v2_publication"))
                 | (Some("endpoints_manage"), http::Method::POST, Some("create_endpoint"))
                 | (Some("endpoints_manage"), http::Method::POST, Some("batch_delete_keys"))

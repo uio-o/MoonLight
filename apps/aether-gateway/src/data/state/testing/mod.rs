@@ -33,6 +33,16 @@ mod video_tasks;
 
 impl GatewayDataState {
     #[cfg(test)]
+    pub(crate) fn with_channel_probe_targets_for_tests(
+        mut self,
+        repository: Arc<aether_data::repository::channel_probe::InMemoryChannelProbeRepository>,
+    ) -> Self {
+        self.channel_probe_target_reader = Some(repository.clone());
+        self.channel_probe_target_writer = Some(repository);
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_user_preferences_for_tests(
         mut self,
         preferences: impl IntoIterator<Item = StoredUserPreferenceRecord>,

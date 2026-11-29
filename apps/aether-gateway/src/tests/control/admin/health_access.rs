@@ -32,6 +32,91 @@ use crate::data::GatewayDataState;
 const ADMIN_ENDPOINT_HEALTH_DATA_UNAVAILABLE_DETAIL: &str =
     "Admin endpoint health data unavailable";
 
+#[test]
+fn gateway_admin_channel_probe_enroll_persists_selected_targets() {
+    // The full router's debug-build futures exceed the default Windows test stack.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(check_channel_probe_http_enrollment())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn check_channel_probe_http_enrollment() {
+    use crate::tests::usage::sample_local_openai_candidate_row;
+    use aether_data::repository::candidate_selection::InMemoryMinimalCandidateSelectionReadRepository;
+    use aether_data::repository::channel_probe::{
+        ChannelProbeTargetReadRepository, InMemoryChannelProbeRepository,
+    };
+
+    const DEVICE: &str = "device-admin-enroll";
+    let row = sample_local_openai_candidate_row();
+    let channel = row.provider_id.clone();
+    let endpoint = row.endpoint_id.clone();
+    let key = row.key_id.clone();
+    let model = row.model_provider_model_name.clone();
+    let mut unselected = row.clone();
+    unselected.model_id = "other-model-id".into();
+    unselected.model_provider_model_name = "other-model".into();
+    unselected.model_provider_model_mappings = None;
+    let catalog = InMemoryProviderCatalogReadRepository::seed(
+        vec![sample_provider(&channel, "Probe channel", 1)],
+        vec![sample_endpoint(
+            &endpoint,
+            &channel,
+            "openai:chat",
+            "http://127.0.0.1:1",
+        )],
+        vec![sample_bound_key(&key, &channel, "openai:chat", "test-only")],
+    );
+    let probes = Arc::new(InMemoryChannelProbeRepository::default());
+    let data = GatewayDataState::with_provider_catalog_and_minimal_candidate_selection_for_tests(
+        Arc::new(catalog),
+        Arc::new(InMemoryMinimalCandidateSelectionReadRepository::seed(vec![
+            row, unselected,
+        ])),
+    )
+    .with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY)
+    .with_channel_probe_targets_for_tests(probes.clone());
+    let state = AppState::new().unwrap().with_data_state_for_tests(data);
+    let token = issue_test_admin_access_token(&state, DEVICE).await;
+    let (url, server) = start_server(build_router_with_state(state)).await;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .post(format!("{url}/api/admin/channel-probe/enroll"))
+        .bearer_auth(token)
+        .header("x-client-device-id", DEVICE)
+        .json(&json!({"channel_id": channel, "endpoint_id": endpoint, "key_id": key, "models": [model]}))
+        .send()
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let targets = probes.list_channel_probe_targets(None).await.unwrap();
+    let mut actual: Vec<_> = targets
+        .iter()
+        .map(|target| {
+            assert_eq!(target.channel_id, channel);
+            assert_eq!(target.endpoint_id, endpoint);
+            assert_eq!(target.key_id, key);
+            (target.kind.as_str(), target.model_name.as_deref())
+        })
+        .collect();
+    actual.sort_unstable();
+    assert_eq!(actual, [("channel", None), ("model", Some(model.as_str()))]);
+}
+
 #[tokio::test]
 async fn health_v2_publication_requires_admin_and_public_projection_keeps_empty_objects() {
     use aether_data::repository::usage::InMemoryUsageReadRepository;
