@@ -361,7 +361,7 @@ async fn read_transport(
 
 /// Alias normalisation, kept local so the probe does not depend on a
 /// handler-private helper.
-fn provider_query_normalized_api_format(raw: &str) -> String {
+pub(super) fn provider_query_normalized_api_format(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "openai" | "openai:chat" | "chat" | "chat_completions" => "openai:chat".to_string(),
         "responses" | "openai:responses" => "openai:responses".to_string(),

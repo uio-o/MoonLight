@@ -20,9 +20,17 @@ use aether_data_contracts::repository::channel_probe::{
     ChannelProbeRunQuery, ChannelProbeTargetPatch, ChannelProbeTrigger,
 };
 
-use crate::channel_probe::{payload, probe};
+use crate::channel_probe::{
+    cadence::{default_offset_minutes, now_unix_secs},
+    candidates::{list_candidates, Candidate},
+    default_probe_message, payload, probe,
+};
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::GatewayError;
+use aether_data_contracts::repository::channel_probe::{
+    UpsertChannelProbeTargetRecord, CHANNEL_PROBE_FREQ_HOUR, CHANNEL_PROBE_KIND_CHANNEL,
+    CHANNEL_PROBE_KIND_MODEL,
+};
 
 const CHANNEL_PROBE_ROUTE_FAMILY: &str = "channel_probe";
 const CHANNEL_PROBE_READER_UNAVAILABLE_DETAIL: &str = "渠道检验数据层不可用";
@@ -45,6 +53,10 @@ pub(crate) async fn maybe_build_local_admin_channel_probe_response(
     let method = request_context.method();
 
     let response = match kind {
+        "candidates" if method == http::Method::GET => {
+            Json(json!({"candidates":list_candidates(state).await?})).into_response()
+        }
+        "enroll" if method == http::Method::POST => enroll(state, request_body).await?,
         "overview" if method == http::Method::GET => {
             build_channel_probe_overview_response(state).await?
         }
@@ -81,6 +93,88 @@ pub(crate) async fn maybe_build_local_admin_channel_probe_response(
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Enrollment {
+    channel_id: String,
+    key_id: String,
+    endpoint_id: String,
+    models: std::collections::BTreeSet<String>,
+}
+
+fn selected_records(
+    input: Enrollment,
+    choices: &[Candidate],
+) -> Option<Vec<UpsertChannelProbeTargetRecord>> {
+    let scope = choices.iter().find(|s| {
+        s.channel_id == input.channel_id
+            && s.key_id == input.key_id
+            && s.endpoint_id == input.endpoint_id
+    })?;
+    if !input.models.iter().all(|name| scope.models.contains(name)) {
+        return None;
+    }
+    let now = now_unix_secs();
+    Some(
+        std::iter::once(None)
+            .chain(input.models.into_iter().map(Some))
+            .map(|model_name| {
+                let kind = if model_name.is_some() {
+                    CHANNEL_PROBE_KIND_MODEL
+                } else {
+                    CHANNEL_PROBE_KIND_CHANNEL
+                };
+                let mut identity = format!(
+                    "{kind}:{}/{}/{}",
+                    scope.channel_id, scope.endpoint_id, scope.key_id
+                );
+                if let Some(model) = &model_name {
+                    identity.push('/');
+                    identity.push_str(model);
+                }
+                UpsertChannelProbeTargetRecord {
+                    id: format!("probe-target-{}", uuid::Uuid::new_v4()),
+                    kind: kind.into(),
+                    channel_id: scope.channel_id.clone(),
+                    key_id: scope.key_id.clone(),
+                    endpoint_id: scope.endpoint_id.clone(),
+                    model_name,
+                    freq: CHANNEL_PROBE_FREQ_HOUR.into(),
+                    interval_n: 1,
+                    at_time: "18:00".into(),
+                    week_days: "1".into(),
+                    offset_minutes: default_offset_minutes(&identity),
+                    probe_message: default_probe_message(),
+                    now_unix_secs: now,
+                }
+            })
+            .collect(),
+    )
+}
+
+async fn enroll(
+    state: &AdminAppState<'_>,
+    body: Option<&Bytes>,
+) -> Result<Response<Body>, GatewayError> {
+    let Some(input) = body.and_then(|b| serde_json::from_slice::<Enrollment>(b).ok()) else {
+        return Ok(build_error(StatusCode::BAD_REQUEST, "无效的检验目标请求"));
+    };
+    if !state.app().has_channel_probe_target_writer() {
+        return Ok(build_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            CHANNEL_PROBE_READER_UNAVAILABLE_DETAIL,
+        ));
+    }
+    let Some(records) = selected_records(input, &list_candidates(state).await?) else {
+        return Ok(build_error(
+            StatusCode::BAD_REQUEST,
+            "所选渠道、密钥、端点或模型不兼容",
+        ));
+    };
+    state.app().enroll_channel_probe_targets(records).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
 
 async fn build_channel_probe_overview_response(
     state: &AdminAppState<'_>,
@@ -327,5 +421,41 @@ trait GatewayErrorClientExt {
 impl GatewayErrorClientExt for GatewayError {
     fn client(status: StatusCode, message: String) -> Self {
         Self::Client { status, message }
+    }
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::*;
+    #[test]
+    fn enroll_only_the_explicit_selection_in_one_configured_scope() {
+        let choices = [Candidate {
+            channel_id: "p".into(),
+            key_id: "k".into(),
+            endpoint_id: "e".into(),
+            label: "Key".into(),
+            channel_name: "Provider".into(),
+            models: vec!["a".into(), "b".into()],
+        }];
+        let select = |key: &str, models: Value| {
+            selected_records(
+                serde_json::from_value(
+                    json!({"channel_id":"p","key_id":key,"endpoint_id":"e","models":models}),
+                )
+                .unwrap(),
+                &choices,
+            )
+        };
+        assert!(serde_json::from_value::<Enrollment>(
+            json!({"channel_id":"p","key_id":"k","endpoint_id":"e"})
+        )
+        .is_err());
+        assert_eq!(select("k", json!([])).unwrap()[0].model_name, None);
+        assert_eq!(select("k", json!([])).unwrap().len(), 1);
+        let records = select("k", json!(["b", "b"])).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].model_name.as_deref(), Some("b"));
+        assert!(select("other", json!([])).is_none());
+        assert!(select("k", json!(["b", "other"])).is_none());
     }
 }

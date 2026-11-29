@@ -5,6 +5,7 @@
       :description="t('ui.channelProbeDescription')"
     >
       <template #actions>
+        <Button @click="enrollOpen = true">{{ t('ui.channelProbeEnroll') }}</Button>
         <RefreshButton
           :loading="loading"
           :title="t('ui.refresh')"
@@ -102,9 +103,9 @@
           class="p-8 text-center"
         >
           <p class="text-sm font-medium">
-            {{ overview ? t('ui.channelProbeNoResults') : t('ui.channelProbeEmpty') }}
+            {{ overview?.targets.length ? t('ui.channelProbeNoResults') : t('ui.channelProbeEmpty') }}
           </p>
-          <p class="mt-1 text-xs text-muted-foreground">
+          <p v-if="!overview?.targets.length" class="mt-1 text-xs text-muted-foreground">
             {{ t('ui.channelProbeEmptyHint') }}
           </p>
         </div>
@@ -262,6 +263,8 @@
       </Card>
     </div>
 
+    <ChannelProbeEnrollDialog v-if="enrollOpen" @close="enrollOpen = false" @saved="onEnrolled" />
+
     <Dialog
       :open="settingsOpen"
       @update:open="settingsOpen = $event"
@@ -402,6 +405,7 @@ import {
   type ChannelProbeStatus,
   type ChannelProbeTargetView,
 } from '@/api/channel-probe'
+import ChannelProbeEnrollDialog from './ChannelProbeEnrollDialog.vue'
 import { PageContainer, PageHeader } from '@/components/layout'
 import { Badge } from '@/components/ui'
 import Button from '@/components/ui/button.vue'
@@ -443,6 +447,7 @@ const kindFilter = ref('all')
 const statusFilter = ref('all')
 const runningIds = ref(new Set<string>())
 const saving = ref(false)
+const enrollOpen = ref(false)
 const settingsOpen = ref(false)
 const settingsTarget = ref<ChannelProbeTargetView | null>(null)
 const settingsForm = ref({
@@ -495,7 +500,9 @@ const tiles = computed<ProbeTile[]>(() => {
   const totals = overview.value?.totals
   const worstModel: ChannelProbeStatus = (totals?.model_bad ?? 0) > 0
     ? 'bad'
-    : (totals?.model_warn ?? 0) > 0 ? 'warn' : 'ok'
+    : (totals?.model_warn ?? 0) > 0 ? 'warn'
+      : (totals?.model_ok ?? 0) > 0 ? 'ok'
+        : (totals?.model_skip ?? 0) > 0 ? 'skip' : 'unknown'
   return [
     {
       key: 'channel',
@@ -588,6 +595,12 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+function onEnrolled() {
+  enrollOpen.value = false
+  success(t('ui.channelProbeEnrollSaved'))
+  refresh()
 }
 
 function refresh() {

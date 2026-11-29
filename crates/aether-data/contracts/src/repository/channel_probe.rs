@@ -118,6 +118,20 @@ impl StoredChannelProbeTarget {
         self.kind == CHANNEL_PROBE_KIND_MODEL
     }
 
+    pub fn channel_scope_key(channel_id: &str, endpoint_id: &str, key_id: &str) -> String {
+        format!("{CHANNEL_PROBE_KIND_CHANNEL}:{channel_id}/{endpoint_id}/{key_id}")
+    }
+
+    /// A live channel scope protects its explicitly enrolled model children too.
+    pub fn is_in_live_scopes(&self, scopes: &std::collections::BTreeSet<&str>) -> bool {
+        scopes.contains(self.scope_key().as_str())
+            || (self.is_model_kind()
+                && scopes.contains(
+                    Self::channel_scope_key(&self.channel_id, &self.endpoint_id, &self.key_id)
+                        .as_str(),
+                ))
+    }
+
     /// Stable identity of the row: the same tuple the unique index uses.
     ///
     /// **`key_id` is load-bearing.** A channel with two keys on one endpoint
@@ -404,6 +418,14 @@ pub trait ChannelProbeTargetReadRepository: Send + Sync {
 
 #[async_trait]
 pub trait ChannelProbeTargetWriteRepository: Send + Sync {
+    /// Atomically enrolls all supplied scopes. New targets start enabled, and a
+    /// matching scope retains its ID, settings, timestamps and history with only
+    /// `enabled` set to true. Scopes outside the batch are untouched.
+    async fn enroll_channel_probe_targets(
+        &self,
+        records: Vec<UpsertChannelProbeTargetRecord>,
+    ) -> Result<(), crate::DataLayerError>;
+
     /// Creates a discovered target. Existing rows are left untouched, so a
     /// re-sync never resets an operator's cadence or history.
     async fn insert_channel_probe_target_if_absent(

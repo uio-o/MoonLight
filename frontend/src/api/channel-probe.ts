@@ -160,7 +160,30 @@ export async function fetchChannelProbeRuns(query: ChannelProbeRunQuery = {}): P
   return response.data.runs
 }
 
+export interface ChannelProbeEnrollment {
+  channel_id: string
+  key_id: string
+  endpoint_id: string
+  models: string[]
+}
+
+export interface ChannelProbeCandidate extends ChannelProbeEnrollment {
+  channel_name: string
+  label: string
+}
+
+export async function fetchChannelProbeCandidates(): Promise<ChannelProbeCandidate[]> {
+  const response = await apiClient.get<{ candidates: ChannelProbeCandidate[] }>(`${BASE}/candidates`)
+  return response.data.candidates
+}
+
+export async function enrollChannelProbe(enrollment: ChannelProbeEnrollment): Promise<void> {
+  await apiClient.post(`${BASE}/enroll`, enrollment)
+}
+
 export const channelProbeApi = {
+  fetchCandidates: fetchChannelProbeCandidates,
+  enroll: enrollChannelProbe,
   fetchOverview: fetchChannelProbeOverview,
   fetchTargets: fetchChannelProbeTargets,
   fetchTarget: fetchChannelProbeTarget,

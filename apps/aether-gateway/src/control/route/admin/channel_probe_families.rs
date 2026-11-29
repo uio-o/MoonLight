@@ -47,6 +47,13 @@ pub(super) fn classify_admin_channel_probe_family_route(
     if method == http::Method::GET && segments == 4 {
         let tail = tail_segment(normalized_path_no_trailing);
         return Some(match tail {
+            "candidates" => classified(
+                "admin_proxy",
+                "channel_probe",
+                "candidates",
+                "admin:channel_probe",
+                false,
+            ),
             "overview" => classified(
                 "admin_proxy",
                 "channel_probe",
@@ -72,6 +79,17 @@ pub(super) fn classify_admin_channel_probe_family_route(
         });
     }
 
+    if method == http::Method::POST
+        && normalized_path_no_trailing == "/api/admin/channel-probe/enroll"
+    {
+        return Some(classified(
+            "admin_proxy",
+            "channel_probe",
+            "enroll",
+            "admin:channel_probe",
+            false,
+        ));
+    }
     if segments == 5 && tail_segment(normalized_path_no_trailing) != "targets" {
         let kind = if method == http::Method::GET {
             "target_detail"
@@ -131,6 +149,14 @@ mod tests {
 
     #[test]
     fn every_documented_route_classifies() {
+        assert_eq!(
+            kind_of(http::Method::GET, "/api/admin/channel-probe/candidates").as_deref(),
+            Some("candidates")
+        );
+        assert_eq!(
+            kind_of(http::Method::POST, "/api/admin/channel-probe/enroll").as_deref(),
+            Some("enroll")
+        );
         assert_eq!(
             kind_of(http::Method::GET, "/api/admin/channel-probe/overview"),
             Some("overview".to_string())

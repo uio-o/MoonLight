@@ -9,11 +9,28 @@ use std::sync::Arc;
 
 use aether_data::repository::channel_probe::{
     ChannelProbeRunRepository, ChannelProbeTargetReadRepository, ChannelProbeTargetWriteRepository,
+    UpsertChannelProbeTargetRecord,
 };
+use aether_data::DataLayerError;
 
 use super::GatewayDataState;
 
 impl GatewayDataState {
+    pub(crate) async fn enroll_channel_probe_targets(
+        &self,
+        records: Vec<UpsertChannelProbeTargetRecord>,
+    ) -> Result<(), DataLayerError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let writer = self.channel_probe_target_writer.as_ref().ok_or_else(|| {
+            DataLayerError::InvalidConfiguration(
+                "channel probe target writer unavailable".to_string(),
+            )
+        })?;
+        writer.enroll_channel_probe_targets(records).await
+    }
+
     pub(crate) fn channel_probe_target_reader(
         &self,
     ) -> Option<Arc<dyn ChannelProbeTargetReadRepository>> {

@@ -29,6 +29,7 @@
 //! a skip as a failure would make the consecutive-failure streak lie.
 
 pub(crate) mod cadence;
+pub(crate) mod candidates;
 pub(crate) mod payload;
 pub(crate) mod probe;
 pub(crate) mod worker;

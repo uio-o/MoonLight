@@ -123,6 +123,7 @@ export function buildNavigation(options: {
         { name: t('nav.userStats'), href: '/admin/user-stats', icon: Users },
         { name: t('nav.costAnalysis'), href: '/admin/cost-analysis', icon: Gauge },
         { name: t('nav.healthMonitor'), href: '/admin/health-monitor', icon: Activity },
+        { name: t('nav.channelProbe'), href: '/admin/channel-probe', icon: HeartPulse },
         ...activeModuleItems(modules, 'overview'),
       ]
     },
@@ -133,7 +134,6 @@ export function buildNavigation(options: {
         { name: t('nav.providers'), href: '/admin/providers', icon: FolderTree },
         { name: t('nav.modelManagement'), href: '/admin/models', icon: Layers },
         { name: t('nav.pool'), href: '/admin/pool', icon: Database },
-        { name: t('nav.channelProbe'), href: '/admin/channel-probe', icon: HeartPulse },
         { name: t('nav.standaloneKeys'), href: '/admin/keys', icon: Key },
         { name: t('nav.walletManagement'), href: '/admin/wallets', icon: Wallet },
         { name: t('nav.billingManagement'), href: '/admin/billing-plans', icon: Package },

@@ -29,15 +29,13 @@
 //! would be ceremony. The global semaphore is the real limit: a fleet of
 //! per-minute probes must not open a hundred upstream connections at once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use aether_data_contracts::repository::channel_probe::{
-    ChannelProbeTrigger, StoredChannelProbeTarget, UpsertChannelProbeTargetRecord,
-    CHANNEL_PROBE_FREQ_HOUR, CHANNEL_PROBE_KIND_CHANNEL,
+    ChannelProbeTrigger, StoredChannelProbeTarget,
 };
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
@@ -45,7 +43,7 @@ use crate::admin_api::AdminAppState;
 use crate::state::AppState;
 use crate::GatewayError;
 
-use super::cadence::{default_offset_minutes, now_unix_secs, ProbeCadence, ProbeFreq};
+use super::cadence::{now_unix_secs, ProbeCadence, ProbeFreq};
 use super::probe;
 
 const CHANNEL_PROBE_DEFAULT_SCAN_INTERVAL_SECONDS: u64 = 30;
@@ -297,115 +295,26 @@ pub(crate) fn cadence_from_target(target: &StoredChannelProbeTarget) -> ProbeCad
 // Discovery
 // ---------------------------------------------------------------------------
 
-/// Reconciles the target table against the provider catalog.
-///
-/// Creates a channel-level target for every (provider, key, endpoint) triple the
-/// catalog knows about, and drops targets whose triple has disappeared. Model
-/// targets are deliberately **not** created here: enabling a per-model probe is
-/// an explicit operator choice, and auto-creating one per model would turn a
-/// channel with fifty whitelisted models into fifty billable round trips on a
-/// schedule nobody asked for.
+/// Prune only vanished catalog scopes, including legacy rc9 channel rows.
 async fn sync_channel_probe_targets(app: &AppState) -> Result<(), GatewayError> {
     let admin_state = AdminAppState::new(app);
     // `active_only = false` on purpose. A paused or backed-off channel is
     // exactly the one an operator wants probed; skipping it would leave the
     // overview silent about the channels that are down.
     let providers = admin_state.list_provider_catalog_providers(false).await?;
-    if providers.is_empty() {
-        app.delete_channel_probe_targets_outside(&[]).await?;
-        return Ok(());
-    }
-    let provider_ids: Vec<String> = providers.iter().map(|p| p.id.clone()).collect();
-    let endpoints = admin_state
-        .list_provider_catalog_endpoints_by_provider_ids(&provider_ids)
-        .await?;
-    let keys = admin_state
-        .list_provider_catalog_keys_by_provider_ids(&provider_ids)
-        .await?;
-
-    let mut endpoints_by_provider: BTreeMap<String, Vec<_>> = BTreeMap::new();
-    for endpoint in endpoints {
-        endpoints_by_provider
-            .entry(endpoint.provider_id.clone())
-            .or_default()
-            .push(endpoint);
-    }
-    let mut keys_by_provider: BTreeMap<String, Vec<StoredProviderCatalogKey>> = BTreeMap::new();
-    for key in keys {
-        keys_by_provider
-            .entry(key.provider_id.clone())
-            .or_default()
-            .push(key);
-    }
-
-    let now = now_unix_secs();
-    let mut live_scopes: BTreeSet<String> = BTreeSet::new();
-    let mut discovered = 0usize;
-    for provider in &providers {
-        let provider_endpoints = endpoints_by_provider
-            .get(&provider.id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let provider_keys = keys_by_provider
-            .get(&provider.id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        for endpoint in provider_endpoints {
-            for key in provider_keys {
-                if !crate::handlers::shared::provider_catalog_key_supports_format(
-                    key,
-                    &provider.provider_type,
-                    &endpoint.api_format,
-                ) {
-                    continue;
-                }
-                let scope = channel_scope(&provider.id, &endpoint.id, &key.id);
-                live_scopes.insert(scope.clone());
-                let record = UpsertChannelProbeTargetRecord {
-                    id: format!("probe-target-{}", uuid::Uuid::new_v4()),
-                    kind: CHANNEL_PROBE_KIND_CHANNEL.to_string(),
-                    channel_id: provider.id.clone(),
-                    key_id: key.id.clone(),
-                    endpoint_id: endpoint.id.clone(),
-                    model_name: None,
-                    freq: CHANNEL_PROBE_FREQ_HOUR.to_string(),
-                    interval_n: 1,
-                    at_time: "18:00".to_string(),
-                    week_days: "1".to_string(),
-                    // Spread the fleet so a wall of "every hour" probes does not
-                    // all land on :00 and read as a traffic spike to the upstream.
-                    offset_minutes: default_offset_minutes(&scope),
-                    probe_message: default_probe_message(),
-                    now_unix_secs: now,
-                };
-                if app.insert_channel_probe_target_if_absent(record).await? {
-                    discovered += 1;
-                }
-            }
-        }
-    }
-
-    let live: Vec<String> = live_scopes.into_iter().collect();
-    let removed = app.delete_channel_probe_targets_outside(&live).await?;
-    if discovered > 0 || removed > 0 {
-        tracing::debug!(
-            discovered,
-            removed,
-            "reconciled channel probe targets with the provider catalog"
-        );
-    }
+    let live: Vec<_> = super::candidates::configured_scopes(&admin_state, &providers)
+        .await?
+        .into_iter()
+        .map(|(_, scope)| {
+            StoredChannelProbeTarget::channel_scope_key(
+                &scope.channel_id,
+                &scope.endpoint_id,
+                &scope.key_id,
+            )
+        })
+        .collect();
+    app.delete_channel_probe_targets_outside(&live).await?;
     Ok(())
-}
-
-/// Liveness identity for a channel-kind target.
-///
-/// Must match `StoredChannelProbeTarget::scope_key()` exactly — the sync step
-/// compares the strings it emits against the strings the repository derives
-/// from stored rows, so the two drifting apart silently disables pruning.
-/// `key_id` is included for that reason: two keys on one endpoint are two
-/// targets, and only a per-key identity lets a deleted key's row be retired.
-fn channel_scope(channel_id: &str, endpoint_id: &str, key_id: &str) -> String {
-    format!("{CHANNEL_PROBE_KIND_CHANNEL}:{channel_id}/{endpoint_id}/{key_id}")
 }
 
 /// Default probe prompt.
@@ -421,6 +330,7 @@ pub(crate) fn default_probe_message() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel_probe::cadence::default_offset_minutes;
     use aether_data_contracts::repository::channel_probe::CHANNEL_PROBE_KIND_MODEL;
 
     fn target(
@@ -543,10 +453,10 @@ mod tests {
         // Key id is part of the scope, so two keys on one endpoint land on
         // different offsets rather than firing together.
         let scopes = [
-            channel_scope("ch-1", "ep-1", "key-a"),
-            channel_scope("ch-1", "ep-1", "key-b"),
-            channel_scope("ch-1", "ep-2", "key-a"),
-            channel_scope("ch-2", "ep-1", "key-a"),
+            StoredChannelProbeTarget::channel_scope_key("ch-1", "ep-1", "key-a"),
+            StoredChannelProbeTarget::channel_scope_key("ch-1", "ep-1", "key-b"),
+            StoredChannelProbeTarget::channel_scope_key("ch-1", "ep-2", "key-a"),
+            StoredChannelProbeTarget::channel_scope_key("ch-2", "ep-1", "key-a"),
         ];
         let offsets: Vec<u32> = scopes.iter().map(|s| default_offset_minutes(s)).collect();
         assert!(offsets.iter().all(|offset| *offset < 30));

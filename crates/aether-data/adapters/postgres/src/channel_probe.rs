@@ -98,8 +98,28 @@ INSERT INTO channel_probe_targets (
   created_at_unix_secs,
   updated_at_unix_secs
 ) VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12, $13, $13)
-ON CONFLICT (kind, channel_id, key_id, endpoint_id, model_name) DO NOTHING
+ON CONFLICT (kind, channel_id, key_id, endpoint_id, model_name)
 "#;
+
+fn target_insert<'a>(
+    sql: &'a str,
+    record: &'a UpsertChannelProbeTargetRecord,
+) -> sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    sqlx::query(sql)
+        .bind(&record.id)
+        .bind(&record.kind)
+        .bind(&record.channel_id)
+        .bind(&record.key_id)
+        .bind(&record.endpoint_id)
+        .bind(record.model_name.as_deref())
+        .bind(&record.freq)
+        .bind(i64::from(record.interval_n))
+        .bind(&record.at_time)
+        .bind(&record.week_days)
+        .bind(i64::from(record.offset_minutes))
+        .bind(&record.probe_message)
+        .bind(record.now_unix_secs as i64)
+}
 
 const SELECT_CHANNEL_PROBE_RUN_SQL: &str = r#"
 SELECT
@@ -257,8 +277,12 @@ impl ChannelProbeTargetReadRepository for SqlxChannelProbeRepository {
         kind: Option<&str>,
     ) -> Result<Vec<StoredChannelProbeTarget>, DataLayerError> {
         let sql = match kind {
-            Some(_) => format!("{SELECT_CHANNEL_PROBE_TARGET_SQL} WHERE kind = $1 ORDER BY channel_id, endpoint_id, model_name NULLS FIRST"),
-            None => format!("{SELECT_CHANNEL_PROBE_TARGET_SQL} ORDER BY channel_id, endpoint_id, model_name NULLS FIRST"),
+            Some(_) => format!(
+                "{SELECT_CHANNEL_PROBE_TARGET_SQL} WHERE kind = $1 ORDER BY channel_id, endpoint_id, model_name NULLS FIRST"
+            ),
+            None => format!(
+                "{SELECT_CHANNEL_PROBE_TARGET_SQL} ORDER BY channel_id, endpoint_id, model_name NULLS FIRST"
+            ),
         };
         let mut query = sqlx::query(&sql);
         if let Some(kind) = kind {
@@ -295,25 +319,34 @@ impl ChannelProbeTargetReadRepository for SqlxChannelProbeRepository {
 
 #[async_trait]
 impl ChannelProbeTargetWriteRepository for SqlxChannelProbeRepository {
+    async fn enroll_channel_probe_targets(
+        &self,
+        records: Vec<UpsertChannelProbeTargetRecord>,
+    ) -> Result<(), DataLayerError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        for record in &records {
+            record.validate()?;
+        }
+        let sql = format!("{INSERT_CHANNEL_PROBE_TARGET_SQL} DO UPDATE SET enabled = true");
+        let mut tx = self.pool.begin().await.map_postgres_err()?;
+        for record in &records {
+            target_insert(&sql, record)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        }
+        tx.commit().await.map_postgres_err()
+    }
+
     async fn insert_channel_probe_target_if_absent(
         &self,
         record: UpsertChannelProbeTargetRecord,
     ) -> Result<bool, DataLayerError> {
         record.validate()?;
-        let result = sqlx::query(INSERT_CHANNEL_PROBE_TARGET_SQL)
-            .bind(&record.id)
-            .bind(&record.kind)
-            .bind(&record.channel_id)
-            .bind(&record.key_id)
-            .bind(&record.endpoint_id)
-            .bind(record.model_name.as_deref())
-            .bind(&record.freq)
-            .bind(i64::from(record.interval_n))
-            .bind(&record.at_time)
-            .bind(&record.week_days)
-            .bind(i64::from(record.offset_minutes))
-            .bind(&record.probe_message)
-            .bind(record.now_unix_secs as i64)
+        let sql = format!("{INSERT_CHANNEL_PROBE_TARGET_SQL} DO NOTHING");
+        let result = target_insert(&sql, &record)
             .execute(&self.pool)
             .await
             .map_postgres_err()?;
@@ -393,7 +426,7 @@ impl ChannelProbeTargetWriteRepository for SqlxChannelProbeRepository {
             live_scopes.iter().map(String::as_str).collect();
         let mut removed = 0u64;
         for target in targets {
-            if live.contains(target.scope_key().as_str()) {
+            if target.is_in_live_scopes(&live) {
                 continue;
             }
             let result = sqlx::query("DELETE FROM channel_probe_targets WHERE id = $1")
@@ -598,6 +631,80 @@ SELECT * FROM inserted
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires AETHER_TEST_DATABASE_URL and PostgreSQL migrations"]
+    async fn enrollment_preserves_existing_target_and_rolls_back_on_error() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("AETHER_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TEMP TABLE channel_probe_targets (LIKE public.channel_probe_targets INCLUDING ALL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let repo = SqlxChannelProbeRepository::new(pool.clone());
+        let record = UpsertChannelProbeTargetRecord {
+            id: "original".into(),
+            kind: "channel".into(),
+            channel_id: "channel".into(),
+            key_id: "key".into(),
+            endpoint_id: "endpoint".into(),
+            model_name: None,
+            freq: "hour".into(),
+            interval_n: 2,
+            at_time: "18:00".into(),
+            week_days: "1".into(),
+            offset_minutes: 7,
+            probe_message: "original message".into(),
+            now_unix_secs: 100,
+        };
+        repo.enroll_channel_probe_targets(vec![record.clone()])
+            .await
+            .unwrap();
+        let mut expected = repo
+            .find_channel_probe_target(&record.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(expected.enabled);
+        sqlx::query("UPDATE channel_probe_targets SET enabled = false, consecutive_failures = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        expected.consecutive_failures = 3;
+        let conflict = UpsertChannelProbeTargetRecord {
+            id: "replacement".into(),
+            interval_n: 5,
+            probe_message: "replacement message".into(),
+            now_unix_secs: 200,
+            ..record.clone()
+        };
+        let duplicate_id = UpsertChannelProbeTargetRecord {
+            channel_id: "other".into(),
+            ..record
+        };
+        assert!(repo
+            .enroll_channel_probe_targets(vec![conflict.clone(), duplicate_id])
+            .await
+            .is_err());
+        assert!(
+            !repo
+                .find_channel_probe_target(&expected.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+        repo.enroll_channel_probe_targets(vec![conflict])
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.list_channel_probe_targets(None).await.unwrap(),
+            vec![expected]
+        );
+    }
 
     /// The dynamic UPDATE builder must never emit `$1` or `$2` for a patched
     /// column: those belong to the target id and the stamp. A placeholder that

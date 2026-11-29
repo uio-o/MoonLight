@@ -57,6 +57,32 @@ fn same_scope(target: &StoredChannelProbeTarget, record: &UpsertChannelProbeTarg
         && target.model_name == record.model_name
 }
 
+fn new_enabled_target(record: UpsertChannelProbeTargetRecord) -> StoredChannelProbeTarget {
+    StoredChannelProbeTarget {
+        id: record.id,
+        kind: record.kind,
+        channel_id: record.channel_id,
+        key_id: record.key_id,
+        endpoint_id: record.endpoint_id,
+        model_name: record.model_name,
+        enabled: true,
+        freq: record.freq,
+        interval_n: record.interval_n,
+        at_time: record.at_time,
+        week_days: record.week_days,
+        offset_minutes: record.offset_minutes,
+        probe_message: record.probe_message,
+        last_run_at_unix_secs: None,
+        last_status: None,
+        last_latency_ms: None,
+        last_status_code: None,
+        last_reason: None,
+        consecutive_failures: 0,
+        created_at_unix_secs: record.now_unix_secs,
+        updated_at_unix_secs: record.now_unix_secs,
+    }
+}
+
 /// Postgres orders by `channel_id, endpoint_id, model_name NULLS FIRST`; the id
 /// only breaks ties so the in-memory answer is deterministic rather than
 /// insertion-ordered.
@@ -122,6 +148,39 @@ impl ChannelProbeTargetReadRepository for InMemoryChannelProbeRepository {
 
 #[async_trait]
 impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
+    async fn enroll_channel_probe_targets(
+        &self,
+        records: Vec<UpsertChannelProbeTargetRecord>,
+    ) -> Result<(), DataLayerError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let mut targets = self.targets.lock().expect("channel probe repository lock");
+        // Stage the batch so a later validation or primary-key error cannot
+        // publish earlier inserts or re-enables.
+        let mut staged = targets.clone();
+        for record in records {
+            record.validate()?;
+            if let Some(target) = staged
+                .values_mut()
+                .find(|target| same_scope(target, &record))
+            {
+                target.enabled = true;
+            } else {
+                if staged.contains_key(&record.id) {
+                    return Err(DataLayerError::Sql(format!(
+                        "channel_probe_targets.id {} already exists",
+                        record.id
+                    )));
+                }
+                let stored = new_enabled_target(record);
+                staged.insert(stored.id.clone(), stored);
+            }
+        }
+        *targets = staged;
+        Ok(())
+    }
+
     async fn insert_channel_probe_target_if_absent(
         &self,
         record: UpsertChannelProbeTargetRecord,
@@ -131,30 +190,8 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
         if targets.values().any(|target| same_scope(target, &record)) {
             return Ok(false);
         }
-        let stored = StoredChannelProbeTarget {
-            id: record.id.clone(),
-            kind: record.kind,
-            channel_id: record.channel_id,
-            key_id: record.key_id,
-            endpoint_id: record.endpoint_id,
-            model_name: record.model_name,
-            enabled: true,
-            freq: record.freq,
-            interval_n: record.interval_n,
-            at_time: record.at_time,
-            week_days: record.week_days,
-            offset_minutes: record.offset_minutes,
-            probe_message: record.probe_message,
-            last_run_at_unix_secs: None,
-            last_status: None,
-            last_latency_ms: None,
-            last_status_code: None,
-            last_reason: None,
-            consecutive_failures: 0,
-            created_at_unix_secs: record.now_unix_secs,
-            updated_at_unix_secs: record.now_unix_secs,
-        };
-        targets.insert(record.id, stored);
+        let stored = new_enabled_target(record);
+        targets.insert(stored.id.clone(), stored);
         Ok(true)
     }
 
@@ -204,7 +241,7 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
         let mut targets = self.targets.lock().expect("channel probe repository lock");
         let stale: Vec<String> = targets
             .values()
-            .filter(|target| !live.contains(target.scope_key().as_str()))
+            .filter(|target| !target.is_in_live_scopes(&live))
             .map(|target| target.id.clone())
             .collect();
         let mut removed = 0u64;
@@ -449,6 +486,90 @@ mod tests {
             reason: None,
             detail_json: None,
             now_unix_secs: at,
+        }
+    }
+
+    #[tokio::test]
+    async fn enrollment_is_additive_and_idempotent() {
+        let mut existing = StoredChannelProbeTarget {
+            enabled: false,
+            freq: CHANNEL_PROBE_FREQ_MIN.into(),
+            interval_n: 9,
+            at_time: "12:30".into(),
+            week_days: "2,5".into(),
+            offset_minutes: 3,
+            probe_message: "custom message".into(),
+            last_run_at_unix_secs: Some(200),
+            last_status: Some("bad".into()),
+            last_latency_ms: Some(31),
+            last_status_code: Some(503),
+            last_reason: Some("unavailable".into()),
+            consecutive_failures: 2,
+            created_at_unix_secs: 100,
+            updated_at_unix_secs: 200,
+            ..target("original")
+        };
+        let unrelated = StoredChannelProbeTarget {
+            enabled: false,
+            model_name: Some("model-c".into()),
+            ..target("unrelated")
+        };
+        let repository =
+            InMemoryChannelProbeRepository::seed_targets([existing.clone(), unrelated.clone()]);
+        let records = vec![
+            upsert("alternate", CHANNEL_PROBE_KIND_MODEL, Some("model-a")),
+            upsert("new", CHANNEL_PROBE_KIND_MODEL, Some("model-b")),
+            upsert("duplicate", CHANNEL_PROBE_KIND_MODEL, Some("model-b")),
+        ];
+        existing.enabled = true;
+        let new = StoredChannelProbeTarget {
+            model_name: Some("model-b".into()),
+            ..target("new")
+        };
+        let expected = vec![existing, new, unrelated];
+        for batch in [records.clone(), records, Vec::new()] {
+            repository
+                .enroll_channel_probe_targets(batch)
+                .await
+                .expect("enroll");
+            assert_eq!(
+                repository
+                    .list_channel_probe_targets(None)
+                    .await
+                    .expect("list"),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_enrollment_rolls_back_reenables_and_inserts() {
+        let existing = StoredChannelProbeTarget {
+            enabled: false,
+            ..target("original")
+        };
+        let repository = InMemoryChannelProbeRepository::seed_targets([existing.clone()]);
+        for failing in [
+            upsert("", CHANNEL_PROBE_KIND_MODEL, Some("model-a")),
+            upsert("original", CHANNEL_PROBE_KIND_CHANNEL, None),
+            upsert("new", CHANNEL_PROBE_KIND_CHANNEL, None),
+        ] {
+            let batch = vec![
+                upsert("alternate", CHANNEL_PROBE_KIND_MODEL, Some("model-a")),
+                upsert("new", CHANNEL_PROBE_KIND_MODEL, Some("model-b")),
+                failing,
+            ];
+            assert!(repository
+                .enroll_channel_probe_targets(batch)
+                .await
+                .is_err());
+            assert_eq!(
+                repository
+                    .list_channel_probe_targets(None)
+                    .await
+                    .expect("list"),
+                vec![existing.clone()]
+            );
         }
     }
 
@@ -879,6 +1000,18 @@ mod tests {
             .await
             .expect("find")
             .expect("target");
+        let parent = StoredChannelProbeTarget::channel_scope_key(
+            &kept.channel_id,
+            &kept.endpoint_id,
+            &kept.key_id,
+        );
+        assert_eq!(
+            repository
+                .delete_channel_probe_targets_outside(&[parent])
+                .await
+                .expect("prune by parent"),
+            0
+        );
         assert_eq!(
             repository
                 .delete_channel_probe_targets_outside(&[kept.scope_key()])

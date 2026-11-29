@@ -107,15 +107,16 @@ describe('main layout navigation builder', () => {
 
     const overviewItems = adminNavigation.find(group => group.title === 'tx:nav.group.overview')?.items ?? []
     expect(overviewItems.findIndex(item => item.name === '远程控制')).toBe(
-      overviewItems.findIndex(item => item.name === 'tx:nav.healthMonitor') + 1,
+      overviewItems.findIndex(item => item.name === 'tx:nav.channelProbe') + 1,
     )
   })
 
-  it('keeps the five fixed overview destinations in product order', () => {
+  it('places channel probes directly below health monitoring in overview only', () => {
     const navigation = buildNavigation({ canAccessAdmin: true, modules: {}, isModuleActive: () => false })
     expect(navigation[0]?.items.map(item => item.href)).toEqual([
-      '/admin/dashboard', '/admin/operations', '/admin/user-stats', '/admin/cost-analysis', '/admin/health-monitor',
+      '/admin/dashboard', '/admin/operations', '/admin/user-stats', '/admin/cost-analysis', '/admin/health-monitor', '/admin/channel-probe',
     ])
+    expect(navigation.slice(1).flatMap(group => group.items.map(item => item.href))).not.toContain('/admin/channel-probe')
   })
 
   it('offers one provider destination for management and scheduling', () => {

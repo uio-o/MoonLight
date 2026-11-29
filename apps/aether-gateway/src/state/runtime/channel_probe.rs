@@ -60,15 +60,12 @@ impl AppState {
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
-    pub(crate) async fn insert_channel_probe_target_if_absent(
+    pub(crate) async fn enroll_channel_probe_targets(
         &self,
-        record: UpsertChannelProbeTargetRecord,
-    ) -> Result<bool, GatewayError> {
-        let Some(repository) = self.data.channel_probe_target_writer() else {
-            return Ok(false);
-        };
-        repository
-            .insert_channel_probe_target_if_absent(record)
+        records: Vec<UpsertChannelProbeTargetRecord>,
+    ) -> Result<(), GatewayError> {
+        self.data
+            .enroll_channel_probe_targets(records)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
