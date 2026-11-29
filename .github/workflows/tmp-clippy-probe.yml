@@ -1,0 +1,52 @@
+name: Temporary Clippy Probe
+
+on:
+  push:
+    branches: [tmp/clippy-probe]
+
+jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.95.0
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          shared-key: rust-ci-${{ runner.os }}
+          workspaces: . -> target
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+
+      # One step, three scopes, `set +e` so a failure does not stop the other
+      # two. Each scope reports its own exit code and its own diagnostic lines,
+      # so the log is parseable without depending on the job conclusion.
+      - name: Clippy (all three CI scopes)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          set +e
+          echo "=== SCOPE data ==="
+          cargo clippy -p aether-data --all-targets -- -D warnings > /tmp/scope-data.log 2>&1
+          echo "data_exit=$?"
+          grep -cE "^(warning|error)" /tmp/scope-data.log
+          grep -E "^(warning|error)" /tmp/scope-data.log | head -20
+          echo "=== SCOPE gateway ==="
+          cargo clippy -p aether-gateway --lib --bins --examples -- -D warnings > /tmp/scope-gw.log 2>&1
+          echo "gateway_exit=$?"
+          grep -cE "^(warning|error)" /tmp/scope-gw.log
+          grep -E "^(warning|error)" /tmp/scope-gw.log | head -20
+          echo "=== SCOPE rest ==="
+          cargo clippy --workspace --exclude aether-gateway --exclude aether-data --exclude aether-integration-tests --all-targets -- -D warnings > /tmp/scope-rest.log 2>&1
+          echo "rest_exit=$?"
+          grep -cE "^(warning|error)" /tmp/scope-rest.log
+          grep -E "^(warning|error)" /tmp/scope-rest.log | head -30
+          echo "=== ALL SCOPES DONE ==="
