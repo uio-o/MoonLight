@@ -144,9 +144,19 @@ pub(crate) fn spawn_channel_probe_worker(app: AppState) -> Option<JoinHandle<()>
             interval.tick().await;
             let mut last_sync = 0u64;
             let mut last_prune = 0u64;
+            let mut last_artwork_cleanup = 0u64;
+            let mut quiz_scan = tokio::task::JoinSet::new();
             loop {
                 interval.tick().await;
                 let now = now_unix_secs();
+                if now.saturating_sub(last_artwork_cleanup) >= 3_600 {
+                    if let Some(repository) = app.data.channel_probe_run_repository() {
+                        match repository.expire_pelican_artwork(now).await {
+                            Ok(_) => last_artwork_cleanup = now,
+                            Err(error) => tracing::warn!("pelican artwork cleanup failed: {error}"),
+                        }
+                    }
+                }
                 if now.saturating_sub(last_sync) >= config.sync_interval.as_secs() {
                     if let Err(error) = sync_channel_probe_targets(&app).await {
                         tracing::warn!(
@@ -163,6 +173,20 @@ pub(crate) fn spawn_channel_probe_worker(app: AppState) -> Option<JoinHandle<()>
                         "channel probe tick failed: {}",
                         error.into_message()
                     );
+                }
+                if let Some(Err(error)) = quiz_scan.try_join_next() {
+                    tracing::warn!("quiz scan task failed: {error}");
+                }
+                if quiz_scan.is_empty() {
+                    let app = app.clone();
+                    quiz_scan.spawn(async move {
+                        if let Err(error) = super::quiz::tick(&app).await {
+                            tracing::warn!("quiz scan failed: {}", error.into_message());
+                        }
+                    });
+                }
+                if let Err(error) = super::pelican_schedule::tick(&app).await {
+                    tracing::warn!("pelican scan failed: {}", error.into_message());
                 }
                 if now.saturating_sub(last_prune) >= 86_400 {
                     let cutoff = now.saturating_sub(config.retention.as_secs());
@@ -378,6 +402,24 @@ mod tests {
         let due = select_due_targets(&targets, now, 10);
         assert_eq!(due.len(), 2);
         assert_eq!(due[0].id, "a", "never-run targets sort stalest-first");
+    }
+
+    #[test]
+    fn channel_and_model_in_one_scope_follow_their_own_schedules() {
+        let now = 1_700_000_000;
+        let mut channel = target("channel", ProbeFreq::Hour, 1, Some(now - 600), "shared");
+        channel.kind = "channel".into();
+        channel.model_name = None;
+        let model = target("model", ProbeFreq::Min, 5, Some(now - 600), "shared");
+        let mut targets = [channel, model];
+        let due = select_due_targets(&targets, now, 2);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "model");
+        targets[1].last_run_at_unix_secs = Some(now);
+        targets[0].last_run_at_unix_secs = Some(now - 7200);
+        let due = select_due_targets(&targets, now, 2);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "channel");
     }
 
     #[test]

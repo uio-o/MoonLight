@@ -90,6 +90,8 @@ pub(crate) struct ChannelProbeTargetView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ChannelProbeHistoryCell {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<&'static str>,
     pub(crate) status: &'static str,
     pub(crate) at_unix_secs: u64,
 }
@@ -194,10 +196,29 @@ fn build_history(runs: Option<&Vec<StoredChannelProbeRun>>) -> Vec<ChannelProbeH
     runs.iter()
         .take(HISTORY_CELLS)
         .map(|run| ChannelProbeHistoryCell {
+            reason: public_skip_reason(run),
             status: status_label(run.status.as_str()),
             at_unix_secs: run.created_at_unix_secs,
         })
         .collect()
+}
+
+fn public_skip_reason(run: &StoredChannelProbeRun) -> Option<&'static str> {
+    if run.status != "skip" {
+        return None;
+    }
+    let reason = run.reason.as_deref()?;
+    if reason.starts_with("端点格式 ") && reason.ends_with(" 暂不支持一句话探针") {
+        return Some("端点格式暂不支持一句话探针");
+    }
+    [
+        "模型探针缺少模型名",
+        "渠道传输快照不可用，可能密钥或端点已删除",
+        "无法构造上游请求地址",
+        "上游鉴权不可用，可能是 OAuth 授权已过期",
+    ]
+    .into_iter()
+    .find(|public| *public == reason)
 }
 
 fn status_label(raw: &str) -> &'static str {
@@ -378,6 +399,34 @@ mod tests {
         assert_eq!(overview.totals.model_skip, 1);
         assert_eq!(overview.totals.model_bad, 0);
         assert_eq!(overview.totals.worst, "ok");
+    }
+
+    #[test]
+    fn history_only_exposes_public_reasons_from_the_same_skip() {
+        for (status, reason, expected) in [
+            (
+                "skip",
+                Some("无法构造上游请求地址"),
+                Some("无法构造上游请求地址"),
+            ),
+            (
+                "skip",
+                Some("端点格式 private 暂不支持一句话探针"),
+                Some("端点格式暂不支持一句话探针"),
+            ),
+            ("skip", None, None),
+            ("skip", Some("private diagnostic"), None),
+            ("bad", Some("无法构造上游请求地址"), None),
+        ] {
+            let mut record = run("a", status, 100);
+            record.reason = reason.map(str::to_owned);
+            let cells = build_history(Some(&vec![record]));
+            let json = serde_json::to_value(&cells[0]).unwrap();
+            assert_eq!(
+                json.get("reason"),
+                expected.map(serde_json::Value::from).as_ref()
+            );
+        }
     }
 
     #[test]

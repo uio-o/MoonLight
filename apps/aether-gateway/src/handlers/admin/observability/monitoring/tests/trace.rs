@@ -1099,15 +1099,19 @@ async fn admin_monitoring_trace_provider_stats_returns_local_payload() {
             Some(20),
             Some(200),
         ),
-        sample_candidate(
-            "cand-2",
-            "req-b",
-            0,
-            RequestCandidateStatus::Failed,
-            Some(201),
-            Some(40),
-            Some(502),
-        ),
+        {
+            let mut failure = sample_candidate(
+                "cand-2",
+                "req-b",
+                0,
+                RequestCandidateStatus::Failed,
+                Some(201),
+                Some(40),
+                Some(502),
+            );
+            failure.extra_data = Some(json!({"upstream_response": {"status_code": 502}}));
+            failure
+        },
         sample_candidate(
             "cand-3",
             "req-c",
@@ -1116,6 +1120,15 @@ async fn admin_monitoring_trace_provider_stats_returns_local_payload() {
             Some(301),
             Some(60),
             Some(499),
+        ),
+        sample_candidate(
+            "legacy-429",
+            "req-unknown",
+            0,
+            RequestCandidateStatus::Failed,
+            Some(201),
+            Some(999),
+            Some(429),
         ),
         sample_candidate(
             "cand-4",
@@ -1155,16 +1168,17 @@ async fn admin_monitoring_trace_provider_stats_returns_local_payload() {
         .expect("body should read");
     let payload: serde_json::Value = serde_json::from_slice(&body).expect("json body should parse");
     assert_eq!(payload["provider_id"], json!("provider-1"));
-    assert_eq!(payload["total_attempts"], json!(5));
+    assert_eq!(payload["total_attempts"], json!(2));
+    assert_eq!(payload["unconfirmed_candidates"], json!(2));
     assert_eq!(payload["success_count"], json!(1));
     assert_eq!(payload["failed_count"], json!(1));
-    assert_eq!(payload["cancelled_count"], json!(1));
+    assert_eq!(payload["cancelled_count"], json!(0));
     assert_eq!(payload["skipped_count"], json!(0));
     assert_eq!(payload["pending_count"], json!(0));
     assert_eq!(payload["available_count"], json!(1));
     assert_eq!(payload["unused_count"], json!(1));
     assert_eq!(payload["failure_rate"], json!(50.0));
-    assert_eq!(payload["avg_latency_ms"], json!(40.0));
+    assert_eq!(payload["avg_latency_ms"], json!(30.0));
 }
 
 #[tokio::test]

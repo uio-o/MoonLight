@@ -56,15 +56,18 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { enrollChannelProbe, fetchChannelProbeCandidates, type ChannelProbeCandidate } from '@/api/channel-probe'
+import { enrollChannelProbe, fetchChannelProbeCandidates, type ChannelProbeCandidate, type ChannelProbeTargetView } from '@/api/channel-probe'
 import Button from '@/components/ui/button.vue'
 import Dialog from '@/components/ui/dialog/Dialog.vue'
 import Input from '@/components/ui/input.vue'
 import { useI18n } from '@/i18n'
+import { useConfirm } from '@/composables/useConfirm'
 import { getErrorMessage } from '@/types/api-error'
 
-const { t } = useI18n()
+const props = defineProps<{ targets: Pick<ChannelProbeTargetView, 'kind' | 'channel_id' | 'key_id' | 'endpoint_id' | 'model_name' | 'enabled'>[] }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
+const { t } = useI18n()
+const { confirm } = useConfirm()
 const scopes = ref<ChannelProbeCandidate[]>([])
 const selected = ref<ChannelProbeCandidate | null>(null)
 const scopeQuery = ref('')
@@ -111,10 +114,22 @@ function choose(scope: ChannelProbeCandidate | null) {
 async function save() {
   if (!selected.value || saving.value) return
   const { channel_id, key_id, endpoint_id } = selected.value
+  const enabledModels = new Set(props.targets.filter(target => target.kind === 'model' && target.enabled &&
+    target.channel_id === channel_id && target.key_id === key_id && target.endpoint_id === endpoint_id
+  ).map(target => target.model_name))
+  const selectedModels = [...models.value]
+  const activationCount = selectedModels.filter(model => !enabledModels.has(model)).length
   saving.value = true
   error.value = ''
   try {
-    await enrollChannelProbe({ channel_id, key_id, endpoint_id, models: [...models.value] })
+    if (activationCount && !await confirm({
+      title: t('ui.channelProbeModelEnableCostTitleCount', { count: activationCount }),
+      message: t('ui.channelProbeModelRunCostHint'),
+      confirmText: t('ui.channelProbeModelRunCostConfirm'),
+      cancelText: t('ui.channelProbeCancel'),
+      variant: 'warning',
+    })) return
+    await enrollChannelProbe({ channel_id, key_id, endpoint_id, models: selectedModels })
     emit('saved')
   } catch (err) {
     error.value = getErrorMessage(err, t('ui.channelProbeEnrollFailed'))

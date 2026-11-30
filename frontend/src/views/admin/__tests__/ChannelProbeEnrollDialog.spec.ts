@@ -5,6 +5,9 @@ import ChannelProbeEnrollDialog from '../ChannelProbeEnrollDialog.vue'
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('@/api/client', () => ({ default: http }))
 
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm: confirmMock }) }))
+
 const base = '/api/admin/channel-probe'
 const alpha = {
   channel_id: 'ch-1', channel_name: 'Alpha', key_id: 'key-a', label: 'Primary',
@@ -25,10 +28,13 @@ async function flush() {
   await new Promise(resolve => setTimeout(resolve, 0))
   await nextTick()
 }
-async function mount() {
+async function mount(targets = [
+  { ...alpha, kind: 'model' as const, model_name: 'hy4-preview', enabled: true },
+  { ...alpha, kind: 'model' as const, model_name: 'paused', enabled: false },
+]) {
   root = document.createElement('div')
   document.body.appendChild(root)
-  app = createApp(ChannelProbeEnrollDialog, { onSaved, onClose })
+  app = createApp(ChannelProbeEnrollDialog, { onSaved, onClose, targets })
   app.mount(root)
   await flush()
 }
@@ -53,6 +59,7 @@ function payload(candidate: typeof alpha, models: string[]) {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  confirmMock.mockResolvedValue(true)
   http.get.mockResolvedValue(candidates)
   http.post.mockResolvedValue(success)
 })
@@ -62,6 +69,20 @@ afterEach(() => {
 })
 
 describe('ChannelProbeEnrollDialog', () => {
+  it.each([
+    { models: ['hy4-preview'], count: 0 },
+    { models: ['hy4-preview', 'new'], count: 1 },
+    { models: ['hy4-preview', 'paused'], count: 1 },
+  ])('confirms only newly activated models for $models', async ({ models, count }) => {
+    http.get.mockResolvedValue({ data: { candidates: [{ ...alpha, models }] } })
+    await mount()
+    await click(alpha.label)
+    for (const model of models) checkbox(model).click()
+    await click('保存')
+    expect(confirmMock).toHaveBeenCalledTimes(count)
+    if (count) expect(confirmMock.mock.calls[0][0].title).toContain('1 个模型')
+    expect(http.post).toHaveBeenCalledExactlyOnceWith(`${base}/enroll`, payload(alpha, models))
+  })
   it('filters candidate scopes and enrolls the channel without selecting any model', async () => {
     await mount()
     expect(http.get).toHaveBeenCalledWith(`${base}/candidates`)
@@ -74,7 +95,24 @@ describe('ChannelProbeEnrollDialog', () => {
     expect(checkbox('beta-only').checked).toBe(false)
     await click('保存')
     expect(http.post).toHaveBeenCalledExactlyOnceWith(`${base}/enroll`, payload(beta, []))
+    expect(confirmMock).not.toHaveBeenCalled()
     expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires upstream cost confirmation before enrolling a model', async () => {
+    await mount()
+    await click(alpha.label)
+    checkbox('shared').click()
+    confirmMock.mockResolvedValueOnce(false)
+    await click('保存')
+    expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: expect.stringContaining('1 个模型'),
+      message: expect.stringContaining('可能产生上游费用'),
+      confirmText: '确认启用',
+    }))
+    expect(http.post).not.toHaveBeenCalled()
+    await click('保存')
+    expect(http.post).toHaveBeenCalledExactlyOnceWith(`${base}/enroll`, payload(alpha, ['shared']))
   })
 
   it('clears selected models when switching key and endpoint under the same channel', async () => {

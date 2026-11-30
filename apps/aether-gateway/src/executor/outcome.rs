@@ -139,6 +139,35 @@ pub(crate) fn record_failed_usage_for_deferred_response<'a>(
     }
 }
 
+pub(crate) async fn record_local_rate_limit(
+    state: &AppState,
+    request_id: &str,
+    decision: Option<&GatewayControlDecision>,
+) {
+    let Some(decision) = decision.filter(|decision| decision.route_class.as_deref() == Some("ai_public")) else {
+        return;
+    };
+    if !state.usage_runtime.is_enabled() {
+        return;
+    }
+    let auth = decision.auth_context.as_ref();
+    let data = UsageEventData {
+        user_id: auth.map(|auth| auth.user_id.clone()),
+        api_key_id: auth.map(|auth| auth.api_key_id.clone()),
+        api_format: decision.auth_endpoint_signature.clone(),
+        model: "unknown".into(),
+        provider_name: "unknown".into(),
+        status_code: Some(429),
+        error_message: Some("Local rate limit exceeded".into()),
+        request_metadata: crate::usage::reporting::failure::with_analytics_failure(None, "gateway", "admission", "local_rate_limit"),
+        ..Default::default()
+    };
+    state.usage_runtime.record_terminal_event_direct(
+        state.usage_lifecycle_data_state().as_ref(),
+        UsageEvent::new(UsageEventType::Failed, request_id.to_owned(), data),
+    ).await;
+}
+
 pub(crate) fn is_deferred_upstream_response(response: &Response<Body>) -> bool {
     response
         .extensions()
@@ -401,7 +430,11 @@ pub(crate) async fn record_failed_usage_for_exhausted_request(
             "analytics_failure".into(),
             json!({
                 "origin": if upstream_status_code.is_some() { "upstream" } else { "gateway" },
-                "stage": "routing", "reason": "candidates_exhausted", "schema_version": 1,
+                "stage": "routing", "reason": match (upstream_status_code, upstream_error_type.as_deref()) {
+                    (Some(429), _) => "upstream_429",
+                    (_, Some("upstream_total_timeout" | "connect_timeout" | "read_timeout" | "first_byte_timeout")) => "upstream_timeout",
+                    _ => "candidates_exhausted",
+                }, "schema_version": 1,
             }),
         );
     }

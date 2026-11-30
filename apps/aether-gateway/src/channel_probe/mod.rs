@@ -1,19 +1,16 @@
 //! Channel health probes — 渠道检验.
 //!
-//! Four independent schedules were designed; this module ships the first two,
-//! because they are the two that answer "is my gateway actually working right
-//! now" and they are nearly free:
+//! Connectivity targets and the opt-in model artwork check share the run store.
 //!
 //! | 路 | kind | What it asks | Cost |
 //! |---|---|---|---|
 //! | 1 | `channel` | Is this key accepted and this endpoint alive? | one model-list fetch, no inference billed |
 //! | 2 | `model` | Can this model actually produce output for me? | one short round trip, capped at 32 tokens |
 //!
-//! The remaining two (题库检验 and 鹈鹕检验) are deliberately absent rather than
-//! stubbed: a quiz bank needs ~23 hand-written questions with deterministic
-//! checkers, and the pelican run costs real money per execution. Both are
-//! content problems, not code problems, and neither belongs in a half-built
-//! state.
+//! | 4 | `pelican` | Can this model draw an animated pelican riding a bicycle? | one generation with a 4096-token output budget and local streaming XML analysis |
+//!
+//! Pelican configuration belongs to the enrolled model. Its run history and
+//! daily dispatch reservation are independent of connectivity stamps.
 //!
 //! ## What a probe is not
 //!
@@ -31,7 +28,10 @@
 pub(crate) mod cadence;
 pub(crate) mod candidates;
 pub(crate) mod payload;
+pub(crate) mod pelican;
+pub(crate) mod pelican_schedule;
 pub(crate) mod probe;
+pub(crate) mod quiz;
 pub(crate) mod worker;
 
 pub(crate) use cadence::ProbeCadence;

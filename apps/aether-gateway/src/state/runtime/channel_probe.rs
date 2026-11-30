@@ -6,6 +6,11 @@ use aether_data::repository::channel_probe::{
 use crate::{AppState, GatewayError};
 
 impl AppState {
+    pub(crate) async fn traffic_health(&self, from_ms: i64, to_ms: i64) -> Result<Option<serde_json::Value>, GatewayError> {
+        let Some(repository) = self.data.channel_probe_run_repository() else { return Ok(None) };
+        repository.traffic_health(from_ms, to_ms).await.map_err(|err| GatewayError::Internal(err.to_string()))
+    }
+
     /// Whether this deployment has anywhere to record probe results.
     ///
     /// The worker asks this before it schedules itself: a memory-backed or test
@@ -111,6 +116,16 @@ impl AppState {
         };
         repository
             .record_channel_probe_run(record)
+            .await
+            .map_err(|err| GatewayError::Internal(err.to_string()))
+    }
+
+    pub(crate) async fn pelican_artwork(&self, id: &str) -> Result<Option<String>, GatewayError> {
+        let Some(repository) = self.data.channel_probe_run_repository() else {
+            return Err(GatewayError::Internal("渠道检验数据层不可用".into()));
+        };
+        repository
+            .pelican_artwork(id)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }

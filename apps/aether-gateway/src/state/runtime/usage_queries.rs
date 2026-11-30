@@ -58,13 +58,13 @@ impl AppState {
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
-    pub(crate) async fn read_request_candidates_by_provider_id(
+    pub(crate) async fn provider_trace_observations(
         &self,
         provider_id: &str,
         limit: usize,
-    ) -> Result<Vec<candidates::StoredRequestCandidate>, GatewayError> {
+    ) -> Result<Vec<candidates::ProviderTraceObservation>, GatewayError> {
         self.data
-            .list_request_candidates_by_provider_id(provider_id, limit)
+            .provider_trace_observations(provider_id, limit)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }

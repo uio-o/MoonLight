@@ -231,7 +231,8 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 request_context.request_method.clone(),
                 decision.route_kind.as_deref(),
             ) {
-                (Some("channel_probe"), http::Method::POST, Some("enroll"))
+                (Some("channel_probe"), http::Method::POST, Some("enroll" | "quiz_quote" | "quiz_run" | "pelican_quote" | "pelican_run"))
+                | (Some("channel_probe"), http::Method::PUT, Some("pelican_save" | "quiz_save"))
                 | (
                     Some("channel_probe"),
                     http::Method::PATCH | http::Method::PUT,

@@ -19,6 +19,80 @@ use aether_data_contracts::repository::channel_probe::{
 pub struct InMemoryChannelProbeRepository {
     targets: Mutex<BTreeMap<String, StoredChannelProbeTarget>>,
     runs: Mutex<Vec<StoredChannelProbeRun>>,
+    quizzes: Mutex<BTreeMap<String, serde_json::Value>>,
+    pelicans: Mutex<PelicanLedger>,
+    artworks: Mutex<BTreeMap<String, String>>,
+}
+
+use aether_data_contracts::repository::channel_probe::PELICAN_ARTWORK_RETENTION_SECS;
+
+fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn artwork_is_expired(run: &StoredChannelProbeRun, now: u64) -> bool {
+    now.saturating_sub(run.created_at_unix_secs) >= PELICAN_ARTWORK_RETENTION_SECS
+}
+
+fn mark_artwork_expired(run: &mut StoredChannelProbeRun) {
+    if let Some(detail) = run
+        .detail_json
+        .as_mut()
+        .filter(|detail| detail["has_artwork"] == true)
+    {
+        detail["has_artwork"] = false.into();
+        detail["artwork_expired"] = true.into();
+    }
+}
+
+#[derive(Debug, Default)]
+struct PelicanLedger {
+    configs: BTreeMap<String, serde_json::Value>,
+    claims: BTreeMap<(String, String), (u64, String, bool)>,
+}
+
+fn pelican_snapshot(
+    targets: &BTreeMap<String, StoredChannelProbeTarget>,
+    ledger: &PelicanLedger,
+    id: &str,
+) -> Option<serde_json::Value> {
+    let model = targets.get(id).filter(|target| target.is_model_kind())?;
+    let name = model.model_name.as_ref()?;
+    let channel = targets.values().find(|c| {
+        c.kind == "channel"
+            && c.enabled
+            && c.channel_id == model.channel_id
+            && c.key_id == model.key_id
+            && c.endpoint_id == model.endpoint_id
+    });
+    let schedule = |target: &StoredChannelProbeTarget| serde_json::json!({"freq":target.freq,"interval_n":target.interval_n,"at_time":target.at_time,"week_days":target.week_days,"offset_minutes":target.offset_minutes});
+    let claim = ledger.claims.get(&(model.channel_id.clone(), name.clone()));
+    Some(
+        serde_json::json!({"id":id,"enabled":model.enabled,"channel":model.channel_id,"key":model.key_id,"endpoint":model.endpoint_id,"model":name,"config":ledger.configs.get(id),"model_schedule":schedule(model),"channel_schedule":channel.map(schedule),"last_claim":claim.map(|(stamp,_,_)|stamp),"claim_id":claim.map(|(_,id,_)|id)}),
+    )
+}
+
+fn daily_rate(target: &StoredChannelProbeTarget) -> f64 {
+    match target.freq.trim().to_ascii_lowercase().as_str() {
+        "min" | "minute" | "minutes" => 1440.0 / f64::from(target.interval_n.max(1)),
+        "hour" | "hours" => 24.0 / f64::from(target.interval_n.max(1)),
+        "day" | "daily" => 1.0,
+        "week" | "weekly" => {
+            target
+                .week_days
+                .split(',')
+                .filter_map(|s| s.trim().parse::<u8>().ok())
+                .filter(|d| (1..=7).contains(d))
+                .collect::<BTreeSet<_>>()
+                .len()
+                .max(1) as f64
+                / 7.0
+        }
+        _ => 1440.0,
+    }
 }
 
 impl InMemoryChannelProbeRepository {
@@ -33,6 +107,9 @@ impl InMemoryChannelProbeRepository {
         Self {
             targets: Mutex::new(targets),
             runs: Mutex::new(Vec::new()),
+            quizzes: Default::default(),
+            pelicans: Default::default(),
+            artworks: Default::default(),
         }
     }
 
@@ -43,8 +120,19 @@ impl InMemoryChannelProbeRepository {
         Self {
             targets: Mutex::new(BTreeMap::new()),
             runs: Mutex::new(items.into_iter().collect()),
+            quizzes: Default::default(),
+            pelicans: Default::default(),
+            artworks: Default::default(),
         }
     }
+}
+
+fn run_summary(run: &StoredChannelProbeRun) -> StoredChannelProbeRun {
+    let mut summary = run.clone();
+    if run.kind == "pelican" && artwork_is_expired(run, current_unix_secs()) {
+        mark_artwork_expired(&mut summary);
+    }
+    summary
 }
 
 /// The conflict key of the unique index: a model probe is scoped by model name,
@@ -208,8 +296,10 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
         if patch.is_empty() {
             return Ok(Some(target.clone()));
         }
+        let previous_rate = daily_rate(target);
         if let Some(enabled) = patch.enabled {
             target.enabled = enabled;
+            if !enabled { self.quizzes.lock().unwrap().remove(id); }
         }
         if let Some(freq) = patch.freq {
             target.freq = freq;
@@ -230,7 +320,25 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
             target.probe_message = probe_message;
         }
         target.updated_at_unix_secs = patch.now_unix_secs;
-        Ok(Some(target.clone()))
+        let result = target.clone();
+        let mut ledger = self.pelicans.lock().unwrap();
+        if result.is_model_kind() && !result.enabled {
+            ledger.configs.remove(id);
+        }
+        if !result.enabled || daily_rate(&result) > previous_rate {
+            for (child, config) in &mut ledger.configs {
+                if targets.get(child).is_some_and(|c| {
+                    c.channel_id == result.channel_id
+                        && c.key_id == result.key_id
+                        && c.endpoint_id == result.endpoint_id
+                }) && ((child == id && config["source"] == "model")
+                    || (result.kind == "channel" && config["source"] == "channel"))
+                {
+                    config["paused"] = true.into();
+                }
+            }
+        }
+        Ok(Some(result))
     }
 
     async fn delete_channel_probe_targets_outside(
@@ -247,6 +355,7 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
         let mut removed = 0u64;
         for id in &stale {
             if targets.remove(id).is_some() {
+                self.quizzes.lock().unwrap().remove(id);
                 removed += 1;
             }
         }
@@ -257,18 +366,185 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
         // the overview.
         let mut runs = self.runs.lock().expect("channel probe repository lock");
         runs.retain(|run| !stale.contains(&run.target_id));
+        self.artworks
+            .lock()
+            .unwrap()
+            .retain(|id, _| runs.iter().any(|run| &run.id == id));
         Ok(removed)
     }
 }
 
 #[async_trait]
 impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
+    async fn quiz_config(&self, id: &str) -> Result<Option<serde_json::Value>, DataLayerError> {
+        Ok(self.quizzes.lock().unwrap().get(id).cloned())
+    }
+    async fn active_quizzes(&self) -> Result<Vec<String>, DataLayerError> {
+        Ok(self.quizzes.lock().unwrap().keys().cloned().collect())
+    }
+    async fn set_quiz_config(&self, id: &str, expected: Option<&serde_json::Value>, replacement: Option<&serde_json::Value>) -> Result<bool, DataLayerError> {
+        let targets = self.targets.lock().unwrap();
+        if !targets.get(id).is_some_and(|target| target.enabled && target.is_model_kind()) { return Ok(false); }
+        let mut quizzes = self.quizzes.lock().unwrap();
+        if quizzes.get(id) != expected { return Ok(false); }
+        if let Some(config) = replacement { quizzes.insert(id.into(), config.clone()); } else { quizzes.remove(id); }
+        Ok(true)
+    }
+    async fn pelican_state(&self, id: &str) -> Result<Option<serde_json::Value>, DataLayerError> {
+        let targets = self.targets.lock().unwrap();
+        Ok(pelican_snapshot(
+            &targets,
+            &self.pelicans.lock().unwrap(),
+            id,
+        ))
+    }
+
+    async fn active_pelicans(&self) -> Result<Vec<serde_json::Value>, DataLayerError> {
+        let targets = self.targets.lock().unwrap();
+        let ledger = self.pelicans.lock().unwrap();
+        Ok(ledger
+            .configs
+            .iter()
+            .filter(|(id, c)| targets.get(*id).is_some_and(|t| t.enabled) && c["paused"] == false)
+            .filter_map(|(id, _)| pelican_snapshot(&targets, &ledger, id))
+            .collect())
+    }
+
+    async fn change_pelican(
+        &self,
+        id: &str,
+        expected: &serde_json::Value,
+        action: aether_data_contracts::repository::channel_probe::PelicanChange,
+    ) -> Result<bool, DataLayerError> {
+        use aether_data_contracts::repository::channel_probe::PelicanChange;
+        let targets = self.targets.lock().unwrap();
+        let mut ledger = self.pelicans.lock().unwrap();
+        if pelican_snapshot(&targets, &ledger, id).as_ref() != Some(expected) {
+            return Ok(false);
+        }
+        match action {
+            PelicanChange::Configure(None) => {
+                ledger.configs.remove(id);
+            }
+            PelicanChange::Configure(Some(config)) if expected["enabled"] == true => {
+                ledger.configs.insert(id.into(), config);
+            }
+            PelicanChange::Claim { run_id, trigger }
+                if expected["enabled"] == true && expected["config"]["paused"] == false =>
+            {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let key = (
+                    expected["channel"].as_str().unwrap().into(),
+                    expected["model"].as_str().unwrap().into(),
+                );
+                if ledger
+                    .claims
+                    .get(&key)
+                    .is_some_and(|(last, _, _)| now < last.saturating_add(86400))
+                {
+                    return Ok(false);
+                }
+                ledger.claims.insert(key, (now, run_id.clone(), false));
+                let target = &targets[id];
+                self.runs.lock().unwrap().push(StoredChannelProbeRun {
+                    id: run_id,
+                    target_id: id.into(),
+                    kind: "pelican".into(),
+                    channel_id: target.channel_id.clone(),
+                    key_id: target.key_id.clone(),
+                    endpoint_id: target.endpoint_id.clone(),
+                    model_name: target.model_name.clone(),
+                    status: "skip".into(),
+                    trigger_source: trigger.as_str().into(),
+                    latency_ms: None,
+                    status_code: None,
+                    reason: Some("已派发，尚未收到结果".into()),
+                    detail_json: None,
+                    created_at_unix_secs: now,
+                });
+            }
+            PelicanChange::DispatchOnce { run_id }
+                if expected["enabled"] == true && expected["config"]["paused"] == false =>
+            {
+                let key = (
+                    expected["channel"].as_str().unwrap().into(),
+                    expected["model"].as_str().unwrap().into(),
+                );
+                let Some((stamp, id, sent)) = ledger.claims.get_mut(&key) else {
+                    return Ok(false);
+                };
+                if *sent || *id != run_id {
+                    return Ok(false);
+                }
+                *sent = true;
+                *stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    async fn pelican_artwork(&self, id: &str) -> Result<Option<String>, DataLayerError> {
+        let runs = self.runs.lock().expect("channel probe repository lock");
+        if !runs
+            .iter()
+            .any(|run| run.id == id && !artwork_is_expired(run, current_unix_secs()))
+        {
+            return Ok(None);
+        }
+        Ok(self.artworks.lock().unwrap().get(id).cloned())
+    }
+
+    async fn expire_pelican_artwork(&self, now: u64) -> Result<u64, DataLayerError> {
+        let mut runs = self.runs.lock().unwrap();
+        let mut artworks = self.artworks.lock().unwrap();
+        let before = artworks.len();
+        for run in runs.iter_mut().filter(|run| artwork_is_expired(run, now)) {
+            if artworks.remove(&run.id).is_some() {
+                mark_artwork_expired(run);
+            }
+        }
+        Ok((before - artworks.len()) as u64)
+    }
+
+    async fn update_pelican_score(
+        &self,
+        id: &str,
+        detail: serde_json::Value,
+        reason: String,
+    ) -> Result<Option<StoredChannelProbeRun>, DataLayerError> {
+        let mut runs = self.runs.lock().unwrap();
+        let Some(run) = runs.iter_mut().find(|run| {
+            run.id == id
+                && run.kind == "pelican"
+                && !artwork_is_expired(run, current_unix_secs())
+                && run
+                    .detail_json
+                    .as_ref()
+                    .is_some_and(|value| value["scoring_failed"] == true)
+        }) else {
+            return Ok(None);
+        };
+        if !self.artworks.lock().unwrap().contains_key(id) {
+            return Ok(None);
+        }
+        run.detail_json = Some(detail);
+        run.reason = Some(reason);
+        Ok(Some(run.clone()))
+    }
+
     async fn record_channel_probe_run(
         &self,
         record: RecordChannelProbeRun,
     ) -> Result<StoredChannelProbeRun, DataLayerError> {
         record.validate()?;
-        let stored = StoredChannelProbeRun {
+        let mut stored = StoredChannelProbeRun {
             id: record.id,
             target_id: record.target_id,
             kind: record.kind,
@@ -294,6 +570,45 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
                 stored.target_id
             )));
         };
+        if stored.kind == "quiz" {
+            self.runs.lock().unwrap().push(stored.clone());
+            return Ok(stored);
+        }
+        if stored.kind == "pelican" {
+            let mut runs = self.runs.lock().expect("channel probe repository lock");
+            let mut artworks = self.artworks.lock().unwrap();
+            let existing = runs.iter_mut().find(|run| run.id == stored.id);
+            if let Some(run) = existing.as_ref() {
+                if run.kind != "pelican"
+                    || run.target_id != stored.target_id
+                    || artwork_is_expired(run, current_unix_secs())
+                    || run
+                        .detail_json
+                        .as_ref()
+                        .is_some_and(|detail| detail["artwork_expired"] == true)
+                {
+                    return Err(DataLayerError::InvalidInput(
+                        "cannot replace this pelican run".into(),
+                    ));
+                }
+                stored.created_at_unix_secs = run.created_at_unix_secs;
+            }
+            if let Some(serde_json::Value::String(artwork)) = stored
+                .detail_json
+                .as_mut()
+                .and_then(|detail| detail.as_object_mut())
+                .and_then(|detail| detail.remove("artwork"))
+            {
+                artworks.insert(stored.id.clone(), artwork);
+            }
+            let summary = stored.clone();
+            if let Some(existing) = existing {
+                *existing = stored;
+            } else {
+                runs.push(stored);
+            }
+            return Ok(summary);
+        }
         target.last_run_at_unix_secs = Some(stored.created_at_unix_secs);
         target.last_status = Some(stored.status.clone());
         target.last_latency_ms = stored.latency_ms;
@@ -349,7 +664,7 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
                     .before_unix_secs
                     .is_none_or(|before| run.created_at_unix_secs < before)
             })
-            .cloned()
+            .map(run_summary)
             .collect();
         listed.sort_by(|left, right| {
             right
@@ -372,7 +687,8 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
         // would evict a run that a later, older one should not displace.
         let per_target_limit = per_target_limit.clamp(1, 200) as usize;
         let runs = self.runs.lock().expect("channel probe repository lock");
-        let mut ordered: Vec<&StoredChannelProbeRun> = runs.iter().collect();
+        let mut ordered: Vec<&StoredChannelProbeRun> =
+            runs.iter().filter(|run| !matches!(run.kind.as_str(), "pelican" | "quiz")).collect();
         ordered.sort_by(|left, right| {
             right
                 .created_at_unix_secs
@@ -404,7 +720,7 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
     ) -> Result<u64, DataLayerError> {
         let mut runs = self.runs.lock().expect("channel probe repository lock");
         let before = runs.len();
-        runs.retain(|run| run.created_at_unix_secs >= cutoff_unix_secs);
+        runs.retain(|run| run.kind == "pelican" || run.created_at_unix_secs >= cutoff_unix_secs);
         Ok((before - runs.len()) as u64)
     }
 }
@@ -490,6 +806,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pelican_artwork_expires_but_its_score_is_retained() {
+        let now = super::current_unix_secs();
+        let expires = now + super::PELICAN_ARTWORK_RETENTION_SECS;
+        let model = target("model");
+        let repo = InMemoryChannelProbeRepository::seed_targets([model.clone()]);
+        let mut record = run("artwork", "model", ChannelProbeStatus::Ok, now);
+        record.kind = "pelican".into();
+        record.detail_json = Some(serde_json::json!({ "has_artwork": true, "artwork": "<svg/>" }));
+        let stored = repo.record_channel_probe_run(record).await.unwrap();
+        assert_eq!(
+            stored.detail_json,
+            Some(serde_json::json!({ "has_artwork": true }))
+        );
+        assert_eq!(
+            repo.list_channel_probe_runs(Default::default())
+                .await
+                .unwrap(),
+            vec![stored]
+        );
+        assert_eq!(
+            repo.pelican_artwork("artwork").await.unwrap().as_deref(),
+            Some("<svg/>")
+        );
+        assert!(repo
+            .list_channel_probe_run_history(30)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            repo.find_channel_probe_target("model").await.unwrap(),
+            Some(model)
+        );
+        assert_eq!(repo.expire_pelican_artwork(expires - 1).await.unwrap(), 0);
+        assert_eq!(repo.expire_pelican_artwork(expires).await.unwrap(), 1);
+        assert_eq!(repo.expire_pelican_artwork(expires + 1).await.unwrap(), 0);
+        repo.prune_channel_probe_runs_before(expires + 1)
+            .await
+            .unwrap();
+        assert!(repo.pelican_artwork("artwork").await.unwrap().is_none());
+        let history = repo
+            .list_channel_probe_runs(Default::default())
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history[0].detail_json.as_ref().unwrap()["artwork_expired"],
+            true
+        );
+    }
+
+    #[tokio::test]
     async fn enrollment_is_additive_and_idempotent() {
         let mut existing = StoredChannelProbeTarget {
             enabled: false,
@@ -540,6 +907,51 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[tokio::test]
+    async fn enrolling_the_same_model_keeps_its_recorded_runs_and_schedule() {
+        let original = StoredChannelProbeTarget {
+            interval_n: 4,
+            offset_minutes: 19,
+            ..target("original")
+        };
+        let repository = InMemoryChannelProbeRepository::seed_targets([original]);
+        let recorded = repository
+            .record_channel_probe_run(run(
+                "first",
+                "original",
+                ChannelProbeStatus::Ok,
+                1_700_000_100,
+            ))
+            .await
+            .expect("record");
+        let before = repository
+            .list_channel_probe_targets(None)
+            .await
+            .expect("targets");
+        repository
+            .enroll_channel_probe_targets(vec![upsert(
+                "duplicate",
+                CHANNEL_PROBE_KIND_MODEL,
+                Some("model-a"),
+            )])
+            .await
+            .expect("enroll");
+        assert_eq!(
+            repository
+                .list_channel_probe_targets(None)
+                .await
+                .expect("targets"),
+            before
+        );
+        assert_eq!(
+            repository
+                .list_channel_probe_run_history(30)
+                .await
+                .expect("history"),
+            vec![recorded]
+        );
     }
 
     #[tokio::test]

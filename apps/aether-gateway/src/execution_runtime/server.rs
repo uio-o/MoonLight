@@ -862,6 +862,7 @@ impl IntoResponse for ExecutionRuntimeAppError {
             ExecutionRuntimeServerError::Transport(
                 ExecutionRuntimeTransportError::UpstreamHttpStatus { status_code, .. },
             ) => StatusCode::from_u16(*status_code).unwrap_or(StatusCode::BAD_GATEWAY),
+            ExecutionRuntimeServerError::Transport(ExecutionRuntimeTransportError::NonStreamTotalTimeout(_)) => StatusCode::GATEWAY_TIMEOUT,
             ExecutionRuntimeServerError::Transport(
                 ExecutionRuntimeTransportError::ClientBuild(_)
                 | ExecutionRuntimeTransportError::BrowserClientBuild(_)
@@ -893,6 +894,7 @@ impl IntoResponse for ExecutionRuntimeAppError {
             ExecutionRuntimeServerError::Transport(
                 ExecutionRuntimeTransportError::UpstreamHttpStatus { status_code, .. },
             ) => format!("Upstream request returned HTTP {status_code}"),
+            ExecutionRuntimeServerError::Transport(ExecutionRuntimeTransportError::NonStreamTotalTimeout(_)) => "Upstream request timed out".to_string(),
             ExecutionRuntimeServerError::Transport(
                 ExecutionRuntimeTransportError::ClientBuild(_)
                 | ExecutionRuntimeTransportError::BrowserClientBuild(_)

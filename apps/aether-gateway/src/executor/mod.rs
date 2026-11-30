@@ -21,7 +21,7 @@ pub(crate) use outcome::{
     build_fast_local_execution_exhaustion, build_fast_local_execution_runtime_miss_context,
     build_local_execution_exhaustion, build_local_execution_runtime_miss_context,
     is_deferred_upstream_response, mark_deferred_upstream_response,
-    record_failed_usage_for_deferred_response, record_failed_usage_for_exhausted_request,
+    record_failed_usage_for_deferred_response, record_failed_usage_for_exhausted_request, record_local_rate_limit,
     record_failed_usage_for_runtime_miss_request, LocalExecutionExhaustion,
     LocalExecutionRequestOutcome, LocalExecutionRuntimeMissContext,
 };

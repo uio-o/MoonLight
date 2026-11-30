@@ -150,6 +150,7 @@ define_candidate_diagnostic_categories!(
         "upstream_error",
         "upstream_response_decode_failed",
         "upstream_response_too_large",
+        "upstream_total_timeout",
         "upstream_url_missing",
         "websocket_cancelled",
         "windsurf_native_execution_unavailable",
@@ -221,6 +222,62 @@ pub struct StoredRequestCandidate {
     pub created_at_unix_ms: u64,
     pub started_at_unix_ms: Option<u64>,
     pub finished_at_unix_ms: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct ProviderTraceObservation {
+    pub status: RequestCandidateStatus,
+    pub latency_ms: Option<u64>,
+    pub dispatched: Option<bool>,
+}
+
+impl From<StoredRequestCandidate> for ProviderTraceObservation {
+    fn from(row: StoredRequestCandidate) -> Self {
+        use RequestCandidateStatus::*;
+        let error = row.error_type.as_deref();
+        let upstream_code = row
+            .extra_data
+            .as_ref()
+            .and_then(|data| data.pointer("/upstream_response/status_code"))
+            .is_some_and(|value| !value.is_null());
+        let transport_failure = matches!(
+            error,
+            Some(
+                "connect_timeout"
+                    | "connecttimeout"
+                    | "first_byte_timeout"
+                    | "firstbytetimeout"
+                    | "read_timeout"
+                    | "readtimeout"
+                    | "upstream_total_timeout"
+                    | "image_sync_total_timeout"
+                    | "retryable_upstream_status"
+                    | "upstream4xx"
+                    | "upstream5xx"
+                    | "stream_missing_terminal_event"
+                    | "stream_terminal_error"
+                    | "upstream_response_decode_failed"
+                    | "upstream_response_too_large"
+            )
+        );
+        let dispatched = match row.status {
+            Skipped | Unused | Available => None,
+            _ if matches!(
+                error,
+                Some("gateway_admission_timeout" | "plan_usage_limit_exceeded")
+            ) =>
+            {
+                None
+            }
+            Success | Streaming => Some(true),
+            _ => Some(upstream_code || transport_failure),
+        };
+        Self {
+            status: row.status,
+            latency_ms: row.latency_ms,
+            dispatched,
+        }
+    }
 }
 
 impl StoredRequestCandidate {
@@ -739,6 +796,19 @@ pub trait RequestCandidateReadRepository: Send + Sync {
         provider_id: &str,
         limit: usize,
     ) -> Result<Vec<StoredRequestCandidate>, crate::DataLayerError>;
+
+    async fn provider_trace_observations(
+        &self,
+        provider_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ProviderTraceObservation>, crate::DataLayerError> {
+        Ok(self
+            .list_by_provider_id(provider_id, limit)
+            .await?
+            .into_iter()
+            .map(ProviderTraceObservation::from)
+            .collect())
+    }
 
     async fn list_finalized_by_endpoint_ids_since(
         &self,

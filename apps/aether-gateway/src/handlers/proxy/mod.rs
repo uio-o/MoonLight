@@ -1871,6 +1871,7 @@ async fn proxy_request_inner(
         );
         let response =
             build_local_user_rpm_limited_response(&trace_id, control_decision, rejection)?;
+        crate::executor::record_local_rate_limit(&state, &trace_id, control_decision).await;
         return Ok(finalize_gateway_response_with_context(
             &state,
             response,
@@ -1916,6 +1917,7 @@ async fn proxy_request_inner(
         {
             Ok(admission) => admission,
             Err(crate::plan_usage_policy::PlanUsageAdmissionError::Rejected(rejection)) => {
+                crate::executor::record_local_rate_limit(&state, &trace_id, control_decision).await;
                 let response = build_local_plan_usage_limited_response(
                     &trace_id,
                     control_decision,
@@ -1940,6 +1942,7 @@ async fn proxy_request_inner(
                     retry_after: 1,
                     window: "concurrent",
                 };
+                crate::executor::record_local_rate_limit(&state, &trace_id, control_decision).await;
                 let response = build_local_plan_usage_limited_response(
                     &trace_id,
                     control_decision,

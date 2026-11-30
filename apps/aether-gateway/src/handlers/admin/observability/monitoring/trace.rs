@@ -512,27 +512,34 @@ pub(super) async fn build_admin_monitoring_trace_provider_stats_response(
     };
 
     let candidates = state
-        .read_request_candidates_by_provider_id(&provider_id, limit)
+        .provider_trace_observations(&provider_id, limit)
         .await?;
-    let total_attempts = candidates.len();
-    let success_count = candidates
+    let confirmed = candidates
         .iter()
+        .filter(|item| item.dispatched == Some(true));
+    let unconfirmed_candidates = candidates
+        .iter()
+        .filter(|item| item.dispatched == Some(false))
+        .count();
+    let total_attempts = confirmed.clone().count();
+    let success_count = confirmed
+        .clone()
         .filter(|item| item.status == RequestCandidateStatus::Success)
         .count();
-    let failed_count = candidates
-        .iter()
+    let failed_count = confirmed
+        .clone()
         .filter(|item| item.status == RequestCandidateStatus::Failed)
         .count();
-    let cancelled_count = candidates
-        .iter()
+    let cancelled_count = confirmed
+        .clone()
         .filter(|item| item.status == RequestCandidateStatus::Cancelled)
         .count();
     let skipped_count = candidates
         .iter()
         .filter(|item| item.status == RequestCandidateStatus::Skipped)
         .count();
-    let pending_count = candidates
-        .iter()
+    let pending_count = confirmed
+        .clone()
         .filter(|item| item.status == RequestCandidateStatus::Pending)
         .count();
     let available_count = candidates
@@ -549,8 +556,7 @@ pub(super) async fn build_admin_monitoring_trace_provider_stats_response(
     } else {
         ((failed_count as f64 / completed_count as f64) * 10000.0).round() / 100.0
     };
-    let latency_values = candidates
-        .iter()
+    let latency_values = confirmed
         .filter_map(|item| item.latency_ms.map(|value| value as f64))
         .collect::<Vec<_>>();
     let avg_latency_ms = if latency_values.is_empty() {
@@ -564,6 +570,7 @@ pub(super) async fn build_admin_monitoring_trace_provider_stats_response(
         build_admin_monitoring_trace_provider_stats_payload_response(
             provider_id,
             total_attempts,
+            unconfirmed_candidates,
             success_count,
             failed_count,
             cancelled_count,

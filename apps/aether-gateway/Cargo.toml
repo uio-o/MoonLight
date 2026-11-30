@@ -72,6 +72,7 @@ md-5 = "0.10"
 object_store.workspace = true
 parking_lot = "0.12"
 percent-encoding.workspace = true
+quick-xml = "=0.41.0"
 regex.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

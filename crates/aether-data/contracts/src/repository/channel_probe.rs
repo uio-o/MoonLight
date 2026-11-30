@@ -16,6 +16,7 @@
 use async_trait::async_trait;
 
 pub const CHANNEL_PROBE_KIND_CHANNEL: &str = "channel";
+pub const PELICAN_ARTWORK_RETENTION_SECS: u64 = 7 * 86_400;
 pub const CHANNEL_PROBE_KIND_MODEL: &str = "model";
 
 pub const CHANNEL_PROBE_FREQ_MIN: &str = "min";
@@ -449,6 +450,35 @@ pub trait ChannelProbeTargetWriteRepository: Send + Sync {
 
 #[async_trait]
 pub trait ChannelProbeRunRepository: Send + Sync {
+    async fn traffic_health(&self, _from_ms: i64, _to_ms: i64) -> Result<Option<serde_json::Value>, crate::DataLayerError> {
+        Ok(None)
+    }
+
+    async fn quiz_config(&self, id: &str) -> Result<Option<serde_json::Value>, crate::DataLayerError>;
+    async fn active_quizzes(&self) -> Result<Vec<String>, crate::DataLayerError>;
+    async fn set_quiz_config(&self, id: &str, expected: Option<&serde_json::Value>, replacement: Option<&serde_json::Value>) -> Result<bool, crate::DataLayerError>;
+    async fn pelican_state(
+        &self,
+        id: &str,
+    ) -> Result<Option<serde_json::Value>, crate::DataLayerError>;
+    async fn active_pelicans(&self) -> Result<Vec<serde_json::Value>, crate::DataLayerError>;
+    async fn change_pelican(
+        &self,
+        id: &str,
+        expected: &serde_json::Value,
+        action: PelicanChange,
+    ) -> Result<bool, crate::DataLayerError>;
+    async fn pelican_artwork(&self, id: &str) -> Result<Option<String>, crate::DataLayerError>;
+
+    async fn expire_pelican_artwork(&self, now: u64) -> Result<u64, crate::DataLayerError>;
+
+    async fn update_pelican_score(
+        &self,
+        id: &str,
+        detail: serde_json::Value,
+        reason: String,
+    ) -> Result<Option<StoredChannelProbeRun>, crate::DataLayerError>;
+
     /// Appends the run and advances the target stamp atomically.
     async fn record_channel_probe_run(
         &self,
@@ -481,6 +511,17 @@ pub trait ChannelProbeRunRepository: Send + Sync {
         &self,
         cutoff_unix_secs: u64,
     ) -> Result<u64, crate::DataLayerError>;
+}
+
+pub enum PelicanChange {
+    Configure(Option<serde_json::Value>),
+    Claim {
+        run_id: String,
+        trigger: ChannelProbeTrigger,
+    },
+    DispatchOnce {
+        run_id: String,
+    },
 }
 
 pub trait ChannelProbeRepository:

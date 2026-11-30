@@ -44,9 +44,30 @@ pub(super) fn classify_admin_channel_probe_family_route(
     // 4 = `api`, `admin`, `channel-probe`, and the leaf. The count is over the
     // whole path, not just the family tail — an earlier draft counted only the
     // tail and matched nothing.
+    if let Some((id, action)) = normalized_path_no_trailing
+        .strip_prefix("/api/admin/channel-probe/runs/")
+        .and_then(|tail| tail.split_once('/'))
+        .filter(|(id, _)| !id.is_empty())
+    {
+        let kind = match (method, action) {
+            (&http::Method::GET, "artwork") => Some("pelican_artwork"),
+            (&http::Method::POST, "rescore") => Some("pelican_rescore"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Some(classified(
+                "admin_proxy",
+                "channel_probe",
+                kind,
+                "admin:channel_probe",
+                false,
+            ));
+        }
+    }
     if method == http::Method::GET && segments == 4 {
         let tail = tail_segment(normalized_path_no_trailing);
         return Some(match tail {
+            "traffic-health" => classified("admin_proxy", "channel_probe", "traffic_health", "admin:channel_probe", false),
             "candidates" => classified(
                 "admin_proxy",
                 "channel_probe",
@@ -77,6 +98,40 @@ pub(super) fn classify_admin_channel_probe_family_route(
             ),
             _ => return None,
         });
+    }
+
+    if let Some(tail) =
+        normalized_path_no_trailing.strip_prefix("/api/admin/channel-probe/targets/")
+    {
+        let parts: Vec<_> = tail.split('/').collect();
+        let kind = match parts.as_slice() {
+            [id, "quiz"] if !id.is_empty() && method == http::Method::GET => Some("quiz_state"),
+            [id, "quiz"] if !id.is_empty() && method == http::Method::PUT => Some("quiz_save"),
+            [id, "quiz", "quote"] if !id.is_empty() && method == http::Method::POST => Some("quiz_quote"),
+            [id, "quiz", "run"] if !id.is_empty() && method == http::Method::POST => Some("quiz_run"),
+            [id, "pelican"] if !id.is_empty() && method == http::Method::GET => {
+                Some("pelican_state")
+            }
+            [id, "pelican"] if !id.is_empty() && method == http::Method::PUT => {
+                Some("pelican_save")
+            }
+            [id, "pelican", "quote"] if !id.is_empty() && method == http::Method::POST => {
+                Some("pelican_quote")
+            }
+            [id, "pelican", "run"] if !id.is_empty() && method == http::Method::POST => {
+                Some("pelican_run")
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Some(classified(
+                "admin_proxy",
+                "channel_probe",
+                kind,
+                "admin:channel_probe",
+                false,
+            ));
+        }
     }
 
     if method == http::Method::POST

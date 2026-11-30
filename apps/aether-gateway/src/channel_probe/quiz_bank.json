@@ -1,0 +1,513 @@
+{
+  "version": "ceval-617524a00b307ff6f9933702f724131fe12ca7ce-v1",
+  "source": "https://huggingface.co/datasets/ceval/ceval-exam",
+  "license": "CC-BY-NC-SA-4.0",
+  "questions": [
+    {
+      "id": "high_school_geography/val/2",
+      "question": "下列有关昼夜长短状况的叙述正确的是：____",
+      "options": [
+        "9月23日赤道昼大于夜",
+        "12月22日南半球昼小于夜",
+        "6月22日北半球昼大于夜",
+        "3月21日有北极圈上出现极昼现象"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "chinese_language_and_literature/val/0",
+      "question": "英语名词“lab”(实验室)原来的形式是“laboratory”，这在词的形成方式上属于____。",
+      "options": [
+        "直接成词",
+        "变形成词",
+        "变性成词",
+        "逆序成词"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "education_science/val/0",
+      "question": "____是高等学校的中心工作，是实现一定的教育目的和人才培养目标的基本途径。",
+      "options": [
+        "管理",
+        "教学",
+        "课程",
+        "科研"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "modern_chinese_history/val/0",
+      "question": "1944年4月至1945年1月，日本发动打通中国大陆交通线的战役是____",
+      "options": [
+        "忻口战役",
+        "淞沪战役",
+        "豫湘桂战役",
+        "枣宜会战"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "high_school_geography/val/3",
+      "question": "洋流因产生的动力不同，可分为____",
+      "options": [
+        "风海流、暖流、寒流",
+        "补偿流、暖流、寒流",
+        "密度流、寒流、暖流",
+        "风海流、补偿流、密度流"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "chinese_language_and_literature/val/1",
+      "question": "音位是____。",
+      "options": [
+        "最小的语音语义结合体",
+        "一个语音系统中能区别意义的最小语音单位",
+        "语言中最小的能区别意义的语音特征单位",
+        "语言中有区别性特征的最小语音单位"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "education_science/val/1",
+      "question": "依活动过程的特点，可以将动机分为____。",
+      "options": [
+        "交往动机和威信动机",
+        "社会动机和局部动机",
+        "外部动机和内部动机",
+        "近景动机和远景动机"
+      ],
+      "answer": "A"
+    },
+    {
+      "id": "modern_chinese_history/val/2",
+      "question": "下列不平等条约中，赔款数额最多的是____",
+      "options": [
+        "《南京条约》",
+        "《北京条约》",
+        "《马关条约》",
+        "《辛丑条约》"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "high_school_geography/val/4",
+      "question": "圣诞节这天，下列城市中白昼最短的是____",
+      "options": [
+        "广州",
+        "哈尔滨",
+        "北京",
+        "上海"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "chinese_language_and_literature/val/2",
+      "question": "下列语言中，属于印欧语系拉丁语族的语言是____。",
+      "options": [
+        "英语",
+        "俄语",
+        "德语",
+        "法语"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "education_science/val/2",
+      "question": "把多种学科的相关内容融合在一起，构成新的课程，这是____",
+      "options": [
+        "活动课程",
+        "综合课程",
+        "学科课程",
+        "必修课程"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "modern_chinese_history/val/3",
+      "question": "中国共产党发出“停止内战，一致抗日”的号召是在____",
+      "options": [
+        "蒋介石对中央苏区第四次“围剿”时",
+        "“何梅协定”签订后",
+        "瓦窑堡会议期间",
+        "西安事变发生后"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "high_school_geography/val/6",
+      "question": "下列不以秦岭――淮河一线为分界线的是____",
+      "options": [
+        "亚热带季风气候和温带季风气候",
+        "水田农业和旱地农业",
+        "农耕区和牧业区",
+        "湿润地区与半湿润地区"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "chinese_language_and_literature/val/3",
+      "question": "《史记·高祖本纪》：“今则来，沛公恐不得有此。”句中“则”的用法是____。",
+      "options": [
+        "表示承接",
+        "表示转折",
+        "表示假设",
+        "表示因果"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "education_science/val/3",
+      "question": "根据学习动机的社会意义，可以把学习动机分为____。",
+      "options": [
+        "社会动机与个人动机",
+        "工作动机与提高动机",
+        "高尚动机与低级动机",
+        "交往动机与荣誉动机"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "modern_chinese_history/val/4",
+      "question": "1949年9月21日，中国人民政治协商会议第一届全体会议通过了具有临时宪法作用的是____",
+      "options": [
+        "《中华民国临时约法》",
+        "《和平宪法》",
+        "《中国人民政治协商会议共同纲领》",
+        "《中华人民共和国宪法》"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "high_school_geography/val/7",
+      "question": "高技术工业区通常的特点有____",
+      "options": [
+        "研究开发人员多",
+        "生产产品全部面向国内市场",
+        "产品更新换代快",
+        "从业人员全部是科学家和工程师"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "chinese_language_and_literature/val/4",
+      "question": "《四世同堂》中的冠晓荷是____。",
+      "options": [
+        "老派市民的形象",
+        "革命者的形象",
+        "正直的知识分子形象",
+        "民族败类的形象"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "education_science/val/4",
+      "question": "现代学位制度确立的标志是德国柏林大学创设的____。",
+      "options": [
+        "文学博士学位",
+        "医学博士学位",
+        "理学博士学位",
+        "哲学博士学位"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "modern_chinese_history/val/5",
+      "question": "1946年1月10日，政治协商会议在重庆开幕，共产党与民主党派和无党派人士的代表密切合作，推动政协会议达成了政府组织、国民大会、和平建国纲领、宪法草案、军事问题等五项决议。这些决议及其他协议____",
+      "options": [
+        "是蒋介石发动内战的依据",
+        "是社会主义性质的决议",
+        "有利于冲破蒋介石的独裁统治和实行民主政治，有利于和平建国",
+        "是新民主主义性质的决议"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "high_school_geography/val/8",
+      "question": "农业社会时期，爪哇岛上人口聚集的原因是____",
+      "options": [
+        "河流众多",
+        "土壤的肥力高",
+        "交通便利",
+        "气候适宜"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "chinese_language_and_literature/val/5",
+      "question": "“塑”这个字的音节的声母是____。",
+      "options": [
+        "sh",
+        "x",
+        "s",
+        "零声母"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "education_science/val/5",
+      "question": "严复提倡的三育论不包括____。",
+      "options": [
+        "智育",
+        "体育",
+        "德育",
+        "美育"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "modern_chinese_history/val/6",
+      "question": "中国共产党在实践中探索中国建设社会主义道路开始的标志是____",
+      "options": [
+        "中华人民共和国的建立",
+        "过渡时期总路线的提出",
+        "《论十大关系》的发表",
+        "中共八大的召开"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "high_school_geography/val/9",
+      "question": "地球内部圈层划分的依据是____",
+      "options": [
+        "地震波速度的变化",
+        "温度的垂直变化",
+        "内部压力的变化",
+        "物质密度的变化"
+      ],
+      "answer": "A"
+    },
+    {
+      "id": "chinese_language_and_literature/val/6",
+      "question": "《论语·述而》：“若圣与仁，则吾岂敢?抑为之不厌，诲人不倦，则可谓云尔已矣。”句中“抑”的用法是____。",
+      "options": [
+        "表示假设",
+        "表示转折",
+        "表示原因",
+        "表示目的"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "education_science/val/6",
+      "question": "班级里的小集团属于____。",
+      "options": [
+        "联合群体",
+        "正式群体",
+        "松散群体",
+        "非正式群体"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "modern_chinese_history/val/7",
+      "question": "戊戌变法的阶级基础是____",
+      "options": [
+        "农民阶级",
+        "开明地主",
+        "爱国知识分子",
+        "民族资产阶级"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "high_school_geography/val/10",
+      "question": "亚洲水稻种植业的特点是____",
+      "options": [
+        "单产高,商品率高",
+        "人均耕地较多,多大规模经营",
+        "人力为主,机械化水平低",
+        "水热资源丰富,水利工程量小"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "chinese_language_and_literature/val/7",
+      "question": "下列有歧义的一项是____。",
+      "options": [
+        "进口汽车",
+        "路边种着树",
+        "洗得干净",
+        "咬死了猎人的鸡"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "education_science/val/8",
+      "question": "个体品德的核心部分是____。",
+      "options": [
+        "道德认知",
+        "道德观念",
+        "道德情感",
+        "道德行为"
+      ],
+      "answer": "A"
+    },
+    {
+      "id": "modern_chinese_history/val/8",
+      "question": "下列关于洋务运动叙述不正确的是____",
+      "options": [
+        "洋务运动是封建统治阶级为了维护自己的统治而进行的一场自救运动",
+        "客观上促进了资本主义的发展",
+        "口号是“自强”和 “求富”",
+        "触及到了封建统治的根基"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "high_school_geography/val/12",
+      "question": "可以看见下弦月的时间是____",
+      "options": [
+        "上半夜",
+        "下半夜",
+        "子夜前后",
+        "整个夜晚"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "chinese_language_and_literature/val/9",
+      "question": "____是中国古代蒙学教育所采用的一种识字课本，由周兴嗣编撰而成。",
+      "options": [
+        "《三字经》",
+        "《弟子规》",
+        "《百家姓》",
+        "《千字文》"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "education_science/val/10",
+      "question": "实验研究的情境和被试的代表性主要影响实验的____。",
+      "options": [
+        "内在效度",
+        "外在效度",
+        "难度",
+        "区分度"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "modern_chinese_history/val/9",
+      "question": "我国的改革从经济体制改革着手，经济体制的改革首先在____",
+      "options": [
+        "思想解放上取得突破",
+        "对外开放上取得进展",
+        "城市经济体制改革取得突破性进展",
+        "农村取得突破性进展"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "high_school_geography/val/14",
+      "question": "黄土高原最大的环境问题是____",
+      "options": [
+        "荒漠化",
+        "水土流失",
+        "酸雨",
+        "气候变暖"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "chinese_language_and_literature/val/10",
+      "question": "卢舍那大佛是石窟雕塑中____的代表作。",
+      "options": [
+        "云冈石窟",
+        "龙门石窟",
+        "莫高窟",
+        "麦积山石窟"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "education_science/val/11",
+      "question": "教育心理学研究的根本任务在于____。",
+      "options": [
+        "研究心理现象",
+        "对心理进行测量",
+        "获取心理数据，区分心理高下",
+        "研究、揭示教育过程中学生学习的性质、特点等"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "modern_chinese_history/val/10",
+      "question": "党的过渡时期总路线的“一体”指的是____",
+      "options": [
+        "国家工业化",
+        "对农业的社会主义改造",
+        "对手工业的社会主义改造",
+        "对资本主义工商业的社会主义改造"
+      ],
+      "answer": "A"
+    },
+    {
+      "id": "high_school_geography/val/15",
+      "question": "荷兰出口的花卉占世界花卉贸易总额的40%以上，这并不得益于____",
+      "options": [
+        "保鲜、冷藏技术的发展和交通运输的完善",
+        "花卉品种不断增多，质量不断提高",
+        "依靠科技发展玻璃温室，改造自然条件",
+        "以较低的价格赢得市场"
+      ],
+      "answer": "D"
+    },
+    {
+      "id": "chinese_language_and_literature/val/14",
+      "question": "《杜十娘怒沉百宝箱》出自____。",
+      "options": [
+        "《传奇》",
+        "《聊斋志异》",
+        "“三言”",
+        "“二拍”"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "education_science/val/12",
+      "question": "北京大学的前身是____。",
+      "options": [
+        "京师大学堂",
+        "京师同文馆",
+        "天津中西学堂",
+        "时务学堂"
+      ],
+      "answer": "A"
+    },
+    {
+      "id": "modern_chinese_history/val/15",
+      "question": "七届二中全会召开的地点是____",
+      "options": [
+        "北平",
+        "延安",
+        "西柏坡",
+        "上海"
+      ],
+      "answer": "C"
+    },
+    {
+      "id": "high_school_geography/val/18",
+      "question": "下列天体系统中不包括地球的是____",
+      "options": [
+        "总星系",
+        "河外星系",
+        "银河系",
+        "太阳系"
+      ],
+      "answer": "B"
+    },
+    {
+      "id": "chinese_language_and_literature/val/15",
+      "question": "剧作家____被誉为“中国十六世纪的莎士比亚”。",
+      "options": [
+        "关汉卿",
+        "白朴",
+        "汤显祖",
+        "马致远"
+      ],
+      "answer": "C"
+    }
+  ]
+}

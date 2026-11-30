@@ -1279,7 +1279,8 @@ fn stream_requires_observed_terminal_event(
     provider_api_format: &str,
     report_context: Option<&Value>,
 ) -> bool {
-    is_openai_responses_family_format(provider_api_format)
+    let requires_finish = |format: &str| format.eq_ignore_ascii_case("openai:chat") || is_openai_responses_family_format(format);
+    requires_finish(provider_api_format)
         || [
             "provider_stream_event_api_format",
             "provider_stream_api_format",
@@ -1287,7 +1288,7 @@ fn stream_requires_observed_terminal_event(
         ]
         .into_iter()
         .filter_map(|field| stream_report_context_format_field(report_context, field))
-        .any(is_openai_responses_family_format)
+        .any(requires_finish)
 }
 
 fn stream_terminal_summary_missing_observed_finish_with_requirement(
@@ -12192,7 +12193,7 @@ mod tests {
             "openai:responses:compact",
             None
         ));
-        assert!(!stream_requires_observed_terminal_event(
+        assert!(stream_requires_observed_terminal_event(
             "openai:chat",
             None
         ));

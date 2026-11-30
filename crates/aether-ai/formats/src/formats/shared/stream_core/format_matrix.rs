@@ -490,7 +490,10 @@ impl StreamingStandardTerminalObserver {
         }
         let provider_api_format = provider_api_format_for_context(report_context);
         self.strict = strict_format_conversion(report_context).unwrap_or(false);
-        self.required_end = required_stream_end(provider_api_format.as_str(), report_context);
+        self.required_end = match FormatId::parse(&provider_api_format) {
+            Some(FormatId::OpenAiChat) => Some("Chat finish_reason or [DONE]"),
+            _ => required_stream_end(provider_api_format.as_str(), report_context),
+        };
         self.provider = TerminalStreamParser::for_api_format(provider_api_format.as_str());
     }
 
@@ -1089,8 +1092,9 @@ mod tests {
                 "{source} {url}: {tail}"
             );
             let summary = observer.finish(&ctx).unwrap().unwrap();
-            assert_eq!(summary.parser_error.is_some(), missing, "{source} {url}");
-            assert_eq!(summary.observed_finish, !missing, "{source} {url}");
+            let missing_observed_end = missing || source == "openai:chat";
+            assert_eq!(summary.parser_error.is_some(), missing_observed_end, "{source} {url}");
+            assert_eq!(summary.observed_finish, !missing_observed_end, "{source} {url}");
         }
     }
 

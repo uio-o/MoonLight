@@ -33,6 +33,8 @@ use aether_data_contracts::repository::channel_probe::{
 };
 
 const CHANNEL_PROBE_ROUTE_FAMILY: &str = "channel_probe";
+mod pelican;
+mod quiz;
 const CHANNEL_PROBE_READER_UNAVAILABLE_DETAIL: &str = "渠道检验数据层不可用";
 
 pub(crate) async fn maybe_build_local_admin_channel_probe_response(
@@ -53,10 +55,40 @@ pub(crate) async fn maybe_build_local_admin_channel_probe_response(
     let method = request_context.method();
 
     let response = match kind {
+        "quiz_state" | "quiz_save" | "quiz_quote" | "quiz_run" => quiz::handle(state,path,kind,request_body).await?,
+        "pelican_state" | "pelican_save" | "pelican_quote" | "pelican_run" => {
+            pelican::handle(state, path, kind, request_body).await?
+        }
+        "pelican_artwork" if method == http::Method::GET => {
+            let id = path.rsplit('/').nth(1).unwrap_or_default();
+            match state.app().pelican_artwork(id).await? {
+                Some(svg) => (
+                    [(http::header::CACHE_CONTROL, "no-store")],
+                    Json(json!({ "svg": svg })),
+                )
+                    .into_response(),
+                None => build_error(StatusCode::NOT_FOUND, "原作不可用或已到期清理"),
+            }
+        }
+        "pelican_rescore" if method == http::Method::POST => {
+            let id = path.rsplit('/').nth(1).unwrap_or_default();
+            pelican::rescore(state, id).await?
+        }
         "candidates" if method == http::Method::GET => {
             Json(json!({"candidates":list_candidates(state).await?})).into_response()
         }
         "enroll" if method == http::Method::POST => enroll(state, request_body).await?,
+        "traffic_health" if method == http::Method::GET => {
+            let query = request_context.query_string();
+            let stamp = |key| query_param(query, key).and_then(|value| value.parse::<i64>().ok());
+            let Some((from, to)) = stamp("from_ms").zip(stamp("to_ms")).filter(|&(from, to)| {
+                from >= 0 && to > from && to - from <= 72 * 3_600_000 && to <= 253402300799000
+            }) else { return Ok(Some(build_error(StatusCode::BAD_REQUEST, "无效的统计时间窗"))) };
+            match state.app().traffic_health(from, to).await? {
+                Some(summary) => Json(summary).into_response(),
+                None => build_error(StatusCode::SERVICE_UNAVAILABLE, "真实流量统计不可用"),
+            }
+        }
         "overview" if method == http::Method::GET => {
             build_channel_probe_overview_response(state).await?
         }
@@ -388,12 +420,9 @@ async fn build_channel_probe_runs_response(
 /// `/api/admin/channel-probe/targets/<id>` and `.../<id>/run` both end in a
 /// segment that is the target id, so the id is taken from the path tail.
 fn target_id_from_path(path: &str) -> Option<String> {
-    let trimmed = path.trim_end_matches('/');
-    let tail = trimmed.rsplit('/').next()?;
-    if tail.is_empty() || tail == "targets" || tail == "run" || tail == "channel-probe" {
-        return None;
-    }
-    Some(tail.to_string())
+    let tail = path.trim_end_matches('/').strip_prefix("/api/admin/channel-probe/targets/")?;
+    let id = tail.strip_suffix("/run").unwrap_or(tail);
+    (!id.is_empty() && !id.contains('/')).then(|| id.to_owned())
 }
 
 async fn load_channel_names(

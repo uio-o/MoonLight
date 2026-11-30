@@ -814,6 +814,8 @@ pub(crate) enum ExecutionRuntimeTransportError {
     UpstreamHttpStatus { status_code: u16, message: String },
     #[error("failed to execute upstream request: {}", sanitize_error_detail(.0))]
     UpstreamRequest(String),
+    #[error("provider non-stream request total timeout after {0} ms")]
+    NonStreamTotalTimeout(u128),
     #[error("upstream response {phase} body exceeds {limit_bytes} bytes")]
     UpstreamResponseTooLarge {
         phase: UpstreamResponseBodyPhase,
@@ -904,6 +906,7 @@ impl std::fmt::Debug for ExecutionRuntimeTransportError {
                 .debug_tuple("UpstreamRequest")
                 .field(&sanitize_error_detail(detail))
                 .finish(),
+            Self::NonStreamTotalTimeout(milliseconds) => formatter.debug_tuple("NonStreamTotalTimeout").field(milliseconds).finish(),
             Self::UpstreamResponseTooLarge { phase, limit_bytes } => formatter
                 .debug_struct("UpstreamResponseTooLarge")
                 .field("phase", phase)
@@ -3478,9 +3481,7 @@ where
 
     match tokio::time::timeout(timeout, future).await {
         Ok(result) => result,
-        Err(_) => Err(ExecutionRuntimeTransportError::UpstreamRequest(
-            non_stream_total_timeout_message(timeout),
-        )),
+        Err(_) => Err(ExecutionRuntimeTransportError::NonStreamTotalTimeout(timeout.as_millis())),
     }
 }
 
@@ -3536,13 +3537,6 @@ async fn send_wreq_request(
     request.send().await.map_err(|err| {
         ExecutionRuntimeTransportError::UpstreamRequest(format_wreq_upstream_request_error(&err))
     })
-}
-
-fn non_stream_total_timeout_message(timeout: Duration) -> String {
-    format!(
-        "provider non-stream request total timeout after {} ms",
-        timeout.as_millis()
-    )
 }
 
 pub(crate) fn stream_first_byte_timeout_message(timeout: Duration) -> String {

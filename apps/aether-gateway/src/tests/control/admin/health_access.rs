@@ -1,3 +1,6 @@
+#[path = "quiz_http.rs"]
+mod quiz_http;
+
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +17,7 @@ use axum::body::Body;
 use axum::routing::{any, get, patch, put};
 use axum::{extract::Request, Router};
 use http::StatusCode;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::super::{
     build_router_with_state, hash_management_token, issue_test_admin_access_token,
@@ -53,7 +56,9 @@ async fn check_channel_probe_http_enrollment() {
     use crate::tests::usage::sample_local_openai_candidate_row;
     use aether_data::repository::candidate_selection::InMemoryMinimalCandidateSelectionReadRepository;
     use aether_data::repository::channel_probe::{
-        ChannelProbeTargetReadRepository, InMemoryChannelProbeRepository,
+        ChannelProbeRunRepository, ChannelProbeStatus, ChannelProbeTargetReadRepository,
+        ChannelProbeTrigger, InMemoryChannelProbeRepository, RecordChannelProbeRun,
+        PELICAN_ARTWORK_RETENTION_SECS,
     };
 
     const DEVICE: &str = "device-admin-enroll";
@@ -63,6 +68,23 @@ async fn check_channel_probe_http_enrollment() {
     let key = row.key_id.clone();
     let model = row.model_provider_model_name.clone();
     let mut unselected = row.clone();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let upstream_hits = hits.clone();
+    let expected_artwork = crate::channel_probe::pelican::large_test_artwork();
+    assert!(expected_artwork.len() > 4 * 1024 * 1024);
+    assert!(expected_artwork.matches("<g/>").count() > 500_000);
+    let upstream_response = bytes::Bytes::from(
+        serde_json::to_vec(&json!({"choices":[{"message":{"content":expected_artwork}}]})).unwrap(),
+    );
+    let (upstream, upstream_handle) = start_server(Router::new().fallback(move || {
+        let hits = upstream_hits.clone();
+        let response = upstream_response.clone();
+        async move {
+            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ([(http::header::CONTENT_TYPE, "application/json")], response)
+        }
+    }))
+    .await;
     unselected.model_id = "other-model-id".into();
     unselected.model_provider_model_name = "other-model".into();
     unselected.model_provider_model_mappings = None;
@@ -72,7 +94,7 @@ async fn check_channel_probe_http_enrollment() {
             &endpoint,
             &channel,
             "openai:chat",
-            "http://127.0.0.1:1",
+            &upstream,
         )],
         vec![sample_bound_key(&key, &channel, "openai:chat", "test-only")],
     );
@@ -94,13 +116,12 @@ async fn check_channel_probe_http_enrollment() {
         .build()
         .unwrap()
         .post(format!("{url}/api/admin/channel-probe/enroll"))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .header("x-client-device-id", DEVICE)
         .json(&json!({"channel_id": channel, "endpoint_id": endpoint, "key_id": key, "models": [model]}))
         .send()
         .await
         .unwrap();
-    server.abort();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
     let targets = probes.list_channel_probe_targets(None).await.unwrap();
@@ -115,6 +136,198 @@ async fn check_channel_probe_http_enrollment() {
         .collect();
     actual.sort_unstable();
     assert_eq!(actual, [("channel", None), ("model", Some(model.as_str()))]);
+    let target = targets
+        .iter()
+        .find(|target| target.kind == "model")
+        .unwrap();
+    let base = format!(
+        "{url}/api/admin/channel-probe/targets/{}/pelican",
+        target.id
+    );
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let authed = |method, path: String| {
+        client
+            .request(method, path)
+            .bearer_auth(&token)
+            .header("x-client-device-id", DEVICE)
+    };
+    let config = json!({"source":"independent","freq":"week","at_time":"18:00","week_days":"1"});
+    let read_quote = || {
+        authed(reqwest::Method::POST, format!("{base}/quote"))
+            .json(&json!({"config":config}))
+            .send()
+    };
+    let rejected = authed(reqwest::Method::POST, format!("{base}/quote"))
+        .json(&json!({"config":{"source":"model"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let quote: Value = read_quote()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(quote["unit_usd"].is_null());
+    assert_eq!(quote["target"]["model"], model);
+    assert!(quote["monthly_runs"].as_f64().unwrap() > 4.0);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    authed(reqwest::Method::PUT, base.clone())
+        .json(&json!({"config":config,"quote":quote}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let quote: Value = read_quote()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let run = || {
+        authed(reqwest::Method::POST, format!("{base}/run"))
+            .json(&json!({"config":config,"quote":quote}))
+            .send()
+    };
+    let (first, second) = tokio::join!(run(), run());
+    let statuses = [first.unwrap().status(), second.unwrap().status()];
+    assert!(statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT));
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let list: Value = authed(
+        reqwest::Method::GET,
+        format!("{url}/api/admin/channel-probe/runs?kind=pelican"),
+    )
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let record = &list["runs"][0];
+    let run_id = record["id"].as_str().unwrap();
+    let checked_at = record["created_at_unix_secs"].as_u64().unwrap();
+    let expires = checked_at + PELICAN_ARTWORK_RETENTION_SECS;
+    let artwork_url = format!("{url}/api/admin/channel-probe/runs/{run_id}/artwork");
+    let rescore_url = format!("{url}/api/admin/channel-probe/runs/{run_id}/rescore");
+    assert!(record["detail_json"]["artwork"].is_null());
+    assert_eq!(record["detail_json"]["scores"][2], 1);
+    assert_eq!(record["detail_json"]["scores"][4], 1);
+    assert!(record["detail_json"]["evidence"][4]
+        .as_str()
+        .unwrap()
+        .contains("辐条"));
+    assert_eq!(probes.expire_pelican_artwork(expires - 1).await.unwrap(), 0);
+    let artwork = authed(reqwest::Method::GET, artwork_url.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(artwork.headers()[http::header::CACHE_CONTROL], "no-store");
+    let artwork: Value = artwork.json().await.unwrap();
+    let stored_artwork = artwork["svg"].as_str().unwrap();
+    assert!(stored_artwork == expected_artwork.as_str());
+    use sha2::{Digest, Sha256};
+    println!(
+        "pelican run={run_id} upstream_bytes={} readback_bytes={} upstream_sha256={:x} readback_sha256={:x} tail_structure_score={} tail_animation_score={} tail_evidence={}",
+        expected_artwork.len(),
+        stored_artwork.len(),
+        Sha256::digest(expected_artwork.as_bytes()),
+        Sha256::digest(stored_artwork.as_bytes()),
+        record["detail_json"]["scores"][2],
+        record["detail_json"]["scores"][4],
+        record["detail_json"]["evidence"][4],
+    );
+
+    probes
+        .record_channel_probe_run(RecordChannelProbeRun {
+            id: run_id.into(),
+            target_id: target.id.clone(),
+            kind: "pelican".into(),
+            channel_id: channel.clone(),
+            key_id: key.clone(),
+            endpoint_id: endpoint.clone(),
+            model_name: Some(model.clone()),
+            status: ChannelProbeStatus::Ok,
+            trigger: ChannelProbeTrigger::Manual,
+            latency_ms: None,
+            status_code: Some(200),
+            reason: Some("模拟本地评分失败".into()),
+            detail_json: Some(
+                json!({"artwork":expected_artwork,"has_artwork":true,"scoring_failed":true}),
+            ),
+            now_unix_secs: checked_at,
+        })
+        .await
+        .unwrap();
+    let hits_before_rescore = hits.load(std::sync::atomic::Ordering::SeqCst);
+    let rescored: Value = authed(reqwest::Method::POST, rescore_url.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rescored["id"], run_id);
+    assert_eq!(rescored["created_at_unix_secs"], checked_at);
+    assert_eq!(rescored["detail_json"], record["detail_json"]);
+    let hits_after_rescore = hits.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((hits_before_rescore, hits_after_rescore), (1, 1));
+    println!("pelican run={run_id} rescore_run={} upstream_before_rescore={hits_before_rescore} upstream_after_rescore={hits_after_rescore}", rescored["id"]);
+
+    assert_eq!(probes.expire_pelican_artwork(expires).await.unwrap(), 1);
+    assert_eq!(probes.expire_pelican_artwork(expires + 1).await.unwrap(), 0);
+    assert_eq!(
+        authed(reqwest::Method::GET, artwork_url)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        authed(reqwest::Method::POST, rescore_url)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let history: Value = authed(
+        reqwest::Method::GET,
+        format!("{url}/api/admin/channel-probe/runs?kind=pelican"),
+    )
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let expired = &history["runs"][0];
+    assert_eq!(expired["detail_json"]["artwork_expired"], true);
+    assert_eq!(expired["detail_json"]["has_artwork"], false);
+    assert_eq!(
+        expired["detail_json"]["scores"],
+        record["detail_json"]["scores"]
+    );
+    assert_eq!(
+        expired["detail_json"]["evidence"],
+        record["detail_json"]["evidence"]
+    );
+    assert_eq!(expired["created_at_unix_secs"], checked_at);
+    assert_eq!(expired["reason"], rescored["reason"]);
+    assert_eq!(expired["status"], rescored["status"]);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    server.abort();
+    upstream_handle.abort();
 }
 
 #[tokio::test]

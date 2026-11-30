@@ -1,5 +1,15 @@
 <template>
   <div class="space-y-6 pb-8">
+    <section v-if="isAdminPage" class="space-y-3">
+      <div class="flex items-center gap-3">
+        <h2 class="text-lg font-semibold">{{ t('traffic.title') }}</h2>
+        <select v-model="trafficHours" :aria-label="t('ui.timeRange')" class="rounded border bg-background px-2 py-1" @change="refreshTraffic">
+          <option v-for="hours in [1, 6, 24, 72]" :key="hours" :value="hours">{{ t('traffic.hours', { hours }) }}</option>
+        </select>
+        <button class="text-sm" @click="refreshTraffic">{{ t('ui.refresh') }}</button>
+      </div>
+      <TrafficHealthPanel :range="trafficRange" />
+    </section>
     <Card
       variant="default"
       class="overflow-hidden"
@@ -201,7 +211,13 @@ import {
   type HealthMonitorSourceKind
 } from '@/features/providers/components/health-monitor-utils'
 
+import TrafficHealthPanel from '@/features/health-monitor/TrafficHealthPanel.vue'
+
 const route = useRoute()
+const trafficHours = ref(24)
+const trafficEnd = ref(Date.now())
+const trafficRange = computed(() => ({ from: new Date(trafficEnd.value - trafficHours.value * 3_600_000).toISOString(), to: new Date(trafficEnd.value).toISOString() }))
+function refreshTraffic() { trafficEnd.value = Date.now() }
 const isAdminPage = computed(() => route.path.startsWith('/admin'))
 const detailOpen = ref(false)
 const detailTarget = ref<HealthMonitorDetailTarget | null>(null)
@@ -242,7 +258,7 @@ const overviewCards = computed(() => {
       get label() { return t('ui.overallStatus') },
       value: overallLabel.value,
       description: allSectionsLoaded.value
-        ? `${combinedSummary.value.total} 项健康对象 / ${formatCompactNumber(combinedSummary.value.attempts)} 次请求`
+        ? `${combinedSummary.value.total} 项健康对象`
         : `${loadedSectionCount.value}/${expectedSectionKeys.value.length} 个视角已加载`,
       icon: Gauge,
       valueClass: getStatusValueClass(combinedSummary.value, allSectionsLoaded.value)
@@ -250,14 +266,14 @@ const overviewCards = computed(() => {
     {
       get label() { return t('ui.unhealthyEndpoints') },
       value: endpointSummary.unhealthy,
-      description: `${endpointSummary.warning} 个波动 / ${formatCompactNumber(endpointSummary.attempts)} 次请求`,
+      description: isAdminPage.value ? `${endpointSummary.warning} 个波动 / ${endpointSummary.total} 个端点` : `${endpointSummary.warning} 个波动 / ${formatCompactNumber(endpointSummary.attempts)} 次请求`,
       icon: Activity,
       valueClass: endpointSummary.unhealthy > 0 ? 'text-red-600 dark:text-red-400' : ''
     },
     {
       get label() { return t('ui.unhealthyModels') },
       value: modelSummary.unhealthy,
-      description: `${modelSummary.warning} 个波动 / ${formatCompactNumber(modelSummary.attempts)} 次请求`,
+      description: isAdminPage.value ? `${modelSummary.warning} 个波动 / ${modelSummary.total} 个模型` : `${modelSummary.warning} 个波动 / ${formatCompactNumber(modelSummary.attempts)} 次请求`,
       icon: Bot,
       valueClass: modelSummary.unhealthy > 0 ? 'text-red-600 dark:text-red-400' : ''
     }

@@ -245,6 +245,7 @@ pub fn build_admin_monitoring_cache_provider_delete_success_response(
 pub fn build_admin_monitoring_trace_provider_stats_payload_response(
     provider_id: String,
     total_attempts: usize,
+    unconfirmed_candidates: usize,
     success_count: usize,
     failed_count: usize,
     cancelled_count: usize,
@@ -258,6 +259,7 @@ pub fn build_admin_monitoring_trace_provider_stats_payload_response(
     Json(json!({
         "provider_id": provider_id,
         "total_attempts": total_attempts,
+        "unconfirmed_candidates": unconfirmed_candidates,
         "success_count": success_count,
         "failed_count": failed_count,
         "cancelled_count": cancelled_count,

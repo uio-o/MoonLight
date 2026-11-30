@@ -396,9 +396,10 @@ impl SyncExecutionFailure {
             _ => None,
         };
         Self {
-            error_type: fallback_kind
-                .map(SyncExecutionFailureFallbackKind::error_type)
-                .unwrap_or("execution_runtime_unavailable"),
+            error_type: match &err {
+                ExecutionRuntimeTransportError::NonStreamTotalTimeout(_) => "upstream_total_timeout",
+                _ => fallback_kind.map(SyncExecutionFailureFallbackKind::error_type).unwrap_or("execution_runtime_unavailable"),
+            },
             message: safe_transport_error_message(&err),
             status_code: fallback_kind.map(|_| StatusCode::BAD_GATEWAY.as_u16()),
             latency_ms: None,

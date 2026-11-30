@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 120">
+  <g id="scene">
+    <g id="wheel" fill="none" stroke="black">
+      <circle cx="40" cy="90" r="20"/>
+      <path d="M20 90h40 M40 70v40"/>
+    </g>
+    <circle cx="125" cy="90" r="20" fill="none" stroke="black"/>
+    <path d="M40 90l25-32 20 32H40m45 0 25-32 15 32m-15-32-4-9h10M65 58v-5h-8" fill="none" stroke="teal" stroke-width="3"/>
+    <ellipse cx="65" cy="44" rx="20" ry="10" fill="ivory" stroke="black"/>
+    <path d="M78 46q12-6 9-20l5-9" fill="none" stroke="black" stroke-width="4"/>
+    <circle cx="96" cy="17" r="7" fill="ivory" stroke="black"/><circle cx="98" cy="15" r="1.5"/>
+    <path d="M102 18h28q-18 15-28 3ZM65 53l15 9-2 11h8" fill="orange" stroke="black"/>
+  </g>
+</svg>

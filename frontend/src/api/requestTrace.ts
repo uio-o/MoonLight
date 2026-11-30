@@ -135,6 +135,7 @@ export interface RequestTrace {
 
 export interface ProviderStats {
   total_attempts: number
+  unconfirmed_candidates: number
   success_count: number
   failed_count: number
   cancelled_count: number

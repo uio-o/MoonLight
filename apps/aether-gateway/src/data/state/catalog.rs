@@ -54,16 +54,20 @@ impl GatewayDataState {
         }
     }
 
-    pub(crate) async fn list_request_candidates_by_provider_id(
+    pub(crate) async fn provider_trace_observations(
         &self,
         provider_id: &str,
         limit: usize,
-    ) -> Result<Vec<StoredRequestCandidate>, DataLayerError> {
+    ) -> Result<
+        Vec<aether_data_contracts::repository::candidates::ProviderTraceObservation>,
+        DataLayerError,
+    > {
         match &self.request_candidate_reader {
-            Some(repository) => repository
-                .list_by_provider_id(provider_id, limit)
-                .await
-                .map(sanitize_request_candidate_rows),
+            Some(repository) => {
+                repository
+                    .provider_trace_observations(provider_id, limit)
+                    .await
+            }
             None => Ok(Vec::new()),
         }
     }

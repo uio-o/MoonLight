@@ -16,6 +16,7 @@ use aether_data_contracts::repository::channel_probe::{
 use aether_data_contracts::DataLayerError;
 
 use crate::error::SqlxResultExt;
+use aether_data_contracts::repository::channel_probe::PELICAN_ARTWORK_RETENTION_SECS;
 
 const SELECT_CHANNEL_PROBE_TARGET_SQL: &str = r#"
 SELECT
@@ -135,7 +136,10 @@ SELECT
   latency_ms,
   status_code,
   reason,
-  detail_json,
+  CASE WHEN kind = 'pelican' AND detail_json->>'has_artwork' = 'true'
+       AND (pelican_svg IS NULL OR created_at_unix_secs <= extract(epoch FROM statement_timestamp()) - 604800)
+       THEN detail_json || '{"has_artwork":false,"artwork_expired":true}'::jsonb
+       ELSE detail_json END AS detail_json,
   created_at_unix_secs
 FROM channel_probe_runs
 "#;
@@ -442,6 +446,105 @@ impl ChannelProbeTargetWriteRepository for SqlxChannelProbeRepository {
 
 #[async_trait]
 impl ChannelProbeRunRepository for SqlxChannelProbeRepository {
+    async fn traffic_health(&self, from_ms: i64, to_ms: i64) -> Result<Option<serde_json::Value>, DataLayerError> {
+        sqlx::query_scalar(include_str!("traffic_health.sql"))
+            .bind(from_ms)
+            .bind(to_ms)
+            .fetch_one(&self.pool)
+            .await
+            .map(Some)
+            .map_postgres_err()
+    }
+
+    async fn quiz_config(&self, id: &str) -> Result<Option<serde_json::Value>, DataLayerError> {
+        sqlx::query_scalar("SELECT quiz_config FROM channel_probe_targets WHERE id=$1 AND enabled AND kind='model'").bind(id).fetch_optional(&self.pool).await.map(|row| row.flatten()).map_postgres_err()
+    }
+    async fn active_quizzes(&self) -> Result<Vec<String>, DataLayerError> {
+        sqlx::query_scalar("SELECT id FROM channel_probe_targets WHERE enabled AND kind='model' AND quiz_config IS NOT NULL ORDER BY id").fetch_all(&self.pool).await.map_postgres_err()
+    }
+    async fn set_quiz_config(&self, id: &str, expected: Option<&serde_json::Value>, replacement: Option<&serde_json::Value>) -> Result<bool, DataLayerError> {
+        sqlx::query("UPDATE channel_probe_targets SET quiz_config=$3 WHERE id=$1 AND kind='model' AND enabled AND quiz_config IS NOT DISTINCT FROM $2").bind(id).bind(expected).bind(replacement).execute(&self.pool).await.map(|result| result.rows_affected()==1).map_postgres_err()
+    }
+    async fn pelican_state(&self, id: &str) -> Result<Option<serde_json::Value>, DataLayerError> {
+        sqlx::query_scalar("SELECT state FROM pelican_target_state WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_postgres_err()
+    }
+
+    async fn active_pelicans(&self) -> Result<Vec<serde_json::Value>, DataLayerError> {
+        sqlx::query_scalar("SELECT state FROM pelican_target_state WHERE active ORDER BY id")
+            .fetch_all(&self.pool)
+            .await
+            .map_postgres_err()
+    }
+
+    async fn change_pelican(
+        &self,
+        id: &str,
+        expected: &serde_json::Value,
+        action: aether_data_contracts::repository::channel_probe::PelicanChange,
+    ) -> Result<bool, DataLayerError> {
+        use aether_data_contracts::repository::channel_probe::PelicanChange;
+        let mut tx = self.pool.begin().await.map_postgres_err()?;
+        sqlx::query("SELECT c.id FROM channel_probe_targets c JOIN channel_probe_targets m ON (c.channel_id,c.key_id,c.endpoint_id) = (m.channel_id,m.key_id,m.endpoint_id) WHERE m.id=$1 AND c.kind='channel' FOR UPDATE OF c").bind(id).fetch_optional(&mut *tx).await.map_postgres_err()?;
+        sqlx::query("SELECT id FROM channel_probe_targets WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_postgres_err()?;
+        let current: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT state FROM pelican_target_state WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        if current.as_ref() != Some(expected) {
+            return Ok(false);
+        }
+        let changed = match action {
+            PelicanChange::Configure(config) => sqlx::query("UPDATE channel_probe_targets SET pelican_config=$2 WHERE id=$1 AND (enabled OR $2 IS NULL)").bind(id).bind(config).execute(&mut *tx).await.map_postgres_err()?.rows_affected(),
+            PelicanChange::Claim { run_id, trigger } => {
+                let claimed = sqlx::query("INSERT INTO pelican_generation_claims(channel_id,model_name,claimed_at,run_id) SELECT channel_id,model_name,clock_timestamp(),$2 FROM channel_probe_targets WHERE id=$1 AND enabled AND pelican_config->>'paused'='false' ON CONFLICT(channel_id,model_name) DO UPDATE SET claimed_at=clock_timestamp(),run_id=excluded.run_id,dispatched=false WHERE pelican_generation_claims.claimed_at <= clock_timestamp() - interval '24 hours'").bind(id).bind(&run_id).execute(&mut *tx).await.map_postgres_err()?.rows_affected();
+                if claimed == 1 {
+                    sqlx::query("INSERT INTO channel_probe_runs(id,target_id,kind,channel_id,key_id,endpoint_id,model_name,status,trigger_source,reason,created_at_unix_secs) SELECT $2,id,'pelican',channel_id,key_id,endpoint_id,model_name,'skip',$3,'已派发，尚未收到结果',floor(extract(epoch FROM clock_timestamp()))::bigint FROM channel_probe_targets WHERE id=$1").bind(id).bind(run_id).bind(trigger.as_str()).execute(&mut *tx).await.map_postgres_err()?;
+                }
+                claimed
+            }
+            PelicanChange::DispatchOnce {run_id} => sqlx::query("UPDATE pelican_generation_claims p SET claimed_at=clock_timestamp(),dispatched=true FROM channel_probe_targets t WHERE t.id=$1 AND t.enabled AND t.pelican_config->>'paused'='false' AND (p.channel_id,p.model_name)=(t.channel_id,t.model_name) AND p.run_id=$2 AND NOT p.dispatched").bind(id).bind(run_id).execute(&mut *tx).await.map_postgres_err()?.rows_affected(),
+        };
+        tx.commit().await.map_postgres_err()?;
+        Ok(changed == 1)
+    }
+
+    async fn pelican_artwork(&self, id: &str) -> Result<Option<String>, DataLayerError> {
+        let data:Option<Vec<u8>> = sqlx::query_scalar("SELECT pelican_svg FROM channel_probe_runs WHERE id = $1 AND kind = 'pelican' AND pelican_svg IS NOT NULL AND created_at_unix_secs > extract(epoch FROM statement_timestamp()) - $2")
+            .bind(id).bind(PELICAN_ARTWORK_RETENTION_SECS as i64).fetch_optional(&self.pool).await.map_postgres_err()?;
+        data.map(String::from_utf8)
+            .transpose()
+            .map_err(|err| DataLayerError::InvalidInput(err.to_string()))
+    }
+
+    async fn expire_pelican_artwork(&self, now: u64) -> Result<u64, DataLayerError> {
+        let Some(cutoff) = now.checked_sub(PELICAN_ARTWORK_RETENTION_SECS) else {
+            return Ok(0);
+        };
+        sqlx::query("UPDATE channel_probe_runs SET pelican_svg = NULL WHERE pelican_svg IS NOT NULL AND created_at_unix_secs <= $1")
+            .bind(cutoff as i64).execute(&self.pool).await.map_postgres_err().map(|result| result.rows_affected())
+    }
+
+    async fn update_pelican_score(
+        &self,
+        id: &str,
+        detail: serde_json::Value,
+        reason: String,
+    ) -> Result<Option<StoredChannelProbeRun>, DataLayerError> {
+        let row = sqlx::query("UPDATE channel_probe_runs SET detail_json=$2, reason=$3 WHERE id=$1 AND kind='pelican' AND pelican_svg IS NOT NULL AND detail_json->>'scoring_failed'='true' AND created_at_unix_secs > extract(epoch FROM statement_timestamp()) - $4 RETURNING id,target_id,kind,channel_id,key_id,endpoint_id,model_name,status,trigger_source,latency_ms,status_code,reason,detail_json,created_at_unix_secs")
+            .bind(id).bind(detail).bind(reason).bind(PELICAN_ARTWORK_RETENTION_SECS as i64).fetch_optional(&self.pool).await.map_postgres_err()?;
+        row.as_ref().map(Self::map_run_row).transpose()
+    }
+
     async fn record_channel_probe_run(
         &self,
         record: RecordChannelProbeRun,
@@ -467,8 +570,13 @@ WITH inserted AS (
     status_code,
     reason,
     detail_json,
-    created_at_unix_secs
-  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+    created_at_unix_secs,
+    pelican_svg
+  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+  ON CONFLICT (id) DO UPDATE SET status=excluded.status, latency_ms=excluded.latency_ms, status_code=excluded.status_code, reason=excluded.reason, detail_json=excluded.detail_json, pelican_svg=excluded.pelican_svg
+  WHERE channel_probe_runs.kind='pelican' AND excluded.kind='pelican' AND channel_probe_runs.target_id=excluded.target_id
+    AND channel_probe_runs.created_at_unix_secs > extract(epoch FROM statement_timestamp()) - 604800
+    AND (channel_probe_runs.pelican_svg IS NOT NULL OR channel_probe_runs.detail_json->>'has_artwork' IS DISTINCT FROM 'true')
   RETURNING
     id,
     target_id,
@@ -497,10 +605,19 @@ WITH inserted AS (
       ELSE consecutive_failures + 1
     END,
     updated_at_unix_secs = $14
-  WHERE id = $2
+  WHERE id = $2 AND $3 NOT IN ('pelican','quiz')
 )
 SELECT * FROM inserted
 "#;
+        let mut detail = record.detail_json;
+        let artwork = if record.kind == "pelican" {
+            detail
+                .as_mut()
+                .and_then(|v| v.as_object_mut())
+                .and_then(|v| v.remove("artwork"))
+        } else {
+            None
+        };
         let row = sqlx::query(sql)
             .bind(&record.id)
             .bind(&record.target_id)
@@ -514,8 +631,9 @@ SELECT * FROM inserted
             .bind(record.latency_ms.map(|value| value as i64))
             .bind(record.status_code.map(i64::from))
             .bind(record.reason.as_deref())
-            .bind(record.detail_json.clone())
+            .bind(detail)
             .bind(record.now_unix_secs as i64)
+            .bind(artwork.as_ref().and_then(|v| v.as_str()).map(str::as_bytes))
             .fetch_one(&self.pool)
             .await
             .map_postgres_err()?;
@@ -602,7 +720,7 @@ SELECT * FROM inserted
                           PARTITION BY target_id
                           ORDER BY created_at_unix_secs DESC, id DESC
                         ) AS recent_rank
-                 FROM channel_probe_runs
+                 FROM channel_probe_runs WHERE kind NOT IN ('pelican','quiz')
                ) ranked
                WHERE recent_rank <= $1
              ) ORDER BY created_at_unix_secs DESC"
@@ -619,11 +737,13 @@ SELECT * FROM inserted
         &self,
         cutoff_unix_secs: u64,
     ) -> Result<u64, DataLayerError> {
-        let result = sqlx::query("DELETE FROM channel_probe_runs WHERE created_at_unix_secs < $1")
-            .bind(cutoff_unix_secs as i64)
-            .execute(&self.pool)
-            .await
-            .map_postgres_err()?;
+        let result = sqlx::query(
+            "DELETE FROM channel_probe_runs WHERE kind <> 'pelican' AND created_at_unix_secs < $1",
+        )
+        .bind(cutoff_unix_secs as i64)
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?;
         Ok(result.rows_affected())
     }
 }
@@ -631,6 +751,227 @@ SELECT * FROM inserted
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated migrated PostgreSQL via AETHER_TEST_DATABASE_URL"]
+    async fn pelican_claim_survives_reconnect_and_serializes_triggers() {
+        use aether_data_contracts::repository::channel_probe::{
+            ChannelProbeTrigger, PelicanChange,
+        };
+        let url = std::env::var("AETHER_TEST_DATABASE_URL").unwrap();
+        let pool = PgPool::connect(&url).await.unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let repo = SqlxChannelProbeRepository::new(pool.clone());
+        let channel = UpsertChannelProbeTargetRecord {
+            id: id.clone(),
+            kind: "channel".into(),
+            channel_id: id.clone(),
+            key_id: "key".into(),
+            endpoint_id: "endpoint".into(),
+            model_name: None,
+            freq: "week".into(),
+            interval_n: 1,
+            at_time: "18:00".into(),
+            week_days: "1".into(),
+            offset_minutes: 0,
+            probe_message: String::new(),
+            now_unix_secs: 100,
+        };
+        let target_id = format!("model-{id}");
+        let model = UpsertChannelProbeTargetRecord {
+            id: target_id.clone(),
+            kind: "model".into(),
+            model_name: Some("local-pelican".into()),
+            ..channel.clone()
+        };
+        repo.enroll_channel_probe_targets(vec![channel, model])
+            .await
+            .unwrap();
+        let initial = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        let config = serde_json::json!({"source":"channel","paused":false});
+        assert!(repo
+            .change_pelican(&target_id, &initial, PelicanChange::Configure(Some(config)))
+            .await
+            .unwrap());
+        let snapshot = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        let claim = |trigger| PelicanChange::Claim {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            trigger,
+        };
+        let (manual, automatic) = tokio::join!(
+            repo.change_pelican(&target_id, &snapshot, claim(ChannelProbeTrigger::Manual)),
+            repo.change_pelican(&target_id, &snapshot, claim(ChannelProbeTrigger::Schedule))
+        );
+        assert_ne!(manual.unwrap(), automatic.unwrap());
+        pool.close().await;
+        let repo = SqlxChannelProbeRepository::new(PgPool::connect(&url).await.unwrap());
+        let current = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        assert!(!repo
+            .change_pelican(&target_id, &current, claim(ChannelProbeTrigger::Manual))
+            .await
+            .unwrap());
+        repo.patch_channel_probe_target(
+            &id,
+            ChannelProbeTargetPatch {
+                freq: Some("day".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        repo.patch_channel_probe_target(
+            &id,
+            ChannelProbeTargetPatch {
+                freq: Some("week".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let paused = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        assert_eq!(paused["config"]["paused"], true);
+        assert!(!repo
+            .change_pelican(&target_id, &paused, claim(ChannelProbeTrigger::Schedule))
+            .await
+            .unwrap());
+        assert!(repo
+            .change_pelican(
+                &target_id,
+                &paused,
+                PelicanChange::Configure(Some(
+                    serde_json::json!({"source":"channel","paused":false})
+                ))
+            )
+            .await
+            .unwrap());
+        let resumed = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        let send = || PelicanChange::DispatchOnce {
+            run_id: resumed["claim_id"].as_str().unwrap().to_owned(),
+        };
+        assert!(repo
+            .change_pelican(&target_id, &resumed, send())
+            .await
+            .unwrap());
+        let dispatched = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        assert!(!repo
+            .change_pelican(&target_id, &dispatched, send())
+            .await
+            .unwrap());
+        sqlx::query("UPDATE pelican_generation_claims SET claimed_at=clock_timestamp()-interval '23 hours 59 minutes' WHERE channel_id=$1").bind(&id).execute(&repo.pool).await.unwrap();
+        let recent = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        assert!(!repo
+            .change_pelican(&target_id, &recent, claim(ChannelProbeTrigger::Manual))
+            .await
+            .unwrap());
+        repo.patch_channel_probe_target(
+            &target_id,
+            ChannelProbeTargetPatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(repo.pelican_state(&target_id).await.unwrap().unwrap()["config"].is_null());
+        let runs = repo
+            .list_channel_probe_runs(ChannelProbeRunQuery {
+                target_id: Some(target_id),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].reason.as_deref(), Some("已派发，尚未收到结果"));
+        let run = &runs[0];
+        let svg = format!(
+            "{}{}",
+            " ".repeat(4 * 1024 * 1024),
+            include_str!("../../../../../tests/fixtures/pelican/rotation.svg")
+        );
+        let complete = RecordChannelProbeRun {
+            id: run.id.clone(),
+            target_id: run.target_id.clone(),
+            kind: run.kind.clone(),
+            channel_id: run.channel_id.clone(),
+            key_id: run.key_id.clone(),
+            endpoint_id: run.endpoint_id.clone(),
+            model_name: run.model_name.clone(),
+            status: aether_data_contracts::repository::channel_probe::ChannelProbeStatus::Ok,
+            trigger: ChannelProbeTrigger::parse(&run.trigger_source),
+            latency_ms: Some(1),
+            status_code: Some(200),
+            reason: Some("需看作品确认".into()),
+            detail_json: Some(
+                serde_json::json!({"artwork":svg,"has_artwork":true,"scoring_failed":true}),
+            ),
+            now_unix_secs: run.created_at_unix_secs,
+        };
+        let summary = repo
+            .record_channel_probe_run(complete.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.record_channel_probe_run(complete).await.unwrap(),
+            summary
+        );
+        assert_eq!(
+            summary.detail_json,
+            Some(serde_json::json!({"has_artwork":true,"scoring_failed":true}))
+        );
+        assert_eq!(
+            repo.pelican_artwork(&run.id).await.unwrap().as_deref(),
+            Some(svg.as_str())
+        );
+        let score =
+            serde_json::json!({"has_artwork":true,"scores":[2,2,2,2,2,2],"evidence":["fixture"]});
+        let rescored = repo
+            .update_pelican_score(&run.id, score.clone(), "已重评".into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rescored.created_at_unix_secs, run.created_at_unix_secs);
+        assert_eq!(rescored.status, "ok");
+        assert_eq!(
+            repo.pelican_artwork(&run.id).await.unwrap().as_deref(),
+            Some(svg.as_str())
+        );
+        let expires = run.created_at_unix_secs + PELICAN_ARTWORK_RETENTION_SECS;
+        assert_eq!(repo.expire_pelican_artwork(expires - 1).await.unwrap(), 0);
+        assert_eq!(repo.expire_pelican_artwork(expires).await.unwrap(), 1);
+        assert_eq!(repo.expire_pelican_artwork(expires + 1).await.unwrap(), 0);
+        assert_eq!(
+            repo.prune_channel_probe_runs_before(expires + 1)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(repo.pelican_artwork(&run.id).await.unwrap().is_none());
+        assert!(repo
+            .update_pelican_score(&run.id, score, "too late".into())
+            .await
+            .unwrap()
+            .is_none());
+        let history = repo
+            .list_channel_probe_runs(ChannelProbeRunQuery {
+                target_id: Some(run.target_id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].reason.as_deref(), Some("已重评"));
+        let detail = history[0].detail_json.as_ref().unwrap();
+        assert_eq!(detail["artwork_expired"], true);
+        assert_eq!(detail["scores"][0], 2);
+        assert_eq!(detail["evidence"][0], "fixture");
+        assert!(repo
+            .find_channel_probe_target(&run.target_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_run_at_unix_secs
+            .is_none());
+    }
 
     #[tokio::test]
     #[ignore = "requires AETHER_TEST_DATABASE_URL and PostgreSQL migrations"]

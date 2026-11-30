@@ -3,8 +3,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use aether_data_contracts::repository::candidates::{
-    PublicHealthStatusCount, PublicHealthTimelineBucket, RequestCandidateReadRepository,
-    StoredRequestCandidate,
+    ProviderTraceObservation, PublicHealthStatusCount, PublicHealthTimelineBucket,
+    RequestCandidateReadRepository, StoredRequestCandidate,
 };
 use async_trait::async_trait;
 
@@ -101,6 +101,16 @@ impl RequestCandidateReadRepository for CachedRequestCandidateReadRepository {
         limit: usize,
     ) -> Result<Vec<StoredRequestCandidate>, aether_data::DataLayerError> {
         self.inner.list_by_provider_id(provider_id, limit).await
+    }
+
+    async fn provider_trace_observations(
+        &self,
+        provider_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ProviderTraceObservation>, aether_data::DataLayerError> {
+        self.inner
+            .provider_trace_observations(provider_id, limit)
+            .await
     }
 
     async fn list_finalized_by_endpoint_ids_since(

@@ -3,17 +3,12 @@ use serde_json::{json, Value};
 use super::{ProviderStreamParser, StreamingStandardTerminalObserver, TerminalStreamParser};
 
 fn full_observer(context: &Value) -> StreamingStandardTerminalObserver {
-    StreamingStandardTerminalObserver {
-        required_end: super::required_stream_end(
-            context["provider_api_format"].as_str().unwrap(),
-            context,
-        ),
-        provider: Some(TerminalStreamParser::Standard(
-            ProviderStreamParser::for_api_format(context["provider_api_format"].as_str().unwrap())
-                .unwrap(),
-        )),
-        ..Default::default()
-    }
+    let mut observer = StreamingStandardTerminalObserver::default();
+    observer.ensure_initialized(context);
+    observer.provider = Some(TerminalStreamParser::Standard(
+        ProviderStreamParser::for_api_format(context["provider_api_format"].as_str().unwrap()).unwrap(),
+    ));
+    observer
 }
 
 // Compare every input prefix, including EOF, to catch changes in identity and terminal timing.

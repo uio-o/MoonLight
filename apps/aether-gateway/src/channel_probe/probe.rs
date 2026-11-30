@@ -94,7 +94,7 @@ impl ProbeOutcome {
 /// Runs whichever probe the target asks for.
 pub(crate) async fn run_probe(app: &AppState, target: &StoredChannelProbeTarget) -> ProbeOutcome {
     if target.is_model_kind() {
-        run_model_probe(app, target).await
+        run_model_probe(app, target, None).await
     } else {
         run_channel_probe(app, target).await
     }
@@ -199,7 +199,21 @@ async fn run_channel_probe(app: &AppState, target: &StoredChannelProbeTarget) ->
 /// * 200 + empty body   → `bad`. Nothing came back, so generation is broken
 ///   even though the transport answered.
 /// * non-2xx            → `bad`.
-async fn run_model_probe(app: &AppState, target: &StoredChannelProbeTarget) -> ProbeOutcome {
+pub(super) async fn run_model_probe(
+    app: &AppState,
+    target: &StoredChannelProbeTarget,
+    reservation: Option<(&serde_json::Value, &str)>,
+) -> ProbeOutcome {
+    execute_model_request(app, target, reservation, None).await
+}
+
+pub(super) async fn execute_model_request(
+    app: &AppState,
+    target: &StoredChannelProbeTarget,
+    reservation: Option<(&serde_json::Value, &str)>,
+    question: Option<&str>,
+) -> ProbeOutcome {
+    let pelican = reservation.is_some();
     let Some(model) = target
         .model_name
         .as_deref()
@@ -213,8 +227,19 @@ async fn run_model_probe(app: &AppState, target: &StoredChannelProbeTarget) -> P
     };
 
     let api_format = provider_query_normalized_api_format(&transport.endpoint.api_format);
-    let Some(request_body) = build_probe_request_body(&api_format, model, &target.probe_message)
-    else {
+    let body = if let Some(prompt) = question {
+        generation_body(&api_format, model, prompt, super::quiz::OUTPUT_TOKENS)
+    } else if pelican {
+        generation_body(
+            &api_format,
+            model,
+            super::pelican::PROMPT,
+            super::pelican::OUTPUT_TOKENS,
+        )
+    } else {
+        build_probe_request_body(&api_format, model, &target.probe_message)
+    };
+    let Some(request_body) = body else {
         return ProbeOutcome::skip(format!("端点格式 {api_format} 暂不支持一句话探针"));
     };
 
@@ -224,12 +249,23 @@ async fn run_model_probe(app: &AppState, target: &StoredChannelProbeTarget) -> P
 
     let trace_id = format!("probe-{}", uuid::Uuid::new_v4());
     let admin_state = crate::admin_api::AdminAppState::new(app);
-    let Some((auth_header, auth_value)) = admin_state
-        .resolve_local_oauth_header_auth(&transport)
-        .await
-        .ok()
-        .flatten()
-    else {
+    let static_auth = match api_format.as_str() {
+        "openai:chat" | "openai:responses" => {
+            provider_transport::auth::resolve_local_openai_bearer_auth(&transport)
+        }
+        "claude:messages" => provider_transport::auth::resolve_local_standard_auth(&transport),
+        "gemini:generate_content" => admin_state.resolve_local_gemini_auth(&transport),
+        _ => None,
+    };
+    let auth = match static_auth {
+        Some(auth) => Some(auth),
+        None => admin_state
+            .resolve_local_oauth_header_auth(&transport)
+            .await
+            .ok()
+            .flatten(),
+    };
+    let Some((auth_header, auth_value)) = auth else {
         return ProbeOutcome::skip("上游鉴权不可用，可能是 OAuth 授权已过期");
     };
 
@@ -273,6 +309,33 @@ async fn run_model_probe(app: &AppState, target: &StoredChannelProbeTarget) -> P
     };
 
     let started = Instant::now();
+    if let Some((snapshot, run_id)) = reservation {
+        let Some(repo) = app.data.channel_probe_run_repository() else {
+            return ProbeOutcome::skip("无法复核派发许可");
+        };
+        let Ok(Some(mut current)) = repo.pelican_state(&target.id).await else {
+            return ProbeOutcome::skip("派发前无法复核排程");
+        };
+        if current["claim_id"] != run_id {
+            return ProbeOutcome::skip("派发许可已失效");
+        }
+        let expected = current.clone();
+        current["claim_id"] = snapshot["claim_id"].clone();
+        current["last_claim"] = snapshot["last_claim"].clone();
+        if &current != snapshot {
+            return ProbeOutcome::skip("排程已变化，已取消派发");
+        }
+        let action =
+            aether_data_contracts::repository::channel_probe::PelicanChange::DispatchOnce {
+                run_id: run_id.into(),
+            };
+        if !matches!(
+            repo.change_pelican(&target.id, &expected, action).await,
+            Ok(true)
+        ) {
+            return ProbeOutcome::skip("派发已取消或该许可已使用");
+        }
+    }
     let result =
         match execution_runtime::execute_execution_runtime_sync_plan(app, Some(&trace_id), &plan)
             .await
@@ -292,9 +355,44 @@ async fn run_model_probe(app: &AppState, target: &StoredChannelProbeTarget) -> P
     let body_json = result
         .body
         .as_ref()
-        .and_then(|body| body.json_body.clone())
-        .unwrap_or(serde_json::Value::Null);
-    let reply_text = extract_reply_text(&body_json);
+        .and_then(|body| body.json_body.as_ref())
+        .unwrap_or(&serde_json::Value::Null);
+    let reply_text = if pelican || question.is_some() {
+        extract_pelican_reply(body_json, &api_format)
+    } else {
+        extract_reply_text(body_json)
+    };
+    if question.is_some() {
+        return ProbeOutcome::new(if (200..300).contains(&status_code) { ChannelProbeStatus::Ok } else { ChannelProbeStatus::Bad })
+            .with_code(status_code).with_latency(latency_ms)
+            .with_detail(serde_json::json!({"choice": super::quiz::choice(&reply_text)}));
+    }
+    if pelican {
+        if !(200..300).contains(&status_code) || reply_text.trim().is_empty() {
+            return ProbeOutcome::new(ChannelProbeStatus::Bad)
+                .with_code(status_code)
+                .with_latency(latency_ms)
+                .with_reason(format!(
+                    "生成失败或无作品（HTTP {status_code}），本次未评分"
+                ));
+        }
+        let artwork = std::sync::Arc::new(reply_text);
+        let input = artwork.clone();
+        let (mut detail, reason) =
+            match tokio::task::spawn_blocking(move || super::pelican::assess(&input)).await {
+                Ok(result) => result,
+                Err(error) => (
+                    serde_json::json!({"has_artwork":true,"scoring_failed":true,"coverage":0}),
+                    format!("本地评分任务失败：{error}"),
+                ),
+            };
+        detail["artwork"] = std::sync::Arc::unwrap_or_clone(artwork).into();
+        return ProbeOutcome::new(ChannelProbeStatus::Ok)
+            .with_detail(detail)
+            .with_reason(reason)
+            .with_code(status_code)
+            .with_latency(latency_ms);
+    }
     let detail = serde_json::json!({
         "status_code": status_code,
         "reply_chars": reply_text.chars().count(),
@@ -392,23 +490,32 @@ fn build_probe_request_body(
     model: &str,
     message: &str,
 ) -> Option<serde_json::Value> {
+    generation_body(api_format, model, message, PROBE_MAX_OUTPUT_TOKENS)
+}
+
+fn generation_body(
+    api_format: &str,
+    model: &str,
+    message: &str,
+    token_limit: u32,
+) -> Option<serde_json::Value> {
     let body = match api_format {
         "openai:chat" => serde_json::json!({
             "model": model,
             "messages": [{ "role": "user", "content": message }],
-            "max_tokens": PROBE_MAX_OUTPUT_TOKENS,
+            "max_tokens": token_limit,
             "stream": false,
         }),
         "openai:responses" => serde_json::json!({
             "model": model,
             "input": message,
-            "max_output_tokens": PROBE_MAX_OUTPUT_TOKENS,
+            "max_output_tokens": token_limit,
             "stream": false,
         }),
         "claude:messages" => serde_json::json!({
             "model": model,
             "messages": [{ "role": "user", "content": message }],
-            "max_tokens": PROBE_MAX_OUTPUT_TOKENS,
+            "max_tokens": token_limit,
             "stream": false,
         }),
         "gemini:generate_content" => serde_json::json!({
@@ -420,7 +527,7 @@ fn build_probe_request_body(
             // `max_tokens`. Omitting it is not a cosmetic difference: the
             // upstream then applies the model's own default ceiling, which on
             // a per-minute cadence is real money for text nobody reads.
-            "generationConfig": { "maxOutputTokens": PROBE_MAX_OUTPUT_TOKENS }
+            "generationConfig": { "maxOutputTokens": token_limit }
         }),
         _ => return None,
     };
@@ -459,6 +566,43 @@ fn extract_reply_text(body: &serde_json::Value) -> String {
     let mut found = String::new();
     scan_for_text(body, 0, &mut found);
     found
+}
+
+fn extract_pelican_reply(body: &serde_json::Value, format: &str) -> String {
+    let items = |path| {
+        body.pointer(path)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let mut reply = String::new();
+    let mut append = |part: &serde_json::Value| {
+        if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+            reply.push_str(text);
+        }
+    };
+    match format {
+        "openai:chat" => {
+            return body
+                .pointer("/choices/0/message/content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        }
+        "openai:responses" => items("/output")
+            .filter(|item| item["type"] == "message")
+            .filter_map(|item| item.get("content").and_then(serde_json::Value::as_array))
+            .flatten()
+            .for_each(&mut append),
+        "claude:messages" => items("/content")
+            .filter(|part| part["type"] == "text")
+            .for_each(&mut append),
+        "gemini:generate_content" => items("/candidates/0/content/parts")
+            .filter(|part| part["thought"] != true)
+            .for_each(&mut append),
+        _ => (),
+    }
+    reply
 }
 
 fn extract_known_shape(body: &serde_json::Value) -> Option<String> {

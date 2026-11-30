@@ -38,6 +38,7 @@ impl GatewayDataState {
         repository: Arc<aether_data::repository::channel_probe::InMemoryChannelProbeRepository>,
     ) -> Self {
         self.channel_probe_target_reader = Some(repository.clone());
+        self.channel_probe_run_repository = Some(repository.clone());
         self.channel_probe_target_writer = Some(repository);
         self
     }

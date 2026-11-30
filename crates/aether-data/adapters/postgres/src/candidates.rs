@@ -6,9 +6,9 @@ use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use aether_data_contracts::repository::candidates::{
-    PublicHealthStatusCount, PublicHealthTimelineBucket, RequestCandidateReadRepository,
-    RequestCandidateStatus, RequestCandidateWriteRepository, StoredRequestCandidate,
-    UpsertRequestCandidateRecord, REQUEST_CANDIDATE_ERROR_TYPES,
+    ProviderTraceObservation, PublicHealthStatusCount, PublicHealthTimelineBucket,
+    RequestCandidateReadRepository, RequestCandidateStatus, RequestCandidateWriteRepository,
+    StoredRequestCandidate, UpsertRequestCandidateRecord, REQUEST_CANDIDATE_ERROR_TYPES,
     REQUEST_CANDIDATE_ERROR_TYPE_ALIASES, REQUEST_CANDIDATE_SKIP_REASONS,
 };
 use aether_data_contracts::DataLayerError;
@@ -1122,6 +1122,45 @@ impl RequestCandidateReadRepository for SqlxRequestCandidateReadRepository {
         limit: usize,
     ) -> Result<Vec<StoredRequestCandidate>, DataLayerError> {
         Self::list_by_provider_id(self, provider_id, limit).await
+    }
+
+    async fn provider_trace_observations(
+        &self,
+        provider_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ProviderTraceObservation>, DataLayerError> {
+        static QUERY: LazyLock<String> = LazyLock::new(|| {
+            let (_, section) = include_str!("traffic_health.sql")
+                .split_once("-- BEGIN shared candidate dispatch evidence")
+                .expect("dispatch evidence start");
+            let (evidence, _) = section
+                .split_once("-- END shared candidate dispatch evidence")
+                .expect("dispatch evidence end");
+            format!("WITH scoped_candidates AS (
+                SELECT * FROM request_candidates WHERE provider_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2
+            ), {evidence}
+            SELECT c.status,c.latency_ms,e.dispatched FROM scoped_candidates c LEFT JOIN evidence e ON e.id=c.id")
+        });
+        let rows = sqlx::query(&QUERY)
+            .bind(provider_id)
+            .bind(i64::try_from(limit).map_err(DataLayerError::postgres)?)
+            .fetch_all(&self.pool)
+            .await
+            .map_postgres_err()?;
+        rows.iter()
+            .map(|row| {
+                Ok(ProviderTraceObservation {
+                    status: RequestCandidateStatus::from_database(&row_get::<String>(
+                        row, "status",
+                    )?)?,
+                    latency_ms: row_get::<Option<i32>>(row, "latency_ms")?
+                        .map(u64::try_from)
+                        .transpose()
+                        .map_err(DataLayerError::postgres)?,
+                    dispatched: row_get(row, "dispatched")?,
+                })
+            })
+            .collect()
     }
 
     async fn count_finalized_statuses_by_endpoint_ids_since(
