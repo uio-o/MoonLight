@@ -32,6 +32,27 @@ use crate::data::GatewayDataState;
 
 const ADMIN_MONITORING_DATA_UNAVAILABLE_DETAIL: &str = "Admin monitoring data unavailable";
 
+fn run_monitoring_test<F, Fut>(test_name: &'static str, make_future: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name(test_name.to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("monitoring test runtime should build");
+            runtime.block_on(make_future());
+        })
+        .expect("monitoring test thread should spawn");
+    if let Err(payload) = handle.join() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
 async fn assert_admin_monitoring_route_returns_local_503(method: http::Method, path: &str) {
     let upstream_hits = Arc::new(Mutex::new(0usize));
     let upstream_hits_clone = Arc::clone(&upstream_hits);
@@ -584,44 +605,46 @@ async fn gateway_handles_admin_monitoring_trace_request_locally_with_trusted_adm
     upstream_handle.abort();
 }
 
-#[tokio::test]
-async fn gateway_handles_admin_monitoring_trace_provider_stats_locally_with_trusted_admin_principal(
-) {
-    let upstream_hits = Arc::new(Mutex::new(0usize));
-    let upstream_hits_clone = Arc::clone(&upstream_hits);
-    let upstream = Router::new().route(
-        "/api/admin/monitoring/trace/stats/provider/provider-1",
-        any(move |_request: Request| {
-            let upstream_hits_inner = Arc::clone(&upstream_hits_clone);
-            async move {
-                *upstream_hits_inner.lock().expect("mutex should lock") += 1;
-                (StatusCode::OK, Body::from("unexpected upstream hit"))
-            }
-        }),
-    );
-
-    let request_candidates = Arc::new(InMemoryRequestCandidateRepository::seed(vec![
-        sample_candidate(
-            "cand-1",
-            "req-a",
-            0,
-            RequestCandidateStatus::Success,
-            Some(101),
-            Some(20),
-            Some(200),
-        ),
-        {
-            let mut failure = sample_candidate(
-                "cand-2",
-                "req-b",
-                0,
-                RequestCandidateStatus::Failed,
-                Some(201),
-                Some(40),
-                Some(502),
+#[test]
+fn gateway_handles_admin_monitoring_trace_provider_stats_locally_with_trusted_admin_principal() {
+    run_monitoring_test(
+        "gateway_handles_admin_monitoring_trace_provider_stats_locally_with_trusted_admin_principal",
+        || async {
+            let upstream_hits = Arc::new(Mutex::new(0usize));
+            let upstream_hits_clone = Arc::clone(&upstream_hits);
+            let upstream = Router::new().route(
+                "/api/admin/monitoring/trace/stats/provider/provider-1",
+                any(move |_request: Request| {
+                    let upstream_hits_inner = Arc::clone(&upstream_hits_clone);
+                    async move {
+                        *upstream_hits_inner.lock().expect("mutex should lock") += 1;
+                        (StatusCode::OK, Body::from("unexpected upstream hit"))
+                    }
+                }),
             );
-            failure.extra_data = Some(json!({"upstream_response": {"status_code": 502}}));
-            failure
+
+            let request_candidates = Arc::new(InMemoryRequestCandidateRepository::seed(vec![
+                sample_candidate(
+                    "cand-1",
+                    "req-a",
+                    0,
+                    RequestCandidateStatus::Success,
+                    Some(101),
+                    Some(20),
+                    Some(200),
+                ),
+                {
+                    let mut failure = sample_candidate(
+                        "cand-2",
+                        "req-b",
+                        0,
+                        RequestCandidateStatus::Failed,
+                        Some(201),
+                        Some(40),
+                        Some(502),
+                    );
+                    failure.extra_data = Some(json!({"upstream_response": {"status_code": 502}}));
+                    failure
         },
         sample_candidate(
             "cand-3",
@@ -686,8 +709,10 @@ async fn gateway_handles_admin_monitoring_trace_provider_stats_locally_with_trus
     assert_eq!(payload["avg_latency_ms"], json!(30.0));
     assert_eq!(*upstream_hits.lock().expect("mutex should lock"), 0);
 
-    gateway_handle.abort();
-    upstream_handle.abort();
+            gateway_handle.abort();
+            upstream_handle.abort();
+        },
+    );
 }
 
 #[tokio::test]
