@@ -1,142 +1,198 @@
-<template>
-  <Dialog
-    open
-    :title="t('ui.channelProbeEnroll')"
-    :description="selected ? t('ui.channelProbeChooseModels') : t('ui.channelProbeChooseScope')"
-    :persistent="saving"
-    @update:open="emit('close')"
-  >
-    <div class="space-y-3 text-sm">
-      <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
-      <p v-if="loading" role="status">{{ t('ui.channelProbeLoading') }}</p>
-      <Button v-else-if="error && !selected" variant="outline" @click="load">
-        {{ t('ui.channelProbeRetry') }}
-      </Button>
-      <template v-else-if="!selected">
-        <Input v-model="scopeQuery" :placeholder="t('ui.channelProbeScopeSearch')" :aria-label="t('ui.channelProbeScopeSearch')" />
-        <button
-          v-for="scope in visibleScopes"
-          :key="JSON.stringify([scope.channel_id, scope.key_id, scope.endpoint_id])"
-          type="button"
-          class="block w-full rounded-md border p-3 text-left hover:bg-muted"
-          @click="choose(scope)"
-        >
-          <strong>{{ scope.channel_name || scope.channel_id }}</strong>
-          <span class="block break-words text-muted-foreground">{{ scope.label || `${scope.key_id} · ${scope.endpoint_id}` }}</span>
-        </button>
-        <p v-if="!visibleScopes.length">{{ scopes.length ? t('ui.channelProbeNoResults') : t('ui.channelProbeNoScopes') }}</p>
-      </template>
-      <template v-else>
-        <p class="font-medium">{{ selected.channel_name || selected.channel_id }} · {{ selected.label || `${selected.key_id} · ${selected.endpoint_id}` }}</p>
-        <p class="text-muted-foreground">{{ t('ui.channelProbeEnrollHint') }}</p>
-        <Input v-if="selected.models.length" v-model="modelQuery" :placeholder="t('ui.channelProbeModelSearch')" :aria-label="t('ui.channelProbeModelSearch')" />
-        <label v-for="model in visibleModels" :key="model" class="flex items-center gap-2 break-all">
-          <input
-            type="checkbox"
-            :checked="models.has(model)"
-            :disabled="saving"
-            @change="toggleModel(model, $event)"
-          >
-          {{ model }}
-        </label>
-        <p v-if="!visibleModels.length">{{ selected.models.length ? t('ui.channelProbeNoResults') : t('ui.channelProbeNoModels') }}</p>
-      </template>
-    </div>
-    <template #footer>
-      <Button v-if="selected" :disabled="saving" @click="save">
-        {{ saving ? t('ui.saving') : t('ui.channelProbeSave') }}
-      </Button>
-      <Button v-if="selected" variant="outline" :disabled="saving" @click="choose(null)">
-        {{ t('ui.previousStep') }}
-      </Button>
-      <Button variant="outline" :disabled="saving" @click="emit('close')">{{ t('ui.channelProbeCancel') }}</Button>
-    </template>
-  </Dialog>
-</template>
-
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { enrollChannelProbe, fetchChannelProbeCandidates, type ChannelProbeCandidate, type ChannelProbeTargetView } from '@/api/channel-probe'
-import Button from '@/components/ui/button.vue'
-import Dialog from '@/components/ui/dialog/Dialog.vue'
-import Input from '@/components/ui/input.vue'
-import { useI18n } from '@/i18n'
-import { useConfirm } from '@/composables/useConfirm'
-import { getErrorMessage } from '@/types/api-error'
-
-const props = defineProps<{ targets: Pick<ChannelProbeTargetView, 'kind' | 'channel_id' | 'key_id' | 'endpoint_id' | 'model_name' | 'enabled'>[] }>()
+import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  fetchChannelProbeCandidates,
+  type ChannelProbeCandidate as Scope,
+  type ChannelProbeTargetView as Target,
+} from '@/api/channel-probe'
+import { alias, endpoint, scopeKey, newRoute, type Route } from './probeRoutes'
+import ProbeRouteEditor from './ProbeRouteEditor.vue'
+import ProbeSettingsToggle from './ProbeSettingsToggle.vue'
+import ProbeRouteSave from './ProbeRouteSave.vue'
+const props = defineProps<{ targets: Target[] }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
-const { t } = useI18n()
-const { confirm } = useConfirm()
-const scopes = ref<ChannelProbeCandidate[]>([])
-const selected = ref<ChannelProbeCandidate | null>(null)
-const scopeQuery = ref('')
-const modelQuery = ref('')
-const models = ref(new Set<string>())
-const loading = ref(true)
-const saving = ref(false)
-const error = ref('')
-
-const visibleScopes = computed(() => {
-  const query = scopeQuery.value.trim().toLowerCase()
-  return scopes.value.filter(scope => [scope.channel_name, scope.label, scope.channel_id, scope.key_id, scope.endpoint_id]
-    .some(value => value.toLowerCase().includes(query)))
-})
-const visibleModels = computed(() => {
-  const query = modelQuery.value.trim().toLowerCase()
-  return [...new Set(selected.value?.models)].filter(model => model.toLowerCase().includes(query))
-})
-
+const scopes = ref<Scope[]>([]),
+  channel = ref(''),
+  key = ref(''),
+  endpoints = ref<string[]>([]),
+  models = ref<string[]>([]),
+  editing = ref(''),
+  locked = ref(false),
+  loading = ref(false),
+  error = ref('')
+const drafts = reactive(new Map<string, Route>())
+const channels = computed(() => [
+  ...new Map(scopes.value.map((s) => [s.channel_id, s.channel_name])).entries(),
+])
+const keys = computed(() => [
+  ...new Map(
+    scopes.value.filter((s) => s.channel_id === channel.value).map((s) => [s.key_id, alias(s)]),
+  ).entries(),
+])
+const available = computed(() =>
+  scopes.value.filter((s) => s.channel_id === channel.value && s.key_id === key.value),
+)
+const selected = computed(() => available.value.filter((s) => endpoints.value.includes(s.endpoint_id)))
+const names = computed(() => [...new Set(selected.value.flatMap((s) => s.models))].sort())
+function draft(scope: Scope, model: string | null) {
+  const id = JSON.stringify([scopeKey(scope), model])
+  if (!drafts.has(id)) drafts.set(id, newRoute(scope, model, props.targets))
+  return drafts.get(id)!
+}
+function modelRoutes(model: string) {
+  return selected.value.filter((s) => s.models.includes(model)).map((s) => draft(s, model))
+}
+function pruneModels() {
+  const visible = new Set(names.value)
+  models.value = models.value.filter((name) => visible.has(name))
+  if (!visible.has(editing.value)) editing.value = ''
+}
+const routes = computed(() => [
+  ...selected.value.map((s) => draft(s, null)),
+  ...names.value.filter((n) => models.value.includes(n)).flatMap(modelRoutes),
+])
+function reset() {
+  endpoints.value = []
+  models.value = []
+  editing.value = ''
+  drafts.clear()
+}
+function selectChannel() {
+  key.value=''
+  reset()
+}
 async function load() {
   loading.value = true
   error.value = ''
   try {
     scopes.value = await fetchChannelProbeCandidates()
-  } catch (err) {
-    error.value = getErrorMessage(err, t('ui.channelProbeLoadFailed'))
+  } catch {
+    error.value = '无法读取候选渠道'
   } finally {
     loading.value = false
   }
 }
-
-function toggleModel(model: string, event: Event) {
-  if ((event.target as HTMLInputElement).checked) models.value.add(model)
-  else models.value.delete(model)
-}
-
-function choose(scope: ChannelProbeCandidate | null) {
-  selected.value = scope
-  models.value.clear()
-  modelQuery.value = ''
-  error.value = ''
-}
-
-async function save() {
-  if (!selected.value || saving.value) return
-  const { channel_id, key_id, endpoint_id } = selected.value
-  const enabledModels = new Set(props.targets.filter(target => target.kind === 'model' && target.enabled &&
-    target.channel_id === channel_id && target.key_id === key_id && target.endpoint_id === endpoint_id
-  ).map(target => target.model_name))
-  const selectedModels = [...models.value]
-  const activationCount = selectedModels.filter(model => !enabledModels.has(model)).length
-  saving.value = true
-  error.value = ''
-  try {
-    if (activationCount && !await confirm({
-      title: t('ui.channelProbeModelEnableCostTitleCount', { count: activationCount }),
-      message: t('ui.channelProbeModelRunCostHint'),
-      confirmText: t('ui.channelProbeModelRunCostConfirm'),
-      cancelText: t('ui.channelProbeCancel'),
-      variant: 'warning',
-    })) return
-    await enrollChannelProbe({ channel_id, key_id, endpoint_id, models: selectedModels })
-    emit('saved')
-  } catch (err) {
-    error.value = getErrorMessage(err, t('ui.channelProbeEnrollFailed'))
-  } finally {
-    saving.value = false
-  }
-}
-
 onMounted(load)
 </script>
+
+<template>
+  <section class="enroll-panel" aria-label="添加受检渠道">
+    <header>
+      <h3>添加受检渠道</h3>
+      <button type="button" @click="emit('close')">关闭</button>
+    </header>
+    <p v-if="loading">正在读取渠道…</p>
+    <button v-else-if="error" @click="load">{{ error }} · 重试</button>
+    <fieldset v-else :disabled="locked">
+      <div class="selectors">
+        <label
+          >渠道<select
+            aria-label="渠道"
+            v-model="channel"
+            @change="selectChannel"
+          >
+            <option disabled value="">选择渠道</option>
+            <option v-for="[id, name] in channels" :key="id" :value="id">{{ name }}</option>
+          </select></label
+        >
+        <label
+          >密钥<select aria-label="密钥" v-model="key" :disabled="!channel" @change="reset">
+            <option disabled value="">选择密钥</option>
+            <option v-for="[id, name] in keys" :key="id" :value="id">{{ name }}</option>
+          </select></label
+        >
+      </div>
+      <fieldset v-if="key" class="formats">
+        <legend>端点格式</legend>
+        <label v-for="s in available" :key="s.endpoint_id"
+          ><input v-model="endpoints" @change="pruneModels" type="checkbox" :value="s.endpoint_id" />
+          {{ endpoint(s)
+          }}<small v-if="available.filter((other) => endpoint(other) === endpoint(s)).length > 1">
+            · {{ s.endpoint_id }}</small
+          ></label
+        >
+      </fieldset>
+      <fieldset v-if="selected.length">
+        <legend>模型 <small>可选，留空仅检查渠道</small></legend>
+        <div v-for="model in names" :key="model" class="model-choice">
+          <div class="choice">
+            <label><input v-model="models" type="checkbox" :value="model" @change="editing === model && !models.includes(model) && (editing = '')" /> {{ model }}</label
+            ><ProbeSettingsToggle
+              v-if="models.includes(model)"
+              :expanded="editing === model"
+              @click="editing = editing === model ? '' : model"
+            />
+          </div>
+          <KeepAlive v-if="models.includes(model)">
+            <ProbeRouteEditor v-if="editing === model" :routes="modelRoutes(model)" />
+          </KeepAlive>
+        </div>
+      </fieldset>
+    </fieldset>
+    <ProbeRouteSave v-if="routes.length" :routes="routes" @lock="locked = $event" @saved="emit('saved')" />
+  </section>
+</template>
+
+<style scoped>
+.enroll-panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 14px;
+  color: var(--foreground);
+}
+header,
+.choice,
+.selectors,
+.formats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+header,
+.choice {
+  justify-content: space-between;
+}
+h3,
+legend {
+  font-weight: 600;
+}
+.selectors label {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 120px;
+}
+.selectors select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  padding: 6px;
+}
+.enroll-panel fieldset {
+  min-width: 0;
+}
+.formats,
+fieldset > legend,
+.selectors {
+  margin-top: 10px;
+}
+small {
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.model-choice {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 0;
+}
+.choice button,
+header button {
+  color: var(--primary);
+  padding: 4px 8px;
+}
+input {
+  accent-color: var(--primary);
+}
+</style>

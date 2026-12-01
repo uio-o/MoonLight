@@ -137,7 +137,7 @@
           <div class="hero-fig">
             {{ availability }}<small v-if="availability != null">%</small>
           </div><div class="hero-cap">
-            {{ t('ui.channelProbeAvailabilityCaption') }}
+            近24小时渠道有效样本 · {{ channelChecks?.filter(cell=>cell.status==='ok').length ?? 0 }}/{{ channelChecks?.filter(cell=>channelStates.some(status=>status===cell.status)).length ?? 0 }}（每路最近30次）
             <span v-if="channelChecks?.length && availability == null"> · {{ t('traffic.noScorableChecks') }}</span>
           </div>
         </div>
@@ -171,7 +171,8 @@
         <div class="acts">
           <button
             class="btn btn-sm"
-            @click="enrollOpen = true"
+            :aria-expanded="enrollOpen"
+            @click="enrollOpen = !enrollOpen"
           >
             <svg
               viewBox="0 0 24 24"
@@ -185,12 +186,15 @@
           <span class="meta">{{ t('ui.channelProbeExpandHint') }}</span>
         </div>
       </div>
+      <ChannelProbeEnrollDialog v-if="enrollOpen" :targets="overview?.targets ?? []" @close="enrollOpen = false" @saved="refresh" />
       <ChannelProbeCards
         v-if="!tableView && overview?.targets.length"
         :targets="overview.targets"
         :running-ids="runningIds"
+        :candidates="candidates"
+        :now="overview.generated_at_unix_secs"
+        @saved="refresh"
         @run="runTarget"
-        @settings="openSettings"
       />
       <div
         v-else-if="!tableView"
@@ -290,9 +294,7 @@
             </TableRow>
           </TableHeader>
           <TableBody>
-            <TableRow
-              v-for="target in visibleTargets"
-              :key="target.id"
+            <template v-for="target in visibleTargets" :key="target.id"><TableRow
               :class="target.enabled ? '' : 'opacity-60'"
             >
               <TableCell>
@@ -386,17 +388,11 @@
                     />
                     <span class="sr-only">{{ t('ui.channelProbeRunNow') }}</span>
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    @click="openSettings(target)"
-                  >
-                    <Settings2 class="h-3.5 w-3.5" />
-                    <span class="sr-only">{{ t('ui.channelProbeDialogTitle') }}</span>
-                  </Button>
+                  <ProbeSettingsToggle :expanded="tableSettingsId===target.id" @click="tableSettingsId=tableSettingsId===target.id?'':target.id" />
                 </div>
               </TableCell>
             </TableRow>
+              <TableRow v-show="tableSettingsId===target.id"><TableCell :colspan="8"><KeepAlive><ChannelProbeModelSettings v-if="tableSettingsId===target.id" :targets="[target]" :initial="target" :candidates="candidates" @saved="refresh" /></KeepAlive></TableCell></TableRow></template>
           </TableBody>
         </Table>
       </Card>
@@ -426,136 +422,8 @@
       </Card>
     </div>
 
-    <ChannelProbeEnrollDialog
-      v-if="enrollOpen"
-      :targets="overview?.targets ?? []"
-      @close="enrollOpen = false"
-      @saved="onEnrolled"
-    />
 
-    <Dialog
-      :open="settingsOpen"
-      @update:open="settingsOpen = $event"
-    >
-      <DialogContent class="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{{ t('ui.channelProbeDialogTitle') }}</DialogTitle>
-          <DialogDescription>
-            {{ settingsTarget?.channel_name || settingsTarget?.channel_id }}
-            <span v-if="settingsTarget?.model_name"> · {{ settingsTarget.model_name }}</span>
-          </DialogDescription>
-        </DialogHeader>
 
-        <div class="space-y-4">
-          <label class="flex items-center justify-between gap-3 text-sm">
-            <span>{{ t('ui.channelProbeEnabled') }}</span>
-            <Switch
-              :model-value="settingsForm.enabled"
-              @update:model-value="settingsForm.enabled = Boolean($event)"
-            />
-          </label>
-
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label class="space-y-1.5 text-sm">
-              <span>{{ t('ui.channelProbeFrequency') }}</span>
-              <Select
-                :model-value="settingsForm.freq"
-                @update:model-value="settingsForm.freq = String($event)"
-              >
-                <SelectTrigger class="h-9">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem
-                    v-for="option in freqOptions"
-                    :key="option.value"
-                    :value="option.value"
-                  >
-                    {{ option.label }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-
-            <label
-              v-if="settingsForm.freq === 'min' || settingsForm.freq === 'hour'"
-              class="space-y-1.5 text-sm"
-            >
-              <span>{{ settingsForm.freq === 'min' ? t('ui.channelProbeIntervalMinutes') : t('ui.channelProbeIntervalHours') }}</span>
-              <Input
-                v-model.number="settingsForm.interval_n"
-                type="number"
-                min="1"
-                class="h-9"
-              />
-            </label>
-
-            <label
-              v-if="settingsForm.freq === 'day' || settingsForm.freq === 'week'"
-              class="space-y-1.5 text-sm"
-            >
-              <span>{{ t('ui.channelProbeAtTime') }}</span>
-              <Input
-                v-model="settingsForm.at_time"
-                type="time"
-                class="h-9"
-              />
-            </label>
-
-            <label
-              v-if="settingsForm.freq === 'week'"
-              class="space-y-1.5 text-sm"
-            >
-              <span>{{ t('ui.channelProbeWeekDays') }}</span>
-              <Input
-                v-model="settingsForm.week_days"
-                placeholder="1,3,5"
-                class="h-9"
-              />
-            </label>
-          </div>
-
-          <label class="space-y-1.5 text-sm block">
-            <span>{{ t('ui.channelProbeOffsetMinutes') }}</span>
-            <Input
-              v-model.number="settingsForm.offset_minutes"
-              type="number"
-              min="0"
-              max="59"
-              class="h-9"
-            />
-            <span class="block text-xs text-muted-foreground">{{ t('ui.channelProbeOffsetHint') }}</span>
-          </label>
-
-          <label
-            v-if="settingsTarget?.kind === 'model'"
-            class="space-y-1.5 text-sm block"
-          >
-            <span>{{ t('ui.channelProbeProbeMessage') }}</span>
-            <Textarea
-              v-model="settingsForm.probe_message"
-              rows="3"
-            />
-            <span class="block text-xs text-muted-foreground">{{ t('ui.channelProbeProbeMessageHint') }}</span>
-          </label>
-        </div>
-
-        <DialogFooter>
-          <Button
-            variant="outline"
-            @click="settingsOpen = false"
-          >
-            {{ t('ui.channelProbeCancel') }}
-          </Button>
-          <Button
-            :disabled="saving"
-            @click="saveSettings"
-          >
-            {{ t('ui.channelProbeSave') }}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   </PageContainer>
 </template>
 
@@ -564,30 +432,25 @@ import { useI18n } from '@/i18n'
 const { t } = useI18n()
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Play, Search, Settings2 } from 'lucide-vue-next'
+import { Play, Search } from 'lucide-vue-next'
+import ProbeSettingsToggle from './ProbeSettingsToggle.vue'
 import {
   fetchChannelProbeOverview,
+  fetchChannelProbeCandidates,
+  type ChannelProbeCandidate,
   runChannelProbeTarget,
-  patchChannelProbeTarget,
   type ChannelProbeOverview,
   type ChannelProbeHistoryCell,
   type ChannelProbeStatus,
   type ChannelProbeTargetView,
 } from '@/api/channel-probe'
 import ChannelProbeEnrollDialog from './ChannelProbeEnrollDialog.vue'
+import ChannelProbeModelSettings from './ChannelProbeModelSettings.vue'
 import { PageContainer } from '@/components/layout'
 import { Badge } from '@/components/ui'
 import Button from '@/components/ui/button.vue'
 import Card from '@/components/ui/card.vue'
 import Input from '@/components/ui/input.vue'
-import Switch from '@/components/ui/switch.vue'
-import Textarea from '@/components/ui/textarea.vue'
-import Dialog from '@/components/ui/dialog/Dialog.vue'
-import DialogContent from '@/components/ui/dialog/DialogContent.vue'
-import DialogDescription from '@/components/ui/dialog/DialogDescription.vue'
-import DialogFooter from '@/components/ui/dialog/DialogFooter.vue'
-import DialogHeader from '@/components/ui/dialog/DialogHeader.vue'
-import DialogTitle from '@/components/ui/dialog/DialogTitle.vue'
 import Select from '@/components/ui/select.vue'
 import SelectContent from '@/components/ui/select-content.vue'
 import SelectItem from '@/components/ui/select-item.vue'
@@ -601,12 +464,9 @@ import TableHeader from '@/components/ui/table-header.vue'
 import TableRow from '@/components/ui/table-row.vue'
 import ChannelProbeCards from './ChannelProbeCards.vue'
 import { useToast } from '@/composables/useToast'
-import { useConfirm } from '@/composables/useConfirm'
 import { log } from '@/utils/logger'
-import { getErrorMessage } from '@/types/api-error'
 
 const { success, error } = useToast()
-const { confirm } = useConfirm()
 
 /** Server-side cap on the history strip; kept in sync with `payload::HISTORY_CELLS`. */
 const historyCells = 30
@@ -617,19 +477,8 @@ const keyword = ref('')
 const kindFilter = ref('all')
 const statusFilter = ref('all')
 const runningIds = ref(new Set<string>())
-const saving = ref(false)
 const enrollOpen = ref(false)
-const settingsOpen = ref(false)
-const settingsTarget = ref<ChannelProbeTargetView | null>(null)
-const settingsForm = ref({
-  enabled: true,
-  freq: 'hour',
-  interval_n: 1,
-  at_time: '18:00',
-  week_days: '1',
-  offset_minutes: 0,
-  probe_message: '',
-})
+const tableSettingsId = ref('')
 
 let pollTimer: number | undefined
 
@@ -648,16 +497,15 @@ const statusOptions = computed(() => [
   { value: 'unknown', label: t('ui.channelProbeStatusUnknown') },
 ])
 
-const freqOptions = computed(() => [
-  { value: 'min', label: t('ui.channelProbeFreqOptionMin') },
-  { value: 'hour', label: t('ui.channelProbeFreqOptionHour') },
-  { value: 'day', label: t('ui.channelProbeFreqOptionDay') },
-  { value: 'week', label: t('ui.channelProbeFreqOptionWeek') },
-])
+
 
 const tableView = ref(false)
+const candidates = ref<ChannelProbeCandidate[]>([])
 const channelStates = ['ok', 'warn', 'bad'] as const
-const channelChecks = computed(() => overview.value?.targets.filter(target => target.kind === 'channel').flatMap(target => target.history))
+const channelChecks = computed(() => {
+  const data=overview.value
+  return data?.targets.filter(target => target.kind === 'channel' && target.enabled).flatMap(target=>target.history).filter(cell=>cell.at_unix_secs>=data.generated_at_unix_secs-86400 && cell.at_unix_secs<=data.generated_at_unix_secs)
+})
 const distribution = computed(() => (['ok', 'warn', 'bad', 'skip', 'unknown'] as const).map(status => ({
   status, count: channelChecks.value?.filter(cell => cell.status === status).length,
 })))
@@ -739,11 +587,6 @@ async function load() {
   }
 }
 
-function onEnrolled() {
-  enrollOpen.value = false
-  success(t('ui.channelProbeEnrollSaved'))
-  refresh()
-}
 
 function refresh() {
   void load()
@@ -765,45 +608,10 @@ async function runTarget(target: ChannelProbeTargetView) {
   }
 }
 
-function openSettings(target: ChannelProbeTargetView) {
-  settingsTarget.value = target
-  settingsForm.value = {
-    enabled: target.enabled,
-    freq: target.freq,
-    interval_n: target.interval_n,
-    at_time: target.at_time,
-    week_days: target.week_days,
-    offset_minutes: target.offset_minutes,
-    probe_message: target.probe_message,
-  }
-  settingsOpen.value = true
-}
 
-async function saveSettings() {
-  const target = settingsTarget.value
-  if (!target || saving.value) return
-  saving.value = true
-  try {
-    if (target.kind === 'model' && !target.enabled && settingsForm.value.enabled && !await confirm({
-      title: t('ui.channelProbeModelEnableCostTitle', { model: target.model_name ?? '' }),
-      message: t('ui.channelProbeModelRunCostHint'),
-      confirmText: t('ui.channelProbeModelRunCostConfirm'),
-      cancelText: t('ui.channelProbeCancel'),
-      variant: 'warning',
-    })) return
-    await patchChannelProbeTarget(target.id, { ...settingsForm.value })
-    success(t('ui.channelProbePatchSaved'))
-    settingsOpen.value = false
-    await load()
-  } catch (err) {
-    error(getErrorMessage(err, t('ui.channelProbePatchFailed')))
-    log.error('保存渠道检验配置失败:', err)
-  } finally {
-    saving.value = false
-  }
-}
 
 onMounted(() => {
+  void fetchChannelProbeCandidates().then(items => { candidates.value = items ?? [] }).catch(() => {})
   void load()
   // The overview is cheap and the page is a dashboard: poll while it is open so
   // a probe that fires elsewhere shows up without a manual refresh.

@@ -37,6 +37,55 @@ function rowTitles(name: string) {
   return [...row!.querySelectorAll('button[aria-label][title].h-4')].map(cell => cell.getAttribute('title'))
 }
 describe('channel probe dashboard', () => {
+  it('preserves an unsaved interval across disclosure toggles without contacting the gateway', async () => {
+    await mount([channel,model])
+    await click('.ch-summary')
+    const toggle = root.querySelector<HTMLButtonElement>('.settings-button')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await click('.settings-button')
+    const interval = root.querySelector<HTMLInputElement>('.inline-settings input[type=number]')!
+    interval.value = '7'
+    interval.dispatchEvent(new Event('input'))
+    const calls = [http.get,http.post,http.put,http.patch].map(mock => mock.mock.calls.length)
+    toggle.focus(); toggle.blur()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    await click('.settings-button')
+    expect(root.querySelector('.inline-settings')).toBeNull()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await click('.settings-button')
+    expect(root.querySelector<HTMLInputElement>('.inline-settings input[type=number]')?.value).toBe('7')
+    expect([http.get,http.post,http.put,http.patch].map(mock => mock.mock.calls.length)).toEqual(calls)
+  })
+  it.each([['ok', 'bad'], ['bad', 'ok'], ['unknown', 'bad']])('keeps channel status %s separate from model status %s', async (channelStatus, modelStatus) => {
+    await mount([{ ...channel, last_status: channelStatus === 'unknown' ? null : channelStatus }, { ...model, last_status: modelStatus }])
+    await click('.ch-summary')
+    expect(root.querySelector('.ch-summary .dot')?.classList.contains(channelStatus)).toBe(true)
+    expect(root.querySelector('.model-summary .dot')?.classList.contains(modelStatus)).toBe(true)
+  })
+  it('switches only the selected route history and opens the editor only from settings', async () => {
+    const routes = [
+      { key: 'primary', endpoint: 'chat', reason: '无法构造上游请求地址', cadence: '每小时' },
+      { key: 'primary', endpoint: 'responses', reason: '端点格式暂不支持一句话探针', cadence: '每2小时' },
+      { key: 'backup', endpoint: 'chat', reason: '模型探针缺少模型名', cadence: '每3小时' },
+    ]
+    await mount([channel, ...routes.map((route,index) => ({ ...model, id: `model-${index}`, key_id:route.key, endpoint_id:route.endpoint, cadence_text:route.cadence, history:[{status:'skip', at_unix_secs:100+index, reason:route.reason}] }))])
+    await click('.ch-summary')
+    expect(root.querySelectorAll('article.model')).toHaveLength(1)
+    for (const [index,route] of routes.entries()) {
+      const tags=root.querySelectorAll<HTMLButtonElement>('.model-summary .tag')
+      tags[index].click(); await flush()
+      expect(tags[index].getAttribute('aria-pressed')).toBe('true')
+      expect(root.querySelectorAll('.model-summary .tag[aria-pressed=true]')).toHaveLength(1)
+      const history=root.querySelector('.model .history')!
+      expect(history.textContent).toContain(route.cadence)
+      expect(history.querySelector('.strip-cell')?.getAttribute('aria-label')).toContain(route.reason)
+      expect(root.querySelector('.model-detail, .inline-settings')).toBeNull()
+    }
+    await click('.settings-button')
+    const editor=root.querySelector('.model .inline-settings')!
+    for(const field of ['连通检测间隔','题库检验','鹈鹕检验']) expect(editor.textContent).toContain(field)
+    expect(document.querySelector('[role=dialog],dialog[open]')).toBeNull()
+  })
   it('keeps expired scores visible and rescores a failed run by its ID', async () => {
     await mount([model, channel])
     await click('.ch-summary')
@@ -101,7 +150,7 @@ describe('channel probe dashboard', () => {
     if (order === 'descending') history.reverse()
     await mount([{ ...model, last_status: 'bad', last_reason: '旧诊断', last_run_at_unix_secs: 90, history }, channel])
     await click('.ch-summary')
-    expect(root.querySelector('.model-summary .tag')?.textContent).toBe('跳过·未发起推理')
+    expect(root.querySelector('.model-summary .tag')?.textContent).toContain('endpoint · 跳过·未发起推理')
     expect(root.querySelector('.model .history')?.textContent).toContain('跳过·未发起推理 · 无法构造上游请求地址')
     await click('.head-actions [aria-pressed]')
     const row = [...root.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('hy4-preview'))!
@@ -180,55 +229,22 @@ describe('channel probe dashboard', () => {
     expect(confirmMock).not.toHaveBeenCalled()
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/targets/model/run')
   })
-  it('confirms the cost before re-enabling a disabled model check, and cancels cleanly', async () => {
-    const disabled = { ...model, enabled: false }
-    await mount([disabled, channel])
-    http.get.mockResolvedValue({ data: { generated_at_unix_secs: 1000, targets: [disabled, channel], totals, notes: [] } })
-    http.patch.mockResolvedValue({ data: {} })
+  it.each(['model','channel'])('edits a paused %s in the row and confirms only billable activations', async kind=>{
+    const targets=[{ ...channel,model_name:null,enabled:false },{ ...model,enabled:false }]
+    await mount(targets)
     await click('.ch-summary')
-    await click('.model-summary')
-    // Second action button in the model detail opens the settings dialog.
-    const actions = root.querySelectorAll<HTMLButtonElement>('.model-detail .actions button')
-    actions[actions.length - 1].click()
-    await flush()
-    const dialog = document.body.querySelector('[role="dialog"]')
-    expect(dialog, 'settings dialog').toBeTruthy()
-    const toggle = dialog!.querySelector<HTMLButtonElement>('[role="switch"]')
-    expect(toggle, 'enable switch').toBeTruthy()
-    toggle!.click()
-    await flush()
-    const save = [...dialog!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存'))
-    expect(save, 'save button').toBeTruthy()
-    confirmMock.mockResolvedValue(false)
-    save!.click()
-    await flush()
-    expect(confirmMock).toHaveBeenCalledOnce()
-    expect(confirmMock.mock.calls[0][0]).toMatchObject({
-      title: expect.stringContaining('hy4-preview'),
-      message: expect.stringContaining('可能产生上游费用'),
-      confirmText: '确认启用',
-      variant: 'warning',
-    })
-    expect(http.patch).not.toHaveBeenCalled()
-    expect(document.body.querySelector('[role="dialog"]'), 'dialog stays open on cancel').toBeTruthy()
-  })
-  it('saves a channel-only re-enable without any cost prompt', async () => {
-    const disabled = { ...channel, enabled: false }
-    await mount([disabled])
-    http.get.mockResolvedValue({ data: { generated_at_unix_secs: 1000, targets: [disabled], totals, notes: [] } })
-    http.patch.mockResolvedValue({ data: {} })
-    await click('.ch-summary')
-    const actions = root.querySelectorAll<HTMLButtonElement>('.ch-detail .actions button')
-    actions[actions.length - 1].click()
-    await flush()
-    const dialog = document.body.querySelector('[role="dialog"]')!
-    dialog.querySelector<HTMLButtonElement>('[role="switch"]')!.click()
-    await flush()
-    const save = [...dialog.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存'))!
-    confirmMock.mockResolvedValue(false)
-    save.click()
-    await flush()
-    expect(confirmMock).not.toHaveBeenCalled()
-    expect(http.patch).toHaveBeenCalledOnce()
+    if(kind==='model') await click('.settings-button')
+    else await click('.scope-detail .actions button:last-child')
+    const editor=root.querySelector('.inline-settings')!
+    const field=editor.querySelector<HTMLSelectElement>('select')!
+    field.value='true';field.dispatchEvent(new Event('change'));await flush()
+    http.get.mockResolvedValue({data:{targets,config:null,totals,notes:[],generated_at_unix_secs:1000}})
+    http.patch.mockResolvedValue({data:{}})
+    await click('.inline-settings .save-area button')
+    if(kind==='model'){
+      expect(editor.textContent).toContain('确认上游请求与费用')
+      await click('.inline-settings .save-area button:last-child')
+      expect(http.patch).not.toHaveBeenCalled()
+    }else expect(http.patch).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/targets/channel',{enabled:true})
   })
 })

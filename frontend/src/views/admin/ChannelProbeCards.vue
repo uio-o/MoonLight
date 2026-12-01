@@ -2,33 +2,67 @@
 import PelicanHistory from './PelicanHistory.vue'
 import PelicanSettings from './PelicanSettings.vue'
 import QuizSettings from './QuizSettings.vue'
+import ChannelProbeModelSettings from './ChannelProbeModelSettings.vue'
+import ProbeSettingsToggle from './ProbeSettingsToggle.vue'
+import { alias, endpoint, scopeOf, sampleRate } from './probeRoutes'
+import type { ChannelProbeCandidate } from '@/api/channel-probe'
 import { computed, reactive } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { ChevronDown } from 'lucide-vue-next'
 import type { ChannelProbeStatus, ChannelProbeTargetView as Target } from '@/api/channel-probe'
 import { useI18n } from '@/i18n'
 
-const props = defineProps<{ targets: Target[]; runningIds: Set<string> }>()
-const emit = defineEmits<{ run: [target: Target]; settings: [target: Target] }>()
+const props = defineProps<{ targets: Target[]; runningIds: Set<string>; candidates:ChannelProbeCandidate[]; now:number }>()
+const emit = defineEmits<{ run: [target: Target]; settings: [target: Target]; saved:[] }>()
 const { t, locale } = useI18n()
 const local = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const [DefineHistory, HistoryStrip] = createReusableTemplate<{ target: Target }>()
 const [DefineDetails, TargetDetails] = createReusableTemplate<{ target: Target }>()
 
-interface Group { key: string; name: string; channel?: Target; models: Target[] }
-const groups = computed(() => {
-  const scopes = new Map<string, Group>()
-  for (const target of props.targets) {
-    const key = JSON.stringify([target.channel_id, target.key_id, target.endpoint_id])
-    const group: Group = scopes.get(key) ?? { key, name: target.channel_name, models: [] }
-    if (target.kind === 'channel') group.channel = target
-    else group.models.push(target)
-    scopes.set(key, group)
+interface Scope { key: string; name: string; targets: Target[] }
+interface ChannelGroup { key: string; name: string; targets: Target[]; channels: Target[]; models: { name: string; targets: Target[] }[] }
+function endpointLabel(target: Target) {
+  return endpoint(scopeOf(target,props.candidates))
+}
+function scopeLabel(target: Target) {
+  const name=endpointLabel(target)
+  const ambiguous=props.targets.some(other=>other.channel_id===target.channel_id && other.key_id===target.key_id && other.endpoint_id!==target.endpoint_id && endpointLabel(other)===name)
+  return `${alias(scopeOf(target,props.candidates))} · ${name}${ambiguous?` · ${target.endpoint_id}`:''}`
+}
+function scopeGroups(targets: Target[]): Scope[] {
+  const map = new Map<string, Scope>()
+  for (const target of targets) {
+    const key = JSON.stringify([target.key_id, target.endpoint_id])
+    const group = map.get(key) ?? { key, name: scopeLabel(target), targets: [] }
+    group.targets.push(target)
+    map.set(key, group)
   }
-  return [...scopes.values()]
+  return [...map.values()]
+}
+const groups = computed<ChannelGroup[]>(() => {
+  const map = new Map<string, Target[]>()
+  for (const target of props.targets) {
+    const list = map.get(target.channel_id) ?? []
+    list.push(target)
+    map.set(target.channel_id, list)
+  }
+  return [...map.entries()].map(([key, targets]) => {
+    const channels = targets.filter(target => target.kind === 'channel')
+    const models = new Map<string, Target[]>()
+    for (const target of targets.filter(target => target.kind === 'model')) {
+      const list = models.get(target.model_name ?? '') ?? []
+      list.push(target)
+      models.set(target.model_name ?? '', list)
+    }
+    return { key, name: targets[0]?.channel_name || key, targets, channels, models: [...models.entries()].map(([name, list]) => ({ name, targets: list })) }
+  })
 })
 const openGroups = reactive(new Set<string>())
 const openModels = reactive(new Set<string>())
+const editors=reactive(new Set<string>())
+const active=reactive(new Map<string,string>())
+const rowKey=(target:Target)=>JSON.stringify([target.channel_id,target.kind,target.model_name])
+const chosen=(targets:Target[])=>targets.find(target=>active.get(rowKey(target))===target.id) ?? targets[0]
 function toggle(set: Set<string>, id: string) {
   if (set.has(id)) set.delete(id)
   else set.add(id)
@@ -43,6 +77,19 @@ const chronological = computed(() => new Map(props.targets.map(target => [target
   [...target.history].sort((a, b) => a.at_unix_secs - b.at_unix_secs),
 ])))
 const selectedCells = reactive(new Map<string, Target['history'][number]>())
+function selectModelRoute(target: Target) {
+  active.set(rowKey(target),target.id)
+  const latest = target.history[0]
+  if (latest) selectedCells.set(target.id, latest)
+}
+function worstStatus(targets: Target | Target[]): ChannelProbeStatus {
+  const statuses = (Array.isArray(targets) ? targets : [targets]).map(target => target.last_status ?? 'unknown')
+  if (statuses.includes('bad')) return 'bad'
+  if (statuses.includes('warn')) return 'warn'
+  if (statuses.includes('ok')) return 'ok'
+  if (statuses.includes('skip')) return 'skip'
+  return 'unknown'
+}
 function result(target: Target, value?: ChannelProbeStatus | null) {
   return target.kind === 'model' && value === 'skip' ? t('ui.channelProbeModelSkipped') : status(value)
 }
@@ -58,11 +105,7 @@ function cellTitle(target: Target, cell: Target['history'][number]): string {
   }
   return `${at} · ${status(cell.status)}`
 }
-function healthyRate(target?: Target) {
-  if (!target?.history.length) return '—'
-  const healthy = target.history.filter(cell => cell.status === 'ok').length
-  return (healthy / target.history.length).toLocaleString(locale.value, { style: 'percent', maximumFractionDigits: 1 })
-}
+
 function selectedTitle(target: Target) {
   const cell = selectedCells.get(target.id)
   return cell && target.history.includes(cell) ? cellTitle(target, cell) : ''
@@ -131,7 +174,7 @@ function selectedTitle(target: Target) {
           </button>
           <button
             type="button"
-            @click="emit('settings', target)"
+            @click="active.set(rowKey(target),target.id);toggle(editors,rowKey(target))"
           >
             {{ t('ui.channelProbeDialogTitle') }}
           </button>
@@ -164,98 +207,56 @@ function selectedTitle(target: Target) {
   </DefineDetails>
 
   <div class="cards">
-    <p
-      v-if="!groups.length"
-      class="muted"
-    >
-      {{ t('ui.channelProbeNoResults') }}
-    </p>
-    <section
-      v-for="group in groups"
-      :key="group.key"
-      class="ch"
-    >
-      <button
-        type="button"
-        class="ch-summary"
-        :aria-expanded="openGroups.has(group.key)"
-        @click="toggle(openGroups, group.key)"
-      >
-        <span class="ch-name"><i
-          class="dot"
-          :class="[group.channel?.last_status ?? 'unknown']"
-        /><span
-          class="nm"
-          :title="group.name"
-        >{{ group.name }}</span></span>
-        <span class="ch-cadence">{{ group.channel?.cadence_text }}<template v-if="group.channel"> · {{ status(group.channel.last_status) }}</template></span>
-        <span class="avail"><b>{{ healthyRate(group.channel) }}</b>{{ local('近期健康率', 'Recent healthy rate') }}</span>
-        <span class="ch-models"><span
-          v-for="model in group.models"
-          :key="model.id"
-          class="chip"
-          :title="`${model.model_name} · ${status(model.last_status)}`"
-        ><i
-          class="dot"
-          :class="[model.last_status ?? 'unknown']"
-        /><span class="nm">{{ model.model_name }}</span></span></span>
-        <ChevronDown
-          class="chevron"
-          aria-hidden="true"
-        />
+    <p v-if="!groups.length" class="muted">{{ t('ui.channelProbeNoResults') }}</p>
+    <section v-for="group in groups" :key="group.key" class="ch">
+      <button type="button" class="ch-summary" :aria-expanded="openGroups.has(group.key)" @click="toggle(openGroups, group.key)">
+        <span class="ch-name"><i class="dot" :class="[worstStatus(group.channels)]" /><span class="nm" :title="group.name">{{ group.name }}</span></span>
+        <span class="ch-cadence">{{ scopeGroups(group.channels).length }} 个端点 · {{ group.models.length }} 个模型</span>
+        <span class="avail"><b>{{ sampleRate(group.channels,now) }}</b>近24小时 · 成功/有效样本</span>
+        <ChevronDown class="chevron" aria-hidden="true" />
       </button>
-      <HistoryStrip
-        v-if="group.channel"
-        :target="group.channel"
-      />
-      <div
-        v-if="openGroups.has(group.key)"
-        class="ch-detail"
-      >
-        <div
-          v-if="group.channel"
-          class="detail-block"
-        >
-          <h3>{{ t('ui.channelProbeChannelKind') }}</h3><TargetDetails :target="group.channel" />
+      <div v-if="group.channels.length" class="channel-scopes">
+        <div class="route-tabs"><button v-for="target in group.channels" :key="target.id" type="button" :aria-pressed="chosen(group.channels).id===target.id" @click="active.set(rowKey(target),target.id)">{{scopeLabel(target)}} · {{ target.enabled ? status(target.last_status) : '未启用' }}</button></div>
+        <HistoryStrip :target="chosen(group.channels)" />
+      </div>
+      <div v-if="openGroups.has(group.key)" class="ch-detail">
+        <div v-if="group.channels.length" class="detail-block">
+          <h3>{{ t('ui.channelProbeChannelKind') }}</h3>
+          <div v-for="scope in scopeGroups([chosen(group.channels)])" :key="scope.key" class="scope-detail">
+            <h4>{{ scope.name }}</h4>
+            <TargetDetails v-for="target in scope.targets" :key="target.id" :target="target" />
+            <ChannelProbeModelSettings v-if="editors.has(rowKey(scope.targets[0])) && chosen(group.channels).id===scope.targets[0].id" :targets="group.channels" :initial="chosen(group.channels)" :candidates="candidates" @saved="emit('saved')" />
+          </div>
         </div>
-        <div
-          v-if="group.models.length"
-          class="detail-block"
-        >
+        <div v-if="group.models.length" class="detail-block">
           <h3>{{ t('ui.channelProbeModelKind') }}</h3>
           <div class="models">
-            <article
-              v-for="model in group.models"
-              :key="model.id"
-              class="model"
-            >
-              <button
-                type="button"
-                class="model-summary"
-                :aria-expanded="openModels.has(model.id)"
-                @click="toggle(openModels, model.id)"
-              >
-                <span class="ch-name"><i
-                  class="dot"
-                  :class="[model.last_status ?? 'unknown']"
-                /><span
-                  class="nm"
-                  :title="model.model_name ?? ''"
-                >{{ model.model_name }}</span></span>
-                <span class="tag">{{ model.enabled ? result(model, model.last_status) : local('已暂停', 'Paused') }}</span>
-                <span class="avail"><b>{{ healthyRate(model) }}</b>{{ local('近期健康率', 'Recent healthy rate') }}</span><ChevronDown
-                  class="chevron"
-                  aria-hidden="true"
-                />
-              </button>
-              <HistoryStrip :target="model" />
-              <div :class="{ 'model-detail': openModels.has(model.id) }">
-                <QuizSettings :key="model.id + String(model.enabled)" :target-id="model.id" :enabled="model.enabled" :expanded="openModels.has(model.id)" />
-                <template v-if="openModels.has(model.id)">
-                <TargetDetails :target="model" />
-                <PelicanHistory :target-id="model.id" />
-                <PelicanSettings :key="model.id + String(model.enabled)" :target-id="model.id" :enabled="model.enabled" />
-                </template>
+            <article v-for="model in group.models" :key="`${group.key}:${model.name}`" class="model">
+              <div class="model-row">
+                <div class="model-summary" role="button" tabindex="0" :aria-expanded="openModels.has(`${group.key}:${model.name}`)" @click="toggle(openModels, `${group.key}:${model.name}`)" @keydown.enter="toggle(openModels, `${group.key}:${model.name}`)" @keydown.space.prevent="toggle(openModels, `${group.key}:${model.name}`)">
+                  <span class="ch-name"><i class="dot" :class="[worstStatus(model.targets)]" /><span class="nm" :title="model.name">{{ model.name }}</span></span>
+                  <span class="model-results">
+                    <button v-for="target in model.targets" :key="target.id" type="button" class="tag" :aria-pressed="chosen(model.targets).id===target.id" @keydown.stop :title="scopeLabel(target)" @click.stop="selectModelRoute(target)">
+                      {{ new Set(model.targets.map(r=>r.key_id)).size>1 ? scopeLabel(target) : endpointLabel(target) }} · {{ target.enabled ? result(target, target.last_status) : local('未启用', 'Not enabled') }}
+                    </button>
+                  </span>
+                  <span class="avail"><b>{{ sampleRate(model.targets,now) }}</b>近24小时 · 成功/有效样本</span>
+                  <ChevronDown class="chevron" aria-hidden="true" />
+                </div>
+                <ProbeSettingsToggle :expanded="editors.has(rowKey(chosen(model.targets)))" class="settings-button" @click="toggle(editors,rowKey(chosen(model.targets)))" />
+              </div>
+              <KeepAlive>
+                <ChannelProbeModelSettings v-if="editors.has(rowKey(chosen(model.targets)))" :key="chosen(model.targets).id" :targets="model.targets" :initial="chosen(model.targets)" :candidates="candidates" @saved="emit('saved')" />
+              </KeepAlive>
+              <HistoryStrip :target="chosen(model.targets)" />
+              <div v-if="openModels.has(`${group.key}:${model.name}`)" class="model-detail">
+                <div v-for="target in [chosen(model.targets)]" :key="target.id" class="target-settings">
+                  <h4>{{ scopeLabel(target) }}</h4>
+                  <QuizSettings :key="target.id + String(target.enabled)" :target-id="target.id" :enabled="target.enabled" :expanded="true" />
+                  <TargetDetails :target="target" />
+                  <PelicanHistory :target-id="target.id" />
+                  <PelicanSettings :key="target.id + String(target.enabled)" :target-id="target.id" :enabled="target.enabled" />
+                </div>
               </div>
             </article>
           </div>
@@ -266,13 +267,21 @@ function selectedTitle(target: Target) {
 </template>
 
 <style scoped>
+.route-tabs {display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}.route-tabs button{border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px}.route-tabs [aria-pressed=true],.tag[aria-pressed=true]{border-color:var(--primary);color:var(--primary)}
 /* Channel/model layout and status strip from 渠道检验-UI样稿.html. */
 .cards { container-type: inline-size; color: var(--foreground); }
 .ch, .model { background: var(--card); border: 1px solid var(--border); overflow: hidden; }
 .ch { margin-bottom: 10px; border-radius: 12px; }
 .ch-summary, .model-summary { display: grid; align-items: center; width: 100%; border: 0; background: transparent; text-align: start; color: inherit; cursor: pointer; }
-.ch-summary { grid-template-columns: minmax(170px,1.3fr) auto auto minmax(0,1fr) auto; gap: 16px; padding: 13px 16px; }
-.model-summary { grid-template-columns: minmax(150px,1.5fr) auto auto auto; gap: 14px; padding: 10px 13px; }
+.ch-summary { grid-template-columns: minmax(170px,1.3fr) auto auto auto; gap: 16px; padding: 13px 16px; }
+.model-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
+.model-summary { grid-template-columns: minmax(150px,1.5fr) minmax(0,2fr) auto auto; gap: 14px; padding: 10px 13px; flex: 1; min-width: 0; }
+.settings-button { flex: none; align-self: center; margin-right: 10px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); }
+.model-results { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+.channel-scopes { padding: 0 16px 12px; } .scope-summary { margin-top: 8px; } .scope-summary strong { font-size: 12px; }
+.scope-detail + .scope-detail { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.target-settings { margin-top: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
+.target-settings + .target-settings { margin-top: 10px; }
 button:hover { background: var(--accent); }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .ch-name, .ch-models, .chip, .actions { display: flex; align-items: center; }
@@ -310,9 +319,16 @@ h3 { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
 .models { display: flex; flex-direction: column; gap: 8px; } .model { border-radius: 8px; } .model-detail { padding: 13px 14px 15px; }
 .deferred { border-top: 1px solid var(--border); padding-top: 12px; }
 @container (max-width: 680px) {
-  .ch-summary, .model-summary { grid-template-columns: minmax(0,1fr) auto auto; gap: 7px; }
+  .ch-summary { grid-template-columns: minmax(0,1fr) auto auto; gap: 7px; }
   .ch-name { grid-area: 1 / 1; } .avail { grid-area: 1 / 2; } .chevron { grid-area: 1 / 3; }
   .ch-cadence, .ch-models, .tag { grid-column: 1 / -1; justify-self: start; }
+  .model-summary { grid-template-columns: minmax(0,1fr) auto; gap: 7px; }
+  .model-summary .chevron { grid-area: 1 / 2; }
+  .model-summary .avail { grid-area: 2 / 1 / 3 / -1; text-align: start; }
+  .model-summary .avail b { display: inline; margin-inline-end: 5px; }
+  .model-results { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; min-width: 0; }
+  .model-results .tag { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  .settings-button { align-self: flex-start; margin: 6px 6px 0 0; }
   .detail-grid { grid-template-columns: minmax(0,1fr); }
   /* 窄屏放不下 30 格就折行，保证每格都能看到、点得中，不需要横向滑。 */
   .strip { flex-wrap: wrap; overflow-x: visible; }
