@@ -20,7 +20,7 @@ async function flush() { await new Promise(resolve => setTimeout(resolve, 0)); a
 beforeEach(() => { confirmMock.mockResolvedValue(true) })
 afterEach(() => { app?.unmount(); root?.remove(); vi.clearAllMocks() })
 async function mount(targets: unknown[]) {
-  http.get.mockResolvedValue({ data: { generated_at_unix_secs: 1000, targets, totals, notes: [] } })
+  http.get.mockResolvedValue({ data: { generated_at_unix_secs: 1000, targets, totals, notes: [], config: null } })
   root = document.createElement('div')
   document.body.append(root)
   app = createApp(ChannelProbeView)
@@ -37,6 +37,101 @@ function rowTitles(name: string) {
   return [...row!.querySelectorAll('button[aria-label][title].h-4')].map(cell => cell.getAttribute('title'))
 }
 describe('channel probe dashboard', () => {
+  it('keeps the paused interval draft through a partial read failure and patches only that field', async () => {
+    const paused = { ...model, interval_n: 8, enabled: false }
+    const targets = [paused, { ...channel, model_name: null }]
+    await mount(targets)
+    let interrupt = true
+    const quiz = { ids: ['q1'], threshold: 85, follow: 'model', tier: 'custom' }
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/candidates')) return { data: { candidates: [] } }
+      if (url.endsWith('/quiz')) return { data: { config: quiz } }
+      if (url.endsWith('/pelican')) {
+        if (interrupt) { interrupt = false; throw Error('fixture read failed') }
+        return { data: { config: { source: 'model', paused: false } } }
+      }
+      return { data: { targets, totals, notes: [], generated_at_unix_secs: 1000 } }
+    })
+    const press = async (label: string) => {
+      const button = [...root.querySelectorAll('button')].find(item => item.textContent?.trim() === label)
+      expect(button, label).toBeTruthy()
+      button!.click()
+      await flush()
+    }
+    await press('编辑检测范围')
+    const dialog = document.querySelector('[role=dialog]') as HTMLElement
+    expect(dialog).toBeTruthy()
+    expect(dialog.getAttribute('aria-label')).toBe('编辑检测范围')
+    expect(dialog.textContent).toContain('Workbuddy')
+    expect(dialog.textContent).toContain('hy4-preview')
+    expect(dialog.querySelectorAll('[role=dialog]')).toHaveLength(0)
+    expect(root.querySelector('.scope-panel')).toBeNull()
+    const pressIn = async (label: string) => {
+      const button = [...dialog.querySelectorAll('button')].find(item => item.textContent?.trim() === label)
+      expect(button, label).toBeTruthy()
+      button!.click(); await flush()
+    }
+    expect(dialog.querySelector('[role=alert]')?.textContent).toContain('鹈鹕未加载')
+    const interval = dialog.querySelector<HTMLInputElement>('.scope-panel input[type=number]')!
+    interval.value = '4'
+    interval.dispatchEvent(new Event('input'))
+    await flush()
+    const saveButton = [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === '保存更改')
+    expect(saveButton?.disabled).toBe(true)
+    expect(http.patch).not.toHaveBeenCalled()
+    await pressIn('重试读取')
+    expect(dialog.querySelector<HTMLInputElement>('.scope-panel input[type=number]')?.value).toBe('4')
+    http.patch.mockResolvedValue({ data: { ...paused, interval_n: 4 } })
+    await pressIn('保存更改')
+    expect(http.patch).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/targets/model', { interval_n: 4 })
+    expect(http.put).not.toHaveBeenCalled()
+    expect(http.post).not.toHaveBeenCalled()
+    expect(http.get.mock.calls.filter(([url]) => url.endsWith('/quiz'))).toHaveLength(1)
+    await pressIn('取消 / 关闭')
+    await flush()
+    expect(root.querySelector('[role=dialog]')).toBeNull()
+  })
+  it('allows closing a fee preview with a warning and locks only while writing', async () => {
+    const active = { ...model, interval_n: 1, enabled: true }
+    await mount([active, { ...channel, model_name: null }])
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/candidates')) return { data: { candidates: [] } }
+      if (url.endsWith('/models')) return { data: [] }
+      return { data: { targets: [active, { ...channel, model_name: null }], totals, notes: [], config: null, generated_at_unix_secs: 1000 } }
+    })
+    const press = async (label: string) => {
+      const button = [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === label)
+      expect(button, label).toBeTruthy()
+      button!.click(); await flush()
+    }
+    await press('编辑检测范围')
+    const dialog = document.querySelector('[role=dialog]') as HTMLElement
+    await press('暂停路线')
+    await press('保存更改')
+    expect(dialog.textContent).toContain('确认上游请求与费用')
+    const backdrop = document.querySelector('[data-dialog-backdrop]') as HTMLElement
+    expect(backdrop).toBeTruthy()
+    backdrop.click(); await flush()
+    expect(dialog.isConnected).toBe(true)
+    expect(dialog.textContent).toContain('有未保存的更改')
+    await press('继续编辑')
+    await press('保存更改')
+    expect(dialog.textContent).toContain('返回编辑')
+    await press('返回编辑')
+    let finish: ((value: unknown) => void) | undefined
+    http.patch.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    await press('保存更改')
+    await press('确认费用并保存')
+    expect(http.patch).toHaveBeenCalledOnce()
+    expect(([...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === '取消 / 关闭') as HTMLButtonElement).disabled).toBe(true)
+    backdrop.click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await flush()
+    expect(dialog.isConnected).toBe(true)
+    finish?.({ data: { ...active, enabled: false } }); await flush(); await flush()
+    const close = [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === '取消 / 关闭') as HTMLButtonElement
+    expect(close.disabled).toBe(false)
+    close.click(); await flush()
+    expect(document.querySelector('[role=dialog]')).toBeNull()
+  })
   it('preserves an unsaved interval across disclosure toggles without contacting the gateway', async () => {
     await mount([channel,model])
     await click('.ch-summary')

@@ -160,7 +160,7 @@ pub(crate) async fn dispatch(
     }
     let mut results = Vec::new();
     for question in &selected {
-        if repo
+        if !app.find_channel_probe_target(id).await?.is_some_and(|current| current.enabled) || repo
             .quiz_config(id)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))?

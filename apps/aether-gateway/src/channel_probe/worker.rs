@@ -247,6 +247,11 @@ async fn run_channel_probe_tick(
         let busy_channels = Arc::clone(&busy_channels);
         handles.push(tokio::spawn(async move {
             let _permit = permit;
+            let current = app.find_channel_probe_target(&target.id).await;
+            if !matches!(current, Ok(Some(ref row)) if row.enabled && row == &target) {
+                busy_channels.lock().unwrap_or_else(|err| err.into_inner()).remove(&target.channel_id);
+                return;
+            }
             let outcome = probe::run_probe(&app, &target).await;
             let record =
                 outcome.into_record(&target, ChannelProbeTrigger::Schedule, now_unix_secs());
@@ -371,6 +376,7 @@ mod tests {
             key_id: "key-1".to_string(),
             endpoint_id: "ep-1".to_string(),
             model_name: Some("m".to_string()),
+            archived: false,
             enabled: true,
             freq: freq.as_str().to_string(),
             interval_n,

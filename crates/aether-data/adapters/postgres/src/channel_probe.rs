@@ -26,6 +26,7 @@ SELECT
   key_id,
   endpoint_id,
   model_name,
+  archived,
   enabled,
   freq,
   interval_n,
@@ -60,6 +61,7 @@ SELECT
   key_id,
   endpoint_id,
   model_name,
+  archived,
   enabled,
   freq,
   interval_n,
@@ -89,6 +91,7 @@ INSERT INTO channel_probe_targets (
   key_id,
   endpoint_id,
   model_name,
+  archived,
   enabled,
   freq,
   interval_n,
@@ -98,7 +101,7 @@ INSERT INTO channel_probe_targets (
   probe_message,
   created_at_unix_secs,
   updated_at_unix_secs
-) VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10, $11, $12, $13, $13)
+) VALUES ($1, $2, $3, $4, $5, $6, false, true, $7, $8, $9, $10, $11, $12, $13, $13)
 ON CONFLICT (kind, channel_id, key_id, endpoint_id, model_name)
 "#;
 
@@ -162,6 +165,7 @@ impl SqlxChannelProbeRepository {
             key_id: row.try_get("key_id").map_postgres_err()?,
             endpoint_id: row.try_get("endpoint_id").map_postgres_err()?,
             model_name: row.try_get("model_name").map_postgres_err()?,
+            archived: row.try_get("archived").map_postgres_err()?,
             enabled: row.try_get("enabled").map_postgres_err()?,
             freq: row.try_get("freq").map_postgres_err()?,
             interval_n: bounded_u32(row, "interval_n")?,
@@ -256,6 +260,7 @@ fn patch_assignments(patch: &ChannelProbeTargetPatch) -> Vec<String> {
             index += 1;
         }
     };
+    column("archived", patch.archived.is_some(), &mut assignments);
     column("enabled", patch.enabled.is_some(), &mut assignments);
     column("freq", patch.freq.is_some(), &mut assignments);
     column("interval_n", patch.interval_n.is_some(), &mut assignments);
@@ -333,7 +338,7 @@ impl ChannelProbeTargetWriteRepository for SqlxChannelProbeRepository {
         for record in &records {
             record.validate()?;
         }
-        let sql = format!("{INSERT_CHANNEL_PROBE_TARGET_SQL} DO UPDATE SET enabled = true");
+        let sql = format!("{INSERT_CHANNEL_PROBE_TARGET_SQL} DO UPDATE SET enabled = true, archived = false");
         let mut tx = self.pool.begin().await.map_postgres_err()?;
         for record in &records {
             target_insert(&sql, record)
@@ -377,10 +382,13 @@ impl ChannelProbeTargetWriteRepository for SqlxChannelProbeRepository {
         }
         assignments.push("updated_at_unix_secs = $2".to_string());
         let sql = format!(
-            "UPDATE channel_probe_targets SET {} WHERE id = $1 RETURNING id, kind, channel_id, key_id, endpoint_id, model_name, enabled, freq, interval_n, at_time, week_days, offset_minutes, probe_message, last_run_at_unix_secs, last_status, last_latency_ms, last_status_code, last_reason, consecutive_failures, created_at_unix_secs, updated_at_unix_secs",
+            "UPDATE channel_probe_targets SET {} WHERE id = $1 RETURNING id, kind, channel_id, key_id, endpoint_id, model_name, archived, enabled, freq, interval_n, at_time, week_days, offset_minutes, probe_message, last_run_at_unix_secs, last_status, last_latency_ms, last_status_code, last_reason, consecutive_failures, created_at_unix_secs, updated_at_unix_secs",
             assignments.join(", ")
         );
         let mut query = sqlx::query(&sql).bind(id).bind(patch.now_unix_secs as i64);
+        if let Some(archived) = patch.archived {
+            query = query.bind(archived);
+        }
         if let Some(enabled) = patch.enabled {
             query = query.bind(enabled);
         }
@@ -414,7 +422,7 @@ impl ChannelProbeTargetWriteRepository for SqlxChannelProbeRepository {
             // Nothing is live, so every target is stale. An empty `NOT IN ()`
             // would keep them all, which is the opposite of the intent, so the
             // "delete everything" case is spelled out rather than derived.
-            let result = sqlx::query("DELETE FROM channel_probe_targets")
+            let result = sqlx::query("DELETE FROM channel_probe_targets WHERE NOT archived")
                 .execute(&self.pool)
                 .await
                 .map_postgres_err()?;
@@ -433,7 +441,7 @@ impl ChannelProbeTargetWriteRepository for SqlxChannelProbeRepository {
             if target.is_in_live_scopes(&live) {
                 continue;
             }
-            let result = sqlx::query("DELETE FROM channel_probe_targets WHERE id = $1")
+            let result = sqlx::query("DELETE FROM channel_probe_targets WHERE id = $1 AND NOT archived")
                 .bind(&target.id)
                 .execute(&self.pool)
                 .await
@@ -457,7 +465,7 @@ impl ChannelProbeRunRepository for SqlxChannelProbeRepository {
     }
 
     async fn quiz_config(&self, id: &str) -> Result<Option<serde_json::Value>, DataLayerError> {
-        sqlx::query_scalar("SELECT quiz_config FROM channel_probe_targets WHERE id=$1 AND enabled AND kind='model'").bind(id).fetch_optional(&self.pool).await.map(|row| row.flatten()).map_postgres_err()
+        sqlx::query_scalar("SELECT quiz_config FROM channel_probe_targets WHERE id=$1 AND kind='model'").bind(id).fetch_optional(&self.pool).await.map(|row| row.flatten()).map_postgres_err()
     }
     async fn active_quizzes(&self) -> Result<Vec<String>, DataLayerError> {
         sqlx::query_scalar("SELECT id FROM channel_probe_targets WHERE enabled AND kind='model' AND quiz_config IS NOT NULL ORDER BY id").fetch_all(&self.pool).await.map_postgres_err()
@@ -504,15 +512,15 @@ impl ChannelProbeRunRepository for SqlxChannelProbeRepository {
             return Ok(false);
         }
         let changed = match action {
-            PelicanChange::Configure(config) => sqlx::query("UPDATE channel_probe_targets SET pelican_config=$2 WHERE id=$1 AND (enabled OR $2 IS NULL)").bind(id).bind(config).execute(&mut *tx).await.map_postgres_err()?.rows_affected(),
+            PelicanChange::Configure(config) => sqlx::query("UPDATE channel_probe_targets SET pelican_config=$2, pelican_review_required=false WHERE id=$1 AND (enabled OR $2 IS NULL)").bind(id).bind(config).execute(&mut *tx).await.map_postgres_err()?.rows_affected(),
             PelicanChange::Claim { run_id, trigger } => {
-                let claimed = sqlx::query("INSERT INTO pelican_generation_claims(channel_id,model_name,claimed_at,run_id) SELECT channel_id,model_name,clock_timestamp(),$2 FROM channel_probe_targets WHERE id=$1 AND enabled AND pelican_config->>'paused'='false' ON CONFLICT(channel_id,model_name) DO UPDATE SET claimed_at=clock_timestamp(),run_id=excluded.run_id,dispatched=false WHERE pelican_generation_claims.claimed_at <= clock_timestamp() - interval '24 hours'").bind(id).bind(&run_id).execute(&mut *tx).await.map_postgres_err()?.rows_affected();
+                let claimed = sqlx::query("INSERT INTO pelican_generation_claims(channel_id,model_name,claimed_at,run_id) SELECT channel_id,model_name,clock_timestamp(),$2 FROM channel_probe_targets WHERE id=$1 AND enabled AND NOT pelican_review_required AND pelican_config->>'paused'='false' ON CONFLICT(channel_id,model_name) DO UPDATE SET claimed_at=clock_timestamp(),run_id=excluded.run_id,dispatched=false WHERE pelican_generation_claims.claimed_at <= clock_timestamp() - interval '24 hours'").bind(id).bind(&run_id).execute(&mut *tx).await.map_postgres_err()?.rows_affected();
                 if claimed == 1 {
                     sqlx::query("INSERT INTO channel_probe_runs(id,target_id,kind,channel_id,key_id,endpoint_id,model_name,status,trigger_source,reason,created_at_unix_secs) SELECT $2,id,'pelican',channel_id,key_id,endpoint_id,model_name,'skip',$3,'已派发，尚未收到结果',floor(extract(epoch FROM clock_timestamp()))::bigint FROM channel_probe_targets WHERE id=$1").bind(id).bind(run_id).bind(trigger.as_str()).execute(&mut *tx).await.map_postgres_err()?;
                 }
                 claimed
             }
-            PelicanChange::DispatchOnce {run_id} => sqlx::query("UPDATE pelican_generation_claims p SET claimed_at=clock_timestamp(),dispatched=true FROM channel_probe_targets t WHERE t.id=$1 AND t.enabled AND t.pelican_config->>'paused'='false' AND (p.channel_id,p.model_name)=(t.channel_id,t.model_name) AND p.run_id=$2 AND NOT p.dispatched").bind(id).bind(run_id).execute(&mut *tx).await.map_postgres_err()?.rows_affected(),
+            PelicanChange::DispatchOnce {run_id} => sqlx::query("UPDATE pelican_generation_claims p SET claimed_at=clock_timestamp(),dispatched=true FROM channel_probe_targets t WHERE t.id=$1 AND t.enabled AND NOT t.pelican_review_required AND t.pelican_config->>'paused'='false' AND (p.channel_id,p.model_name)=(t.channel_id,t.model_name) AND p.run_id=$2 AND NOT p.dispatched").bind(id).bind(run_id).execute(&mut *tx).await.map_postgres_err()?.rows_affected(),
         };
         tx.commit().await.map_postgres_err()?;
         Ok(changed == 1)
@@ -738,7 +746,7 @@ SELECT * FROM inserted
         cutoff_unix_secs: u64,
     ) -> Result<u64, DataLayerError> {
         let result = sqlx::query(
-            "DELETE FROM channel_probe_runs WHERE kind <> 'pelican' AND created_at_unix_secs < $1",
+            "DELETE FROM channel_probe_runs r WHERE kind <> 'pelican' AND created_at_unix_secs < $1 AND NOT EXISTS (SELECT FROM channel_probe_targets t WHERE t.id=r.target_id AND t.archived)",
         )
         .bind(cutoff_unix_secs as i64)
         .execute(&self.pool)
@@ -829,7 +837,8 @@ mod tests {
         .await
         .unwrap();
         let paused = repo.pelican_state(&target_id).await.unwrap().unwrap();
-        assert_eq!(paused["config"]["paused"], true);
+        assert_eq!(paused["requires_confirmation"], true);
+        assert_eq!(paused["config"], snapshot["config"]);
         assert!(!repo
             .change_pelican(&target_id, &paused, claim(ChannelProbeTrigger::Schedule))
             .await
@@ -872,7 +881,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(repo.pelican_state(&target_id).await.unwrap().unwrap()["config"].is_null());
+        let disabled = repo.pelican_state(&target_id).await.unwrap().unwrap();
+        assert_eq!(disabled["enabled"], false);
+        assert_eq!(disabled["config"], dispatched["config"]);
         let runs = repo
             .list_channel_probe_runs(ChannelProbeRunQuery {
                 target_id: Some(target_id),
@@ -1073,6 +1084,7 @@ mod tests {
             (
                 "every field",
                 ChannelProbeTargetPatch {
+                    archived: Some(true),
                     enabled: Some(false),
                     freq: Some("week".to_string()),
                     interval_n: Some(2),

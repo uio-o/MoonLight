@@ -50,6 +50,7 @@ fn mark_artwork_expired(run: &mut StoredChannelProbeRun) {
 
 #[derive(Debug, Default)]
 struct PelicanLedger {
+    review_required: BTreeSet<String>,
     configs: BTreeMap<String, serde_json::Value>,
     claims: BTreeMap<(String, String), (u64, String, bool)>,
 }
@@ -71,7 +72,7 @@ fn pelican_snapshot(
     let schedule = |target: &StoredChannelProbeTarget| serde_json::json!({"freq":target.freq,"interval_n":target.interval_n,"at_time":target.at_time,"week_days":target.week_days,"offset_minutes":target.offset_minutes});
     let claim = ledger.claims.get(&(model.channel_id.clone(), name.clone()));
     Some(
-        serde_json::json!({"id":id,"enabled":model.enabled,"channel":model.channel_id,"key":model.key_id,"endpoint":model.endpoint_id,"model":name,"config":ledger.configs.get(id),"model_schedule":schedule(model),"channel_schedule":channel.map(schedule),"last_claim":claim.map(|(stamp,_,_)|stamp),"claim_id":claim.map(|(_,id,_)|id)}),
+        serde_json::json!({"id":id,"enabled":model.enabled,"channel":model.channel_id,"key":model.key_id,"endpoint":model.endpoint_id,"model":name,"config":ledger.configs.get(id),"requires_confirmation":ledger.review_required.contains(id),"model_schedule":schedule(model),"channel_schedule":channel.map(schedule),"last_claim":claim.map(|(stamp,_,_)|stamp),"claim_id":claim.map(|(_,id,_)|id)}),
     )
 }
 
@@ -153,6 +154,7 @@ fn new_enabled_target(record: UpsertChannelProbeTargetRecord) -> StoredChannelPr
         key_id: record.key_id,
         endpoint_id: record.endpoint_id,
         model_name: record.model_name,
+        archived: false,
         enabled: true,
         freq: record.freq,
         interval_n: record.interval_n,
@@ -254,6 +256,7 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
                 .find(|target| same_scope(target, &record))
             {
                 target.enabled = true;
+                target.archived = false;
             } else {
                 if staged.contains_key(&record.id) {
                     return Err(DataLayerError::Sql(format!(
@@ -297,9 +300,10 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
             return Ok(Some(target.clone()));
         }
         let previous_rate = daily_rate(target);
+        if let Some(archived) = patch.archived { target.archived = archived; }
         if let Some(enabled) = patch.enabled {
             target.enabled = enabled;
-            if !enabled { self.quizzes.lock().unwrap().remove(id); }
+            if enabled { target.archived = false; }
         }
         if let Some(freq) = patch.freq {
             target.freq = freq;
@@ -322,11 +326,9 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
         target.updated_at_unix_secs = patch.now_unix_secs;
         let result = target.clone();
         let mut ledger = self.pelicans.lock().unwrap();
-        if result.is_model_kind() && !result.enabled {
-            ledger.configs.remove(id);
-        }
-        if !result.enabled || daily_rate(&result) > previous_rate {
-            for (child, config) in &mut ledger.configs {
+        if daily_rate(&result) > previous_rate {
+            let mut changed = Vec::new();
+            for (child, config) in &ledger.configs {
                 if targets.get(child).is_some_and(|c| {
                     c.channel_id == result.channel_id
                         && c.key_id == result.key_id
@@ -334,9 +336,10 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
                 }) && ((child == id && config["source"] == "model")
                     || (result.kind == "channel" && config["source"] == "channel"))
                 {
-                    config["paused"] = true.into();
+                    changed.push(child.clone());
                 }
             }
+            ledger.review_required.extend(changed);
         }
         Ok(Some(result))
     }
@@ -349,7 +352,7 @@ impl ChannelProbeTargetWriteRepository for InMemoryChannelProbeRepository {
         let mut targets = self.targets.lock().expect("channel probe repository lock");
         let stale: Vec<String> = targets
             .values()
-            .filter(|target| !target.is_in_live_scopes(&live))
+            .filter(|target| !target.archived && !target.is_in_live_scopes(&live))
             .map(|target| target.id.clone())
             .collect();
         let mut removed = 0u64;
@@ -380,7 +383,8 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
         Ok(self.quizzes.lock().unwrap().get(id).cloned())
     }
     async fn active_quizzes(&self) -> Result<Vec<String>, DataLayerError> {
-        Ok(self.quizzes.lock().unwrap().keys().cloned().collect())
+        let targets = self.targets.lock().unwrap();
+        Ok(self.quizzes.lock().unwrap().keys().filter(|id| targets.get(*id).is_some_and(|target| target.enabled)).cloned().collect())
     }
     async fn set_quiz_config(&self, id: &str, expected: Option<&serde_json::Value>, replacement: Option<&serde_json::Value>) -> Result<bool, DataLayerError> {
         let targets = self.targets.lock().unwrap();
@@ -405,7 +409,7 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
         Ok(ledger
             .configs
             .iter()
-            .filter(|(id, c)| targets.get(*id).is_some_and(|t| t.enabled) && c["paused"] == false)
+            .filter(|(id, c)| targets.get(*id).is_some_and(|t| t.enabled) && c["paused"] == false && !ledger.review_required.contains(*id))
             .filter_map(|(id, _)| pelican_snapshot(&targets, &ledger, id))
             .collect())
     }
@@ -424,13 +428,15 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
         }
         match action {
             PelicanChange::Configure(None) => {
+                ledger.review_required.remove(id);
                 ledger.configs.remove(id);
             }
             PelicanChange::Configure(Some(config)) if expected["enabled"] == true => {
+                ledger.review_required.remove(id);
                 ledger.configs.insert(id.into(), config);
             }
             PelicanChange::Claim { run_id, trigger }
-                if expected["enabled"] == true && expected["config"]["paused"] == false =>
+                if expected["enabled"] == true && expected["requires_confirmation"] != true && expected["config"]["paused"] == false =>
             {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -467,7 +473,7 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
                 });
             }
             PelicanChange::DispatchOnce { run_id }
-                if expected["enabled"] == true && expected["config"]["paused"] == false =>
+                if expected["enabled"] == true && expected["requires_confirmation"] != true && expected["config"]["paused"] == false =>
             {
                 let key = (
                     expected["channel"].as_str().unwrap().into(),
@@ -718,9 +724,10 @@ impl ChannelProbeRunRepository for InMemoryChannelProbeRepository {
         &self,
         cutoff_unix_secs: u64,
     ) -> Result<u64, DataLayerError> {
+        let archived: BTreeSet<_> = self.targets.lock().unwrap().values().filter(|target| target.archived).map(|target| target.id.clone()).collect();
         let mut runs = self.runs.lock().expect("channel probe repository lock");
         let before = runs.len();
-        runs.retain(|run| run.kind == "pelican" || run.created_at_unix_secs >= cutoff_unix_secs);
+        runs.retain(|run| run.kind == "pelican" || archived.contains(&run.target_id) || run.created_at_unix_secs >= cutoff_unix_secs);
         Ok((before - runs.len()) as u64)
     }
 }
@@ -763,6 +770,7 @@ mod tests {
             key_id: "key-1".to_string(),
             endpoint_id: "ep-1".to_string(),
             model_name: Some("model-a".to_string()),
+            archived: false,
             enabled: true,
             freq: CHANNEL_PROBE_FREQ_HOUR.to_string(),
             interval_n: 1,

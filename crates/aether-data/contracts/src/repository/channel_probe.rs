@@ -97,6 +97,8 @@ pub struct StoredChannelProbeTarget {
     pub key_id: String,
     pub endpoint_id: String,
     pub model_name: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
     pub enabled: bool,
     pub freq: String,
     pub interval_n: u32,
@@ -218,6 +220,7 @@ impl UpsertChannelProbeTargetRecord {
 /// change never has to restate the probe message and vice versa.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelProbeTargetPatch {
+    pub archived: Option<bool>,
     pub enabled: Option<bool>,
     pub freq: Option<String>,
     pub interval_n: Option<u32>,
@@ -230,7 +233,8 @@ pub struct ChannelProbeTargetPatch {
 
 impl ChannelProbeTargetPatch {
     pub fn is_empty(&self) -> bool {
-        self.enabled.is_none()
+        self.archived.is_none()
+            && self.enabled.is_none()
             && self.freq.is_none()
             && self.interval_n.is_none()
             && self.at_time.is_none()
@@ -548,6 +552,7 @@ mod tests {
             key_id: "key-1".to_string(),
             endpoint_id: "ep-1".to_string(),
             model_name: Some("gpt-6-astra".to_string()),
+            archived: false,
             enabled: true,
             freq: CHANNEL_PROBE_FREQ_HOUR.to_string(),
             interval_n: 1,

@@ -1,7 +1,7 @@
 WITH bounds AS (
     SELECT to_timestamp($1::bigint / 1000.0) AS lo, to_timestamp($2::bigint / 1000.0) AS hi
 ), requests AS (
-    SELECT DISTINCT ON (u.request_id) u.request_id, u.status, u.status_code, u.failure_origin, u.failure_stage, u.failure_reason,
+    SELECT DISTINCT ON (u.request_id) u.request_id, u.target_model, u.model, u.provider_id, u.provider_endpoint_id, u.provider_api_key_id, u.status, u.status_code, u.failure_origin, u.failure_stage, u.failure_reason,
         last_failure.upstream_code AS last_upstream_code
     FROM usage u CROSS JOIN bounds
     LEFT JOIN usage_attribution_snapshots attribution ON attribution.request_id = u.request_id
@@ -43,6 +43,38 @@ candidates AS (
 , ordered_attempts AS (
     SELECT *, lag(provider_id) OVER (PARTITION BY request_id ORDER BY candidate_index,retry_index,id) AS previous_provider
     FROM evidence WHERE dispatched
+), route_attempts AS (
+    SELECT attempt.provider_id, attempt.endpoint_id, attempt.key_id, endpoint.api_format,
+        provider.name AS provider_name, endpoint.enabled AND endpoint.is_active AS endpoint_enabled,
+        CASE WHEN attempt.provider_id = request.provider_id AND attempt.endpoint_id = request.provider_endpoint_id
+                  AND attempt.key_id = request.provider_api_key_id THEN coalesce(request.target_model,request.model) END AS model_name,
+        count(*) AS total, count(*) FILTER (WHERE attempt.status='success') AS success,
+        count(*) FILTER (WHERE attempt.status IN ('failed','cancelled')) AS failed,
+        count(*) FILTER (WHERE request.request_id IS NULL AND NOT EXISTS (
+            SELECT FROM usage outside_window
+            WHERE outside_window.request_id=attempt.request_id AND NOT EXISTS (
+                SELECT FROM usage_attribution_snapshots session_record WHERE session_record.request_id=attempt.request_id AND session_record.record_kind='session'
+            )
+        )) AS unknown_source
+    FROM ordered_attempts attempt
+    LEFT JOIN requests request ON request.request_id=attempt.request_id
+    LEFT JOIN provider_endpoints endpoint ON endpoint.id=attempt.endpoint_id
+    LEFT JOIN providers provider ON provider.id=attempt.provider_id
+    GROUP BY 1,2,3,4,5,6,7
+), detail_routes AS (
+    SELECT * FROM route_attempts
+    UNION ALL
+    SELECT target.channel_id, target.endpoint_id, target.key_id, endpoint.api_format, provider.name,
+        endpoint.enabled AND endpoint.is_active, target.model_name, 0, 0, 0, 0
+    FROM channel_probe_targets target
+    LEFT JOIN provider_endpoints endpoint ON endpoint.id=target.endpoint_id
+    LEFT JOIN providers provider ON provider.id=target.channel_id
+    WHERE NOT target.archived AND NOT EXISTS (
+        SELECT FROM route_attempts attempt WHERE attempt.provider_id=target.channel_id AND attempt.endpoint_id=target.endpoint_id
+          AND attempt.key_id=target.key_id AND attempt.model_name IS NOT DISTINCT FROM target.model_name
+    ) AND (target.kind='model' OR NOT EXISTS (
+        SELECT FROM channel_probe_targets child WHERE child.kind='model' AND NOT child.archived AND child.channel_id=target.channel_id AND child.endpoint_id=target.endpoint_id AND child.key_id=target.key_id
+    ))
 ), observations AS (
     SELECT 'requests' AS kind, CASE
         WHEN status = 'completed' THEN 'success'
@@ -74,6 +106,8 @@ candidates AS (
     SELECT kind, jsonb_object_agg(outcome, n) || jsonb_build_object('total',sum(n)) AS tally FROM counts GROUP BY kind
 )
 SELECT jsonb_build_object(
+    'routes', coalesce((SELECT jsonb_agg(to_jsonb(detail_routes) ORDER BY failed DESC,total DESC,provider_id,endpoint_id,key_id,model_name) FROM detail_routes),'[]'::jsonb),
+    'unknown_source',(SELECT coalesce(sum(unknown_source),0) FROM route_attempts),
     'from_ms',$1::bigint,'to_ms',$2::bigint,
     'requests',coalesce((SELECT tally FROM summaries WHERE kind='requests'),'{"total":0}') ||
         (SELECT jsonb_build_object('failed',count(*) FILTER (WHERE status='failed'),

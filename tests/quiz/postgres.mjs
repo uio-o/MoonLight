@@ -17,7 +17,7 @@ await pg.start()
 try {
   const client = pg.getPgClient()
   await client.connect()
-  for (const file of ['20261127000000_add_channel_probe.sql','20261130000000_pelican_artwork.sql','20261130010000_pelican_artwork_retention.sql','20261130020000_model_quiz.sql']) {
+  for (const file of ['20261127000000_add_channel_probe.sql','20261130000000_pelican_artwork.sql','20261130010000_pelican_artwork_retention.sql','20261130020000_model_quiz.sql','20261201000000_archive_probe_targets.sql']) {
     await client.query(await readFile(new URL('../../crates/aether-data/adapters/postgres/migrations/' + file,import.meta.url),'utf8'))
   }
   await client.query("INSERT INTO channel_probe_targets(id,kind,channel_id,key_id,endpoint_id,model_name,created_at_unix_secs,updated_at_unix_secs) VALUES ('local','model','channel','key','endpoint','fixture',0,0)")
@@ -32,9 +32,9 @@ try {
   await restarted.connect()
   assert.deepEqual((await restarted.query('SELECT quiz_config FROM channel_probe_targets')).rows[0].quiz_config,config)
   await restarted.query('UPDATE channel_probe_targets SET enabled=false')
-  assert.equal((await restarted.query('SELECT quiz_config FROM channel_probe_targets')).rows[0].quiz_config,null)
+  assert.deepEqual((await restarted.query('SELECT quiz_config FROM channel_probe_targets')).rows[0].quiz_config,config)
   await restarted.end()
-  console.log('PASS PostgreSQL migrations, existing target default off, optimistic consent update, restart persistence, monitor disable clears quiz.')
+  console.log('PASS PostgreSQL migrations, existing target default off, optimistic consent update, restart persistence, monitor pause preserves quiz.')
 } finally {
   await pg.stop()
   await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:200})

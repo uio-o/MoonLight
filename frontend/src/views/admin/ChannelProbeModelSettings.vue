@@ -36,6 +36,7 @@ onActivated(() => {
     <ProbeRouteSave
       :key="saveSession"
       :routes="routes.filter((r) => selection.includes(scopeKey(r.scope)))"
+      :blocked="routes.some(r => selection.includes(scopeKey(r.scope)) && !r.loaded)"
       @lock="locked = $event"
       @saved="emit('saved')"
     />

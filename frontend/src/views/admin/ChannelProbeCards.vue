@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProbeScopeEditor from './ProbeScopeEditor.vue'
 import PelicanHistory from './PelicanHistory.vue'
 import PelicanSettings from './PelicanSettings.vue'
 import QuizSettings from './QuizSettings.vue'
@@ -6,7 +7,7 @@ import ChannelProbeModelSettings from './ChannelProbeModelSettings.vue'
 import ProbeSettingsToggle from './ProbeSettingsToggle.vue'
 import { alias, endpoint, scopeOf, sampleRate } from './probeRoutes'
 import type { ChannelProbeCandidate } from '@/api/channel-probe'
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { ChevronDown } from 'lucide-vue-next'
 import type { ChannelProbeStatus, ChannelProbeTargetView as Target } from '@/api/channel-probe'
@@ -39,9 +40,19 @@ function scopeGroups(targets: Target[]): Scope[] {
   }
   return [...map.values()]
 }
+const search = ref('')
+const archived = ref(false)
+const editingChannel = ref('')
+const historyOpen = ref(false)
+const initialTarget = new URLSearchParams(window.location.search).get('target_id') ?? ''
+watch(() => props.targets, targets => {
+  const target = targets.find(item => item.id === initialTarget)
+  if (target) { editingChannel.value = target.channel_id; archived.value = !!target.archived }
+}, {immediate:true, once:props.targets.length > 0})
 const groups = computed<ChannelGroup[]>(() => {
   const map = new Map<string, Target[]>()
   for (const target of props.targets) {
+    if (!!target.archived !== archived.value || !target.channel_name.toLowerCase().includes(search.value.trim().toLowerCase())) continue
     const list = map.get(target.channel_id) ?? []
     list.push(target)
     map.set(target.channel_id, list)
@@ -167,7 +178,7 @@ function selectedTitle(target: Target) {
         <div class="actions">
           <button
             type="button"
-            :disabled="runningIds.has(target.id)"
+            :disabled="!target.enabled || runningIds.has(target.id)"
             @click="emit('run', target)"
           >
             {{ t(runningIds.has(target.id) ? 'ui.channelProbeRunning' : 'ui.channelProbeRunNow') }}
@@ -207,19 +218,22 @@ function selectedTitle(target: Target) {
   </DefineDetails>
 
   <div class="cards">
+    <div class="scope-search"><input v-model="search" aria-label="查找已添加渠道" placeholder="查找已添加渠道"><button :aria-pressed="!archived" @click="archived=false">活动和已暂停</button><button :aria-pressed="archived" @click="archived=true">已移出</button></div>
     <p v-if="!groups.length" class="muted">{{ t('ui.channelProbeNoResults') }}</p>
     <section v-for="group in groups" :key="group.key" class="ch">
       <button type="button" class="ch-summary" :aria-expanded="openGroups.has(group.key)" @click="toggle(openGroups, group.key)">
         <span class="ch-name"><i class="dot" :class="[worstStatus(group.channels)]" /><span class="nm" :title="group.name">{{ group.name }}</span></span>
-        <span class="ch-cadence">{{ scopeGroups(group.channels).length }} 个端点 · {{ group.models.length }} 个模型</span>
+        <span class="ch-cadence">{{ new Set(group.targets.map(route=>route.key_id)).size }} 把密钥 · {{ new Set(group.targets.map(route=>endpointLabel(route))).size }} 种端点 · {{ group.models.length }} 个模型</span>
         <span class="avail"><b>{{ sampleRate(group.channels,now) }}</b>近24小时 · 成功/有效样本</span>
         <ChevronDown class="chevron" aria-hidden="true" />
       </button>
-      <div v-if="group.channels.length" class="channel-scopes">
+      <div class="scope-search"><button @click="historyOpen=archived; editingChannel = group.key">{{ archived ? '查看归档历史' : '编辑检测范围' }}</button><button v-if="!archived" @click="historyOpen=true; editingChannel=group.key">查看历史</button></div>
+      <ProbeScopeEditor v-if="editingChannel===group.key" :open="true" :key="group.key+archived+historyOpen" :start-history="historyOpen" :targets="group.targets" :all-targets="targets" :initial="initialTarget" @close="editingChannel=''" @saved="emit('saved')" />
+      <div v-if="!archived && group.channels.length" class="channel-scopes">
         <div class="route-tabs"><button v-for="target in group.channels" :key="target.id" type="button" :aria-pressed="chosen(group.channels).id===target.id" @click="active.set(rowKey(target),target.id)">{{scopeLabel(target)}} · {{ target.enabled ? status(target.last_status) : '未启用' }}</button></div>
         <HistoryStrip :target="chosen(group.channels)" />
       </div>
-      <div v-if="openGroups.has(group.key)" class="ch-detail">
+      <div v-if="!archived && openGroups.has(group.key)" class="ch-detail">
         <div v-if="group.channels.length" class="detail-block">
           <h3>{{ t('ui.channelProbeChannelKind') }}</h3>
           <div v-for="scope in scopeGroups([chosen(group.channels)])" :key="scope.key" class="scope-detail">
@@ -267,6 +281,7 @@ function selectedTitle(target: Target) {
 </template>
 
 <style scoped>
+.scope-search{display:flex;flex-wrap:wrap;gap:.5rem;padding:.5rem}.scope-search input,.scope-search button{padding:.4rem .7rem;border:1px solid var(--border);border-radius:.4rem}.scope-search button[aria-pressed=true]{color:var(--primary);font-weight:650}
 .route-tabs {display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}.route-tabs button{border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px}.route-tabs [aria-pressed=true],.tag[aria-pressed=true]{border-color:var(--primary);color:var(--primary)}
 /* Channel/model layout and status strip from 渠道检验-UI样稿.html. */
 .cards { container-type: inline-size; color: var(--foreground); }

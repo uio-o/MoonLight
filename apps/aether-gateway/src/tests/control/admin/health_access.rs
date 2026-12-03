@@ -311,6 +311,19 @@ async fn check_channel_probe_http_enrollment() {
     .json()
     .await
     .unwrap();
+    let target_url = format!("{url}/api/admin/channel-probe/targets/{}", target.id);
+    let original = probes.pelican_state(&target.id).await.unwrap().unwrap();
+    for patch in [json!({"enabled":false}), json!({"interval_n":4}), json!({"enabled":true}), json!({"archived":true})] {
+        authed(reqwest::Method::PATCH, target_url.clone()).json(&patch).send().await.unwrap().error_for_status().unwrap();
+        let current = probes.pelican_state(&target.id).await.unwrap().unwrap();
+        assert_eq!(current["config"], original["config"]);
+    }
+    let archived = probes.find_channel_probe_target(&target.id).await.unwrap().unwrap();
+    assert!(archived.archived && !archived.enabled);
+    assert_eq!(archived.interval_n, 4);
+    assert_eq!(authed(reqwest::Method::POST, format!("{target_url}/run")).send().await.unwrap().status(), StatusCode::CONFLICT);
+    let archived_history: Value = authed(reqwest::Method::GET, format!("{url}/api/admin/channel-probe/runs?target_id={}", target.id)).send().await.unwrap().json().await.unwrap();
+    assert!(archived_history["runs"].as_array().unwrap().iter().any(|item| item["id"] == run_id));
     let expired = &history["runs"][0];
     assert_eq!(expired["detail_json"]["artwork_expired"], true);
     assert_eq!(expired["detail_json"]["has_artwork"], false);

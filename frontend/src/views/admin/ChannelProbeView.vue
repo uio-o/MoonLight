@@ -519,6 +519,7 @@ const visibleTargets = computed(() => {
   const targets = overview.value?.targets ?? []
   const needle = keyword.value.trim().toLowerCase()
   return targets.filter((target) => {
+    if (target.archived) return false
     if (kindFilter.value !== 'all' && target.kind !== kindFilter.value) return false
     const status = target.last_status ?? 'unknown'
     if (statusFilter.value !== 'all' && status !== statusFilter.value) return false

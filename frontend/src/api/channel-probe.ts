@@ -1,6 +1,21 @@
 import apiClient from './client'
 
+export interface TrafficRoute {
+  provider_id: string | null
+  endpoint_id: string | null
+  key_id: string | null
+  api_format: string | null
+  provider_name: string | null
+  endpoint_enabled: boolean | null
+  model_name: string | null
+  total: number
+  success: number
+  failed: number
+  unknown_source: number
+}
 export interface TrafficHealth {
+  routes?: TrafficRoute[]
+  unknown_source?: number
   requests: Record<string, number>
   attempts: Record<string, number>
   unconfirmed_candidates: number
@@ -33,6 +48,7 @@ export interface ChannelProbeTargetView {
   key_id: string
   endpoint_id: string
   model_name: string | null
+  archived?: boolean
   enabled: boolean
   freq: string
   interval_n: number
@@ -100,6 +116,7 @@ export interface ChannelProbeRun {
 }
 
 export interface ChannelProbeTargetPatch {
+  archived?: boolean
   enabled?: boolean
   freq?: string
   interval_n?: number
@@ -212,6 +229,7 @@ export async function rescorePelicanArtwork(runId: string): Promise<ChannelProbe
 }
 
 export interface ChannelProbeEnrollment {
+  model_only?: boolean
   channel_id: string
   key_id: string
   endpoint_id: string

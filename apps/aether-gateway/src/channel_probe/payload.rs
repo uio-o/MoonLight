@@ -66,6 +66,7 @@ pub(crate) struct ChannelProbeTargetView {
     pub(crate) key_id: String,
     pub(crate) endpoint_id: String,
     pub(crate) model_name: Option<String>,
+    pub(crate) archived: bool,
     pub(crate) enabled: bool,
     pub(crate) freq: String,
     pub(crate) interval_n: u32,
@@ -128,7 +129,7 @@ pub(crate) fn build_overview(
         let cadence = super::worker::cadence_from_target(target);
         let history = build_history(runs_by_target.get(&target.id));
         let status = target.last_status.as_deref().unwrap_or("unknown");
-        if target.is_model_kind() {
+        if !target.archived && target.is_model_kind() {
             totals.model_total += 1;
             match status {
                 "ok" => totals.model_ok += 1,
@@ -137,7 +138,7 @@ pub(crate) fn build_overview(
                 "skip" => totals.model_skip += 1,
                 _ => totals.model_unknown += 1,
             }
-        } else {
+        } else if !target.archived {
             totals.channel_total += 1;
             match status {
                 "ok" => totals.channel_ok += 1,
@@ -159,6 +160,7 @@ pub(crate) fn build_overview(
             key_id: target.key_id.clone(),
             endpoint_id: target.endpoint_id.clone(),
             model_name: target.model_name.clone(),
+            archived: target.archived,
             enabled: target.enabled,
             freq: target.freq.clone(),
             interval_n: target.interval_n,
@@ -297,6 +299,7 @@ mod tests {
             } else {
                 None
             },
+            archived: false,
             enabled: true,
             freq: "hour".to_string(),
             interval_n: 1,

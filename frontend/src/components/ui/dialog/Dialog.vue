@@ -17,6 +17,7 @@
         <div
           v-if="isOpen"
           class="fixed inset-0 bg-black/40 backdrop-blur-sm transition-opacity pointer-events-auto"
+          data-dialog-backdrop
           :style="{ zIndex: backdropZIndex }"
           @click="handleBackdropClick"
         />
@@ -40,7 +41,7 @@
             v-if="isOpen"
             class="relative flex max-h-[100dvh] w-full transform flex-col overflow-hidden border-border bg-background text-left shadow-2xl transition-all pointer-events-auto"
             :style="{ zIndex: contentZIndex }"
-            :class="[maxWidthClass, isDrawer ? 'h-full border-l' : 'rounded-t-xl border border-x-0 border-b-0 sm:my-8 sm:w-full sm:max-h-[calc(100dvh-4rem)] sm:rounded-lg sm:border']"
+            :class="[maxWidthClass, panelClass, isDrawer ? 'h-full border-l' : 'rounded-t-xl border border-x-0 border-b-0 sm:my-8 sm:w-full sm:max-h-[calc(100dvh-4rem)] sm:rounded-lg sm:border']"
             role="dialog"
             aria-modal="true"
             :aria-label="title"
@@ -80,7 +81,7 @@
             </slot>
 
             <!-- 内容区域：可选添加 padding -->
-            <div :class="contentBodyClass">
+            <div :class="contentBodyClass" data-dialog-body>
               <slot />
             </div>
 
@@ -118,6 +119,8 @@ const props = defineProps<{
   noPadding?: boolean // Disable default content padding
   persistent?: boolean // Prevent closing on backdrop click
   closeOnBackdrop?: boolean // Allow closing on backdrop click (default: true)
+  disableEscapeOnInput?: boolean
+  panelClass?: string
 }>()
 
 // Emits 定义
@@ -196,7 +199,7 @@ useEscapeKey(() => {
   }
   return false
 }, {
-  disableOnInput: true,
+  disableOnInput: !props.disableEscapeOnInput,
   once: false
 })
 </script>

@@ -3,10 +3,10 @@ import { computed, ref } from 'vue'
 import apiClient from '@/api/client'
 
 interface Config { source: string; freq: string; at_time: string; week_days: string; paused?: boolean }
-interface State { config: Config | null; enabled: boolean; model: string; channel: string; endpoint: string; key: string }
+interface State { requires_confirmation?: boolean; config: Config | null; enabled: boolean; model: string; channel: string; endpoint: string; key: string }
 interface Quote { target: State; config: Config; frequency: string; monthly_runs: number; unit_usd: number | null; monthly_usd: number | null; input_token_budget: number; output_token_budget: number }
 const props = defineProps<{ targetId: string; enabled: boolean }>()
-const url = computed(() => '/api/admin/channel-probe/targets/' + encodeURIComponent(props.targetId) + '/pelican')
+const url = computed(() => `/api/admin/channel-probe/targets/${encodeURIComponent(props.targetId)}/pelican`)
 const state = ref<State>()
 const draft = ref<Config>({ source: 'independent', freq: 'week', at_time: '18:00', week_days: '1' })
 const quote = ref<Quote>()
@@ -33,7 +33,7 @@ function review(action: 'run' | 'save') {
   return perform(async () => {
     intent.value = action
     const config = action === 'run' ? state.value?.config : draft.value
-    quote.value = (await apiClient.post<Quote>(url.value + '/quote', { config })).data
+    quote.value = (await apiClient.post<Quote>(`${url.value}/quote`, { config })).data
   })
 }
 function confirm() {
@@ -41,7 +41,7 @@ function confirm() {
     if (!quote.value) return
     const payload = { config: quote.value.config, quote: quote.value }
     quote.value = undefined
-    if (intent.value === 'run') await apiClient.post(url.value + '/run', payload)
+    if (intent.value === 'run') await apiClient.post(`${url.value}/run`, payload)
     else await apiClient.put(url.value, payload)
     await load()
     notice.value = intent.value === 'run' ? '本次结果已写入作品历史。' : '排程已保存。'
@@ -60,7 +60,7 @@ function cost(value: number | null) {
     <button v-if="!state" type="button" :disabled="busy || !enabled" @click="perform(load)">鹈鹕检验设置</button>
     <fieldset v-else :disabled="busy || !enabled" class="pelican-settings">
       <legend>鹈鹕检验</legend>
-      <p v-if="state.config?.paused">上游排程已变化，深检已暂停。请核对费用后确认恢复。</p>
+      <p v-if="state.config?.paused || state.requires_confirmation">上游排程已变化，深检已暂停。请核对费用后确认恢复。</p>
       <p v-else-if="!quote">{{ state.config ? '深检排程已启用' : '深检排程已关闭' }}</p>
       <template v-if="quote">
         <p>{{ quote.target.channel }} / {{ quote.target.endpoint }} / {{ quote.target.key }} / {{ quote.target.model }}</p>
@@ -78,7 +78,7 @@ function cost(value: number | null) {
           <label>时间 <input v-model="draft.at_time" type="time"></label>
         </template>
         <button type="button" @click="review('save')">核对排程与费用</button>
-        <button v-if="state.config && !state.config.paused" type="button" @click="review('run')">手动深检</button>
+        <button v-if="state.config && !state.config.paused && !state.requires_confirmation" type="button" @click="review('run')">手动深检</button>
         <button v-if="state.config" type="button" @click="disable">关闭深检</button>
       </template>
     </fieldset>

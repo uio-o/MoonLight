@@ -70,6 +70,7 @@ export interface Route {
   enroll: boolean
   activate: boolean
   loaded: boolean
+  held: Partial<Record<Deep, boolean>>
   base: Values
   values: Values
   configs: Partial<Record<Deep, Config | null>>
@@ -114,6 +115,7 @@ export function newRoute(scope: Scope, model: string | null, targets: Target[], 
     base,
     values: { ...base, enabled: enroll || base.enabled },
     configs: {},
+    held: {},
     quotes: {},
     completed: new Set(),
     message: '',
@@ -126,29 +128,31 @@ function url(route: Route, kind: Deep) {
 async function state(route: Route, kind: Deep) {
   return (await apiClient.get<{ config: Config | null }>(url(route, kind))).data.config
 }
+const loadingRoutes = new WeakMap<Route, Promise<void>>()
+async function readDeepSettings(route: Route) {
+  const results = await Promise.allSettled((['quiz', 'pelican'] as const).map(async kind => {
+    if (kind in route.configs) return
+    const { data } = await apiClient.get<{ config: Config | null; paused?: boolean; requires_confirmation?: boolean }>(url(route, kind))
+    const config = data.config
+    if (config === undefined) throw Error('配置响应不完整')
+    const values = kind === 'quiz'
+      ? { quiz: !!config, tier: String(config?.tier ?? 'quick'), quizFreq: String(config?.freq ?? 'week') }
+      : { pelican: !!config, pelicanFreq: String(config?.freq ?? 'week'), time: String(config?.at_time ?? '18:00'), days: String(config?.week_days ?? '1') }
+    Object.assign(route.base, values)
+    Object.assign(route.values, values)
+    route.held[kind] = !!(data.paused || data.requires_confirmation || config?.paused)
+    route.configs[kind] = config
+  }))
+  route.loaded = results.every(result => result.status === 'fulfilled')
+  if (!route.loaded) throw Error('深度配置未加载')
+}
 export async function loadRoute(route: Route) {
   if (route.loaded) return
-  const [quiz, pelican] = await Promise.all([state(route, 'quiz'), state(route, 'pelican')])
-  route.configs = { quiz, pelican }
-  Object.assign(route.base, {
-    quiz: !!quiz,
-    tier: String(quiz?.tier ?? 'quick'),
-    quizFreq: String(quiz?.freq ?? 'week'),
-    pelican: !!pelican,
-    pelicanFreq: String(pelican?.freq ?? 'week'),
-    time: String(pelican?.at_time ?? '18:00'),
-    days: String(pelican?.week_days ?? '1'),
-  })
-  Object.assign(route.values, {
-    quiz: route.base.quiz,
-    tier: route.base.tier,
-    quizFreq: route.base.quizFreq,
-    pelican: route.base.pelican,
-    pelicanFreq: route.base.pelicanFreq,
-    time: route.base.time,
-    days: route.base.days,
-  })
-  route.loaded = true
+  const current = loadingRoutes.get(route)
+  if (current) return current
+  const loading = readDeepSettings(route).finally(() => loadingRoutes.delete(route))
+  loadingRoutes.set(route, loading)
+  return loading
 }
 const deepFields: Record<Deep, (keyof Values)[]> = {
   quiz: ['quiz', 'tier', 'quizFreq'],
@@ -166,7 +170,7 @@ function config(route: Route, kind: Deep): Config {
   if (kind === 'quiz')
     return {
       ...old,
-      follow: old && v.quizFreq === route.base.quizFreq ? old.follow : 'independent',
+      follow: old?.follow ?? 'independent',
       tier: v.tier,
       threshold: old?.threshold ?? 80,
       freq: v.quizFreq,
@@ -175,11 +179,7 @@ function config(route: Route, kind: Deep): Config {
       ids: old?.ids ?? null,
     }
   return {
-    source:
-      old &&
-      ['pelicanFreq', 'time', 'days'].every((k) => v[k as keyof Values] === route.base[k as keyof Values])
-        ? old.source
-        : 'independent',
+    source: old?.source ?? 'independent',
     freq: v.pelicanFreq,
     at_time: v.time,
     week_days: v.days,
@@ -189,6 +189,7 @@ export function requests(route: Route, kind: Deep) {
   if (
     !route.values.enabled ||
     !route.values[kind] ||
+    (route.held[kind] && !changed(route, kind)) ||
     !(changed(route, kind) || route.activate) ||
     route.completed.has(kind)
   )
@@ -230,7 +231,7 @@ async function catalog(channel: string) {
   return models
 }
 export async function prepare(route: Route, prices = new Map<string, Model[]>()) {
-  if (route.model && route.target && route.activate) await loadRoute(route)
+  if (route.model && route.target) await loadRoute(route)
   if (
     !route.values.enabled &&
     (['quiz', 'pelican'] as const).some((kind) => route.values[kind] && changed(route, kind))
@@ -249,6 +250,7 @@ export async function prepare(route: Route, prices = new Map<string, Model[]>())
   }
 }
 export async function saveRoute(route: Route) {
+  if (!route.loaded) throw Error('深度配置未加载')
   const find = async () =>
     (await fetchChannelProbeTargets()).find(
       (t) =>
@@ -260,7 +262,7 @@ export async function saveRoute(route: Route) {
     const current = await find()
     if (!current?.enabled) {
       const { channel_id, key_id, endpoint_id } = route.scope
-      await enrollChannelProbe({ channel_id, key_id, endpoint_id, models: route.model ? [route.model] : [] })
+      await enrollChannelProbe({ channel_id, key_id, endpoint_id, models: route.model ? [route.model] : [], ...(route.model ? { model_only: true } : {}) })
     }
     route.completed.add('enroll')
     route.target = current?.enabled ? current : undefined
@@ -284,18 +286,23 @@ export async function saveRoute(route: Route) {
   }
   for (const kind of ['quiz', 'pelican'] as const) {
     if (!changed(route, kind) || route.completed.has(kind)) continue
-    const current = await state(route, kind),
-      desired = config(route, kind)
+    const current = await state(route, kind)
+    const desired = config(route, kind)
     const keys =
       kind === 'quiz'
         ? ['follow', 'tier', 'threshold', 'freq', 'at_time', 'week_days', 'ids']
         : ['source', 'freq', 'at_time', 'week_days']
+    const matches = (left: Config | null | undefined, right: Config | null | undefined) =>
+      !!left === !!right && keys.every(key => JSON.stringify(left?.[key] ?? null) === JSON.stringify(right?.[key] ?? null))
+    if (!matches(current, route.configs[kind]) && !matches(current, route.values[kind] ? desired : null)) {
+      throw Error('原配置已在其他位置更改，请重新打开后核对')
+    }
     if (!route.values[kind]) {
       if (current) await apiClient.put(url(route, kind), { disable: true })
       route.configs[kind] = null
     } else if (
       !current ||
-      !keys.every((key) => JSON.stringify(current[key] ?? null) === JSON.stringify(desired[key] ?? null))
+      !matches(current,desired)
     ) {
       const approved = route.quotes[kind] ?? (await quote(route, kind))
       await apiClient.put(

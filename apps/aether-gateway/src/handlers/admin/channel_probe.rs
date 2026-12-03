@@ -133,6 +133,8 @@ struct Enrollment {
     key_id: String,
     endpoint_id: String,
     models: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    model_only: bool,
 }
 
 fn selected_records(
@@ -149,7 +151,7 @@ fn selected_records(
     }
     let now = now_unix_secs();
     Some(
-        std::iter::once(None)
+        std::iter::once(None).filter(|_| !input.model_only)
             .chain(input.models.into_iter().map(Some))
             .map(|model_name| {
                 let kind = if model_name.is_some() {
@@ -299,8 +301,11 @@ async fn patch_channel_probe_target_response(
             format!("请求体不是合法 JSON: {error}"),
         )
     })?;
+    let archived = parsed.get("archived").and_then(Value::as_bool);
+    let enabled = parsed.get("enabled").and_then(Value::as_bool);
     let patch = ChannelProbeTargetPatch {
-        enabled: parsed.get("enabled").and_then(Value::as_bool),
+        archived: archived.or_else(|| enabled.filter(|value| *value).map(|_| false)),
+        enabled: if archived == Some(true) { Some(false) } else { enabled },
         freq: parsed
             .get("freq")
             .and_then(Value::as_str)
@@ -354,6 +359,9 @@ async fn run_channel_probe_target_response(
     let Some(target) = state.find_channel_probe_target(target_id).await? else {
         return Ok(build_error(StatusCode::NOT_FOUND, "检验目标不存在"));
     };
+    if !target.enabled || target.archived {
+        return Ok(build_error(StatusCode::CONFLICT, "该路线已暂停或移出"));
+    }
     let app = state.app();
     let outcome = probe::run_probe(app, &target).await;
     let record = outcome.into_record(

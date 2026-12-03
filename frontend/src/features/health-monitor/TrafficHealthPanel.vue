@@ -4,14 +4,16 @@
     <template v-else-if="data">
       <article v-for="section in sections" :key="section.key" class="rounded-lg border p-4">
         <h2 class="text-sm font-semibold">{{ t(section.title) }}</h2>
-        <p class="my-3 text-lg font-semibold">{{ data[section.key].total }} {{ t(section.unit) }}</p>
+        <p class="my-3 text-lg font-semibold">{{ section.key === 'probes' ? (passRate || '—') : data[section.key].total + ' ' + t(section.unit) }}</p>
+        <p class="text-sm text-muted-foreground">{{ section.key === 'requests' ? '使用记录按请求 ID 去重' : section.key === 'attempts' ? '仅计确认出站的候选记录，每次重试单独计算' : '渠道与模型主动检查 · 共 ' + data.probes.total + ' 项' }}</p>
+        <p v-if="section.key==='attempts' && data.unknown_source != null" class="my-2 text-sm">已关联用户 {{ data.attempts.total - data.unknown_source }} 次 · 来源未知 {{ data.unknown_source }} 次</p>
         <p v-if="section.key !== 'probes' && !data[section.key].total" class="text-sm">
           {{ section.key === 'attempts' && (data.unconfirmed_candidates || data.requests_without_candidates) ? t('traffic.noConfirmedAttempts') : t('traffic.empty') }}
         </p>
         <p v-if="section.key === 'requests' && data.requests.total" class="mb-2 text-sm">{{ t('traffic.finalStates', { failed: data.requests.failed, cancelled: data.requests.cancelled }) }}</p>
         <dl v-if="section.key === 'probes' || data[section.key].total" class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm">
           <template v-for="[code, label] in section.labels" :key="code">
-            <dt class="text-muted-foreground">{{ t(label) }}</dt><dd>{{ data[section.key][code] ?? 0 }}</dd>
+            <template v-if="data[section.key][code]"><dt class="text-muted-foreground">{{ code === 'unknown' && section.key !== 'probes' ? '原因未知' : t(label) }}</dt><dd>{{ data[section.key][code] }}</dd></template>
           </template>
           <template v-if="section.key === 'probes'">
             <dt>{{ t('traffic.pass') }}</dt><dd>{{ passRate }}</dd>
@@ -22,11 +24,13 @@
         <p v-if="section.key === 'attempts' && data.requests_without_candidates" class="mt-2 text-xs">{{ t('traffic.missing', { count: data.requests_without_candidates }) }}</p>
         <p v-if="section.key === 'attempts' && data.attempts.total" class="mt-2 text-xs">{{ t('traffic.retries', { retry: data.attempts.same_channel_retries, switch: data.attempts.channel_switches }) }}</p>
       </article>
+      <TrafficObjectDetails v-if="data.routes" :routes="data.routes" />
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
+import TrafficObjectDetails from './TrafficObjectDetails.vue'
 import { computed, ref, watch } from 'vue'
 import { fetchTrafficHealth, type TrafficHealth } from '@/api/channel-probe'
 
