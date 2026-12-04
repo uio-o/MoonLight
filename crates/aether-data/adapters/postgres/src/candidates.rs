@@ -476,7 +476,13 @@ fn postgres_candidate_upsert_sql(template: &str) -> String {
             "__AETHER_CANDIDATE_EXTRA_DATA__",
             "CASE WHEN request_candidates.status IN ('success', 'failed', 'cancelled', 'skipped') \
              AND (EXCLUDED.status <> request_candidates.status OR EXCLUDED.extra_data IS NULL) \
-             THEN request_candidates.extra_data ELSE EXCLUDED.extra_data END",
+             THEN request_candidates.extra_data \
+             WHEN jsonb_typeof(request_candidates.extra_data::jsonb) = 'object' \
+              AND NULLIF(BTRIM(request_candidates.extra_data->>'mapped_model'), '') IS NOT NULL \
+              AND jsonb_typeof(COALESCE(EXCLUDED.extra_data, '{}'::json)::jsonb) = 'object' \
+             THEN jsonb_set(COALESCE(EXCLUDED.extra_data, '{}'::json)::jsonb, '{mapped_model}', \
+                            request_candidates.extra_data::jsonb->'mapped_model')::json \
+             ELSE EXCLUDED.extra_data END",
         )
 }
 
@@ -1496,7 +1502,14 @@ mod tests {
             assert!(
                 sql.contains("COALESCE(EXCLUDED.error_message, request_candidates.error_message)")
             );
-            assert!(sql.contains("THEN request_candidates.extra_data ELSE EXCLUDED.extra_data END"));
+            assert!(sql.contains("THEN request_candidates.extra_data"));
+            assert!(sql.contains(
+                "NULLIF(BTRIM(request_candidates.extra_data->>'mapped_model'), '') IS NOT NULL"
+            ));
+            assert!(sql.contains(
+                "jsonb_set(COALESCE(EXCLUDED.extra_data, '{}'::json)::jsonb, '{mapped_model}'"
+            ));
+            assert!(sql.contains("ELSE EXCLUDED.extra_data END"));
             assert!(sql.contains("required_capabilities = EXCLUDED.required_capabilities"));
             assert!(!sql.contains("COALESCE(request_candidates.extra_data"));
             assert!(!sql.contains("request_candidates.required_capabilities"));

@@ -1,7 +1,7 @@
 WITH bounds AS (
     SELECT to_timestamp($1::bigint / 1000.0) AS lo, to_timestamp($2::bigint / 1000.0) AS hi
 ), requests AS (
-    SELECT DISTINCT ON (u.request_id) u.request_id, u.target_model, u.model, u.provider_id, u.provider_endpoint_id, u.provider_api_key_id, u.status, u.status_code, u.failure_origin, u.failure_stage, u.failure_reason,
+    SELECT DISTINCT ON (u.request_id) u.request_id, u.provider_id, u.provider_endpoint_id, u.provider_api_key_id, u.status, u.status_code, u.failure_origin, u.failure_stage, u.failure_reason,
         last_failure.upstream_code AS last_upstream_code
     FROM usage u CROSS JOIN bounds
     LEFT JOIN usage_attribution_snapshots attribution ON attribution.request_id = u.request_id
@@ -46,8 +46,8 @@ candidates AS (
 ), route_attempts AS (
     SELECT attempt.provider_id, attempt.endpoint_id, attempt.key_id, endpoint.api_format,
         provider.name AS provider_name, endpoint.enabled AND endpoint.is_active AS endpoint_enabled,
-        CASE WHEN attempt.provider_id = request.provider_id AND attempt.endpoint_id = request.provider_endpoint_id
-                  AND attempt.key_id = request.provider_api_key_id THEN coalesce(request.target_model,request.model) END AS model_name,
+        CASE WHEN json_typeof(attempt.extra_data->'mapped_model') = 'string'
+             THEN nullif(btrim(attempt.extra_data->>'mapped_model'), '') END AS model_name,
         count(*) AS total, count(*) FILTER (WHERE attempt.status='success') AS success,
         count(*) FILTER (WHERE attempt.status IN ('failed','cancelled')) AS failed,
         count(*) FILTER (WHERE request.request_id IS NULL AND NOT EXISTS (

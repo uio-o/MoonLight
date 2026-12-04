@@ -525,9 +525,7 @@ fn build_local_request_candidate_extra_data(
         upstream_url: metadata
             .and_then(|metadata| metadata.upstream_url.clone())
             .or_else(|| non_empty_string(plan.url.as_str())),
-        mapped_model: metadata
-            .and_then(|metadata| metadata.mapped_model.clone())
-            .or_else(|| plan.model_name.as_deref().and_then(non_empty_string)),
+        mapped_model: metadata.and_then(|metadata| metadata.mapped_model.clone()),
         key_name: metadata.and_then(|metadata| metadata.key_name.clone()),
         header_rules: metadata.and_then(|metadata| metadata.header_rules.clone()),
         body_rules: metadata.and_then(|metadata| metadata.body_rules.clone()),
@@ -1354,6 +1352,11 @@ mod tests {
                 .and_then(|value| value.get("upstream_url")),
             Some(&json!("https://example.com/v1/chat/completions"))
         );
+        assert!(record
+            .extra_data
+            .as_ref()
+            .and_then(|value| value.get("mapped_model"))
+            .is_none());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import apiClient from '@/api/client'
+import { deepConfigForRequest } from './deepProbeConfig'
 import { getProviderModels } from '@/api/endpoints/models'
 import type { Model } from '@/api/endpoints/types'
 import {
@@ -158,32 +159,62 @@ const deepFields: Record<Deep, (keyof Values)[]> = {
   quiz: ['quiz', 'tier', 'quizFreq'],
   pelican: ['pelican', 'pelicanFreq', 'time', 'days'],
 }
+export function hasChanges(route: Route) {
+  return route.enroll || Object.keys(route.base).some(key =>
+    route.base[key as keyof Route['base']] !== route.values[key as keyof Route['values']],
+  )
+}
 export function changed(route: Route, kind: Deep) {
   return (
     route.base[kind] !== route.values[kind] ||
     (route.values[kind] && deepFields[kind].some((key) => route.base[key] !== route.values[key]))
   )
 }
+export function deepSource(route: Route, kind: Deep) {
+  const source = route.configs[kind]
+  return String((kind === 'quiz' ? source?.follow : source?.source) ?? 'independent')
+}
+
+export function followsSchedule(route: Route, kind: Deep) {
+  const source = deepSource(route, kind)
+  return source === 'channel' || source === 'model'
+}
+
+export function assertAdoptedSchedules(route: Route) {
+  for (const kind of ['quiz', 'pelican'] as const) {
+    if (!followsSchedule(route, kind)) continue
+    const current = route.configs[kind]
+    const fields = kind === 'quiz'
+      ? [['quizFreq', 'freq']]
+      : [['pelicanFreq', 'freq'], ['time', 'at_time'], ['days', 'week_days']]
+    const changed = fields.some(([valueKey, configKey]) =>
+      String(route.values[valueKey as keyof Values]) !== String(current?.[configKey] ?? ''),
+    )
+    if (changed) throw Error(`${kind === 'quiz' ? '题库' : '鹈鹕'}跟随${deepSource(route, kind) === 'channel' ? '渠道' : '模型'}排程，频率、星期和时间不可单独修改`)
+  }
+}
+
 function config(route: Route, kind: Deep): Config {
   const v = route.values,
     old = route.configs[kind]
-  if (kind === 'quiz')
-    return {
-      ...old,
-      follow: old?.follow ?? 'independent',
-      tier: v.tier,
-      threshold: old?.threshold ?? 80,
-      freq: v.quizFreq,
-      week_days: old?.week_days ?? '1',
-      at_time: old?.at_time ?? '18:00',
-      ids: old?.ids ?? null,
-    }
-  return {
-    source: old?.source ?? 'independent',
-    freq: v.pelicanFreq,
-    at_time: v.time,
-    week_days: v.days,
-  }
+  const draft = kind === 'quiz'
+    ? {
+        ...old,
+        follow: old?.follow ?? 'independent',
+        tier: v.tier,
+        threshold: old?.threshold ?? 80,
+        freq: v.quizFreq,
+        week_days: old?.week_days ?? '1',
+        at_time: old?.at_time ?? '18:00',
+        ids: old?.ids ?? null,
+      }
+    : {
+        source: old?.source ?? 'independent',
+        freq: v.pelicanFreq,
+        at_time: v.time,
+        week_days: v.days,
+      }
+  return deepConfigForRequest(kind, draft)
 }
 export function requests(route: Route, kind: Deep) {
   if (
@@ -232,6 +263,7 @@ async function catalog(channel: string) {
 }
 export async function prepare(route: Route, prices = new Map<string, Model[]>()) {
   if (route.model && route.target) await loadRoute(route)
+  assertAdoptedSchedules(route)
   if (
     !route.values.enabled &&
     (['quiz', 'pelican'] as const).some((kind) => route.values[kind] && changed(route, kind))
@@ -251,6 +283,7 @@ export async function prepare(route: Route, prices = new Map<string, Model[]>())
 }
 export async function saveRoute(route: Route) {
   if (!route.loaded) throw Error('深度配置未加载')
+  assertAdoptedSchedules(route)
   const find = async () =>
     (await fetchChannelProbeTargets()).find(
       (t) =>
@@ -305,16 +338,30 @@ export async function saveRoute(route: Route) {
       !matches(current,desired)
     ) {
       const approved = route.quotes[kind] ?? (await quote(route, kind))
+      const approvedConfig = deepConfigForRequest(kind, approved.config)
       await apiClient.put(
         url(route, kind),
         kind === 'quiz'
-          ? { config: approved.config, fingerprint: approved.fingerprint }
-          : { config: approved.config, quote: approved },
+          ? { config: approvedConfig, fingerprint: approved.fingerprint }
+          : { config: approvedConfig, quote: { ...approved, config: approvedConfig } },
       )
       route.configs[kind] = approved.config
     } else route.configs[kind] = current
     route.completed.add(kind)
   }
-  route.done = true
+  route.base = { ...route.values }
+  route.completed.clear()
+  route.enroll = false
+  route.quotes = {}
+  route.done = false
+  if (route.target) Object.assign(route.target, {
+    enabled: route.values.enabled,
+    freq: route.values.freq,
+    interval_n: route.values.interval_n,
+    offset_minutes: route.values.offset_minutes,
+    at_time: route.values.at_time,
+    week_days: route.values.week_days,
+    probe_message: route.values.probe_message,
+  })
   route.message = '已保存'
 }

@@ -4,6 +4,40 @@ use crate::{AppState, GatewayError};
 use aether_data_contracts::repository::channel_probe::{ChannelProbeTrigger, PelicanChange};
 use serde_json::Value;
 
+pub(crate) const FOLLOWED_SCHEDULE_FIELDS: [&str; 5] = [
+    "freq",
+    "at_time",
+    "week_days",
+    "interval_n",
+    "offset_minutes",
+];
+
+pub(crate) fn adopt_followed_schedule(
+    config: &mut Value,
+    draft: &Value,
+    schedule: &Value,
+    source: &str,
+) -> Result<(), String> {
+    let source_label = match source {
+        "channel" => "渠道",
+        "model" => "模型",
+        _ => "跟随",
+    };
+    for field in FOLLOWED_SCHEDULE_FIELDS {
+        if let Some(submitted) = draft.get(field) {
+            if schedule.get(field) != Some(submitted) {
+                return Err(format!(
+                    "跟随{source_label}排程，{field} 必须与有效排程一致"
+                ));
+            }
+        }
+        if let Some(value) = schedule.get(field) {
+            config[field] = value.clone();
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn effective(
     state: &Value,
     config: &Value,

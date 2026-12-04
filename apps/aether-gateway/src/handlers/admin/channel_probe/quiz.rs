@@ -70,21 +70,19 @@ pub(super) async fn handle(
     let mut config = json!({"source":"independent","freq":draft["freq"],"at_time":draft["at_time"],"week_days":draft["week_days"],"interval_n":1,"version":BANK.version,"tier":draft["tier"],"threshold":draft["threshold"],"ids":if draft["tier"]=="custom" {draft["ids"].clone()} else {Value::Null}});
     let source = draft["follow"].as_str().unwrap_or("independent");
     config["follow"] = source.into();
+    let mut effective_schedule = config.clone();
     if source != "independent" {
         let schedule = quiz::followed_schedule(app, id, source).await?;
         if schedule.is_null() {
             return Ok(build_error(StatusCode::BAD_REQUEST, "所选排程不可用"));
         }
-        for key in [
-            "freq",
-            "at_time",
-            "week_days",
-            "offset_minutes",
-            "interval_n",
-        ] {
-            config[key] = schedule[key].clone();
+        if let Err(reason) =
+            pelican_schedule::adopt_followed_schedule(&mut config, draft, &schedule, source)
+        {
+            return Ok(build_error(StatusCode::BAD_REQUEST, &reason));
         }
-        config["approved_schedule"] = schedule;
+        config["approved_schedule"] = schedule.clone();
+        effective_schedule = schedule;
     }
     if !matches!(draft["threshold"].as_u64(), Some(1..=100)) {
         return Ok(build_error(StatusCode::BAD_REQUEST, "阈值应为 1 到 100"));
@@ -108,6 +106,8 @@ pub(super) async fn handle(
         super::pelican::estimated_cost(state, &identity, requests, input_tokens, output_tokens)
             .await?;
     let mut quote = json!({"target":identity,"config":config,"frequency":cadence.describe(),"requests":requests,"monthly_requests":monthly_runs * requests as f64,"unit_usd":fee,"monthly_usd":fee.map(|value|value*monthly_runs),"input_budget":input_tokens,"output_budget":output_tokens});
+    quote["schedule_source"] = source.into();
+    quote["effective_schedule"] = effective_schedule.clone();
     let fingerprint = format!(
         "{:x}",
         Sha256::digest(
@@ -161,5 +161,8 @@ pub(super) async fn handle(
             return Ok(build_error(StatusCode::CONFLICT, "模型设置已变化"));
         }
     }
-    Ok(Json(json!({"ok":true})).into_response())
+    Ok(
+        Json(json!({"ok":true,"schedule_source":source,"effective_schedule":effective_schedule}))
+            .into_response(),
+    )
 }

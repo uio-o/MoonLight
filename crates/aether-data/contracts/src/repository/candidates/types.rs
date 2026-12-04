@@ -1038,6 +1038,17 @@ fn sanitize_candidate_extra_data_object(
     }
     insert_candidate_i64(object, &mut sanitized, "priority_slot");
     insert_candidate_u64(object, &mut sanitized, "ranking_index");
+    if let Some(model) = object
+        .get("mapped_model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        sanitized.insert(
+            "mapped_model".to_string(),
+            serde_json::Value::String(limit_candidate_diagnostic_text(model.to_string())),
+        );
+    }
 
     insert_candidate_known_string(object, &mut sanitized, "phase", sanitize_candidate_phase);
     for field in [
@@ -2010,11 +2021,13 @@ mod tests {
 
     use super::{
         derive_request_candidate_final_status, request_candidate_lifecycle_would_regress,
-        sanitize_request_candidate_error_type, sanitize_request_candidate_skip_reason,
-        RequestCandidateFinalStatus, RequestCandidateStatus, StoredRequestCandidate,
-        UpsertRequestCandidateRecord, REQUEST_CANDIDATE_ERROR_TYPES,
-        REQUEST_CANDIDATE_ERROR_TYPE_ALIASES, REQUEST_CANDIDATE_SKIP_REASONS,
-        UNCLASSIFIED_CANDIDATE_ERROR_TYPE, UNCLASSIFIED_CANDIDATE_SKIP_REASON,
+        sanitize_request_candidate_error_type,
+        sanitize_request_candidate_extra_data_for_persistence,
+        sanitize_request_candidate_skip_reason, RequestCandidateFinalStatus,
+        RequestCandidateStatus, StoredRequestCandidate, UpsertRequestCandidateRecord,
+        REQUEST_CANDIDATE_ERROR_TYPES, REQUEST_CANDIDATE_ERROR_TYPE_ALIASES,
+        REQUEST_CANDIDATE_SKIP_REASONS, UNCLASSIFIED_CANDIDATE_ERROR_TYPE,
+        UNCLASSIFIED_CANDIDATE_SKIP_REASON,
     };
 
     fn candidate(
@@ -2175,6 +2188,29 @@ mod tests {
         record.request_id = "request-1".to_string();
         record.key_id = Some("key\0poison".to_string());
         assert!(record.validate().is_err());
+    }
+
+    #[test]
+    fn candidate_persistence_preserves_non_blank_mapped_model_evidence() {
+        let sanitized = sanitize_request_candidate_extra_data_for_persistence(Some(json!({
+            "mapped_model": "  upstream-model  ",
+            "selected_provider_model_name": "not-the-persisted-convention"
+        })));
+        assert_eq!(sanitized, Some(json!({ "mapped_model": "upstream-model" })));
+
+        for value in [
+            serde_json::Value::Null,
+            json!("   "),
+            json!(42),
+            json!({ "name": "nested-model" }),
+        ] {
+            assert_eq!(
+                sanitize_request_candidate_extra_data_for_persistence(Some(json!({
+                    "mapped_model": value
+                }))),
+                None
+            );
+        }
     }
 
     #[test]

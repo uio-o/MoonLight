@@ -682,6 +682,13 @@ jobs:
           AETHER_TEST_DATABASE_URL: postgres://aether:aether@127.0.0.1:5432/aether_test
         run: cargo test -p aether-data-postgres live_payment_callback --lib -- --ignored --nocapture
 
+      - name: Run Postgres traffic health attribution regression
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          AETHER_TEST_DATABASE_URL: postgres://aether:aether@127.0.0.1:5432/aether_test
+        run: cargo test -p aether-data-postgres --test traffic_health -- --ignored --nocapture
+
       - name: Run Postgres batch wallet deduction regression
         env:
           RUSTC_WRAPPER: sccache

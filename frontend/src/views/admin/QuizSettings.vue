@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import apiClient from '@/api/client'
+import { deepConfigForRequest } from './deepProbeConfig'
 
 interface Config { follow: string; tier: string; threshold: number; freq: string; at_time: string; week_days: string; ids: string[] | null; version?: string }
 interface Detail { version: string; tier: string; ids: string[] | null; threshold: number; planned: number; correct: number; wrong: number; invalid: number; failed: number; rate_limited: number; timeout: number; score: number | null; questions: {id:string; status:string; answer:string|null; expected:string}[] }
@@ -62,12 +63,12 @@ async function perform(action:()=>Promise<void>) {
 }
 onMounted(()=>perform(load))
 function review(mode:'save'|'run') {
-  return perform(async()=>{intent.value=mode;quote.value=(await apiClient.post<Quote>(`${endpoint}/quote`,{config:mode==='run'?snapshot.value?.config:draft.value,intent:mode})).data})
+  return perform(async()=>{intent.value=mode;quote.value=(await apiClient.post<Quote>(`${endpoint}/quote`,{config:deepConfigForRequest('quiz',mode==='run'?snapshot.value?.config:draft.value),intent:mode})).data})
 }
 function confirm() {
   return perform(async()=>{
     if(!quote.value) return
-    const payload={config:quote.value.config,fingerprint:quote.value.fingerprint}
+    const payload={config:deepConfigForRequest('quiz',quote.value.config),fingerprint:quote.value.fingerprint}
     if(intent.value==='run') await apiClient.post(`${endpoint}/run`,payload,{timeout:0})
     else await apiClient.put(endpoint,payload)
     quote.value=undefined;editing.value=false;await load()

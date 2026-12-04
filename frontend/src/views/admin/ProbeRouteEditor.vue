@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { alias, endpoint, loadRoute, scopeKey, type Route, type Values } from './probeRoutes'
+import { alias, deepSource, endpoint, followsSchedule, loadRoute, scopeKey, type Route, type Values } from './probeRoutes'
 const props = defineProps<{ routes: Route[]; initial?: string }>()
 const emit = defineEmits<{ selection: [ids: string[]] }>()
 const selection = ref<string[]>([]),
@@ -111,6 +111,13 @@ const fields: {
   },
 ]
 const label = (r: Route) => `${alias(r.scope)  } / ${  endpoint(r.scope)}`
+const locked = (field: keyof Values) => field === 'quizFreq'
+  ? selected.value.some(route => followsSchedule(route, 'quiz'))
+  : ['pelicanFreq', 'days', 'time'].includes(field) && selected.value.some(route => followsSchedule(route, 'pelican'))
+const followed = computed(() => selected.value.flatMap(route => (['quiz', 'pelican'] as const).flatMap(kind => {
+  const source = deepSource(route, kind)
+  return followsSchedule(route, kind) ? [`${alias(route.scope)} / ${endpoint(route.scope)} · ${kind === 'quiz' ? '题库' : '鹈鹕'}跟随${source === 'channel' ? '渠道' : '模型'}连通排程`] : []
+})))
 </script>
 
 <template>
@@ -127,7 +134,8 @@ const label = (r: Route) => `${alias(r.scope)  } / ${  endpoint(r.scope)}`
       }}<template v-if="selected.length > 1"> · 统一应用至所选路线，仅保存手动修改的字段</template>
     </p>
     <p v-if="loading">正在读取设置…</p>
-    <button v-else-if="error" type="button" @click="load">{{ error }}</button>
+    <div v-if="followed.length" class="notice"><b>深检排程由连通检测决定</b><p v-for="item in followed" :key="item">{{ item }}</p><p>频率、星期和时间已禁用；请修改对应的连通检测排程。</p></div>
+    <button v-if="error" type="button" @click="load">{{ error }}</button>
     <fieldset v-else-if="selected.length" class="form-grid">
       <label v-if="initial"
         >连通检测<select :value="value('enabled')" @change="update('enabled', $event)">
@@ -143,7 +151,7 @@ const label = (r: Route) => `${alias(r.scope)  } / ${  endpoint(r.scope)}`
             (routes[0].model || field.key === 'freq')
           "
           >{{ field.label }}
-          <select :aria-label="field.label" :value="value(field.key)" @change="update(field.key, $event)">
+          <select :aria-label="field.label" :disabled="locked(field.key)" :value="value(field.key)" @change="update(field.key, $event)">
             <option v-if="!value(field.key)" value="" disabled>各端点不同</option>
             <option v-if="field.key === 'tier' && value('tier') === 'custom'" value="custom">
               自定义题库
@@ -178,7 +186,7 @@ const label = (r: Route) => `${alias(r.scope)  } / ${  endpoint(r.scope)}`
           @input="update('probe_message', $event)"
       /></label>
       <label v-if="selected.some((r) => r.values.pelican && r.values.pelicanFreq === 'week')"
-        >鹈鹕执行日<select :value="value('days')" @change="update('days', $event)">
+        >鹈鹕执行日<select :disabled="locked('days')" :value="value('days')" @change="update('days', $event)">
           <option v-if="!value('days')" disabled value="">各端点不同</option>
           <option v-for="day in 7" :key="day" :value="String(day)">
             星期{{ '一二三四五六日'[day - 1] }}
@@ -187,7 +195,7 @@ const label = (r: Route) => `${alias(r.scope)  } / ${  endpoint(r.scope)}`
       >
       <label v-if="selected.some((r) => r.values.pelican)"
         >鹈鹕时间 <small v-if="!value('time')">各端点不同</small
-        ><input type="time" :value="value('time')" @input="update('time', $event)"
+        ><input type="time" :disabled="locked('time')" :value="value('time')" @input="update('time', $event)"
       /></label>
     </fieldset>
   </section>

@@ -42,13 +42,13 @@ describe('channel probe dashboard', () => {
     const targets = [paused, { ...channel, model_name: null }]
     await mount(targets)
     let interrupt = true
-    const quiz = { ids: ['q1'], threshold: 85, follow: 'model', tier: 'custom' }
+    const quiz = { ids: ['q1'], threshold: 85, follow: 'model', freq: 'day', tier: 'custom' }
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/candidates')) return { data: { candidates: [] } }
       if (url.endsWith('/quiz')) return { data: { config: quiz } }
       if (url.endsWith('/pelican')) {
         if (interrupt) { interrupt = false; throw Error('fixture read failed') }
-        return { data: { config: { source: 'model', paused: false } } }
+        return { data: { config: { source: 'channel', freq: 'week', at_time: '09:30', week_days: '2', paused: false } } }
       }
       return { data: { targets, totals, notes: [], generated_at_unix_secs: 1000 } }
     })
@@ -87,6 +87,21 @@ describe('channel probe dashboard', () => {
     expect(http.put).not.toHaveBeenCalled()
     expect(http.post).not.toHaveBeenCalled()
     expect(http.get.mock.calls.filter(([url]) => url.endsWith('/quiz'))).toHaveLength(1)
+    expect(dialog.textContent).toContain('题库跟随模型连通排程')
+    expect(dialog.textContent).toContain('鹈鹕跟随渠道连通排程')
+    expect(dialog.querySelector<HTMLSelectElement>('select[aria-label="题库间隔"]')?.disabled).toBe(true)
+    expect(dialog.querySelector<HTMLSelectElement>('select[aria-label="鹈鹕周期"]')?.disabled).toBe(true)
+    expect(dialog.querySelector<HTMLInputElement>('input[type=time]:last-of-type')?.disabled).toBe(true)
+    interval.value = '5'
+    interval.dispatchEvent(new Event('input'))
+    await flush()
+    const secondSave = [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === '保存更改') as HTMLButtonElement
+    expect(secondSave.disabled).toBe(false)
+    await pressIn('取消 / 关闭')
+    expect(dialog.textContent).toContain('有未保存的更改')
+    await pressIn('继续编辑')
+    await pressIn('保存更改')
+    expect(http.patch).toHaveBeenLastCalledWith('/api/admin/channel-probe/targets/model', { interval_n: 5 })
     await pressIn('取消 / 关闭')
     await flush()
     expect(root.querySelector('[role=dialog]')).toBeNull()
@@ -323,6 +338,30 @@ describe('channel probe dashboard', () => {
     await click('.model-detail .actions button')
     expect(confirmMock).not.toHaveBeenCalled()
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/targets/model/run')
+  })
+  it('keeps a fresh baseline after an inline save and preserves later drafts across disclosure toggles', async () => {
+    await mount([model, channel])
+    await click('.ch-summary')
+    await click('.settings-button')
+    http.patch.mockImplementation(async (_url, patch) => ({ data: { ...model, ...patch } }))
+    const interval = () => root.querySelector<HTMLInputElement>('.inline-settings input[type=number]')!
+    interval().value = '7'
+    interval().dispatchEvent(new Event('input'))
+    await flush()
+    await click('.inline-settings .save-area button')
+    expect(root.querySelector('.inline-settings')?.textContent).toContain('确认上游请求与费用')
+    await click('.inline-settings .review-card button')
+    expect(http.patch).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/targets/model', { interval_n: 7 })
+    interval().value = '8'
+    interval().dispatchEvent(new Event('input'))
+    await flush()
+    await click('.settings-button')
+    await click('.settings-button')
+    expect(interval().value).toBe('8')
+    expect((root.querySelector('.inline-settings .save-area button') as HTMLButtonElement).disabled).toBe(false)
+    await click('.inline-settings .save-area button')
+    await click('.inline-settings .review-card button')
+    expect(http.patch).toHaveBeenLastCalledWith('/api/admin/channel-probe/targets/model', { interval_n: 8 })
   })
   it.each(['model','channel'])('edits a paused %s in the row and confirms only billable activations', async kind=>{
     const targets=[{ ...channel,model_name:null,enabled:false },{ ...model,enabled:false }]

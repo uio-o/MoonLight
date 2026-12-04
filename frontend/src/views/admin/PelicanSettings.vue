@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import apiClient from '@/api/client'
+import { deepConfigForRequest } from './deepProbeConfig'
 
 interface Config { source: string; freq: string; at_time: string; week_days: string; paused?: boolean }
 interface State { requires_confirmation?: boolean; config: Config | null; enabled: boolean; model: string; channel: string; endpoint: string; key: string }
@@ -32,14 +33,14 @@ async function load() {
 function review(action: 'run' | 'save') {
   return perform(async () => {
     intent.value = action
-    const config = action === 'run' ? state.value?.config : draft.value
+    const config = deepConfigForRequest('pelican', action === 'run' ? state.value?.config : draft.value)
     quote.value = (await apiClient.post<Quote>(`${url.value}/quote`, { config })).data
   })
 }
 function confirm() {
   return perform(async () => {
     if (!quote.value) return
-    const payload = { config: quote.value.config, quote: quote.value }
+    const payload = { config: deepConfigForRequest('pelican', quote.value.config), quote: { ...quote.value, config: deepConfigForRequest('pelican', quote.value.config) } }
     quote.value = undefined
     if (intent.value === 'run') await apiClient.post(`${url.value}/run`, payload)
     else await apiClient.put(url.value, payload)

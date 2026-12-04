@@ -116,13 +116,33 @@ pub(super) async fn handle(
         return Ok(Json(json!({"enabled":false})).into_response());
     }
     let draft = &input["config"];
+    let source = draft["source"].as_str().unwrap_or("independent");
     let mut config = json!({"source":draft["source"],"freq":draft["freq"],"interval_n":1,"week_days":draft["week_days"],"at_time":draft["at_time"],"paused":false});
+    let mut effective_schedule = config.clone();
+    if source != "independent" {
+        let schedule = match source {
+            "channel" => &snapshot["channel_schedule"],
+            "model" => &snapshot["model_schedule"],
+            _ => return Ok(build_error(StatusCode::BAD_REQUEST, "未知排程来源")),
+        };
+        if schedule.is_null() {
+            return Ok(build_error(StatusCode::BAD_REQUEST, "所选排程不可用"));
+        }
+        if let Err(reason) =
+            pelican_schedule::adopt_followed_schedule(&mut config, draft, schedule, source)
+        {
+            return Ok(build_error(StatusCode::BAD_REQUEST, &reason));
+        }
+        effective_schedule = schedule.clone();
+    }
     let (cadence, monthly_runs) = match pelican_schedule::effective(&snapshot, &config) {
         Ok(result) => result,
         Err(reason) => return Ok(build_error(StatusCode::BAD_REQUEST, reason)),
     };
     let unit = estimated_cost(state, &snapshot, 1, PROMPT.len(), OUTPUT_TOKENS).await?;
-    let quote = json!({"target":snapshot,"config":config,"frequency":cadence.describe(),"monthly_runs":monthly_runs,"unit_usd":unit,"monthly_usd":unit.map(|price|price*monthly_runs),"input_token_budget":PROMPT.len(),"output_token_budget":OUTPUT_TOKENS});
+    let mut quote = json!({"target":snapshot,"config":config,"frequency":cadence.describe(),"monthly_runs":monthly_runs,"unit_usd":unit,"monthly_usd":unit.map(|price|price*monthly_runs),"input_token_budget":PROMPT.len(),"output_token_budget":OUTPUT_TOKENS});
+    quote["schedule_source"] = source.into();
+    quote["effective_schedule"] = effective_schedule.clone();
     use sha2::{Digest, Sha256};
     let fingerprint = format!("{:x}", Sha256::digest(quote.to_string().as_bytes()));
     if kind == "pelican_quote" {
@@ -163,5 +183,8 @@ pub(super) async fn handle(
             return Ok(build_error(StatusCode::CONFLICT, "设置已变化，请重新确认"));
         }
     }
-    Ok(Json(json!({"ok":true})).into_response())
+    Ok(
+        Json(json!({"ok":true,"schedule_source":source,"effective_schedule":effective_schedule}))
+            .into_response(),
+    )
 }

@@ -9,7 +9,7 @@ import {
   type ChannelProbeCandidate,
   type ChannelProbeTargetView as Target,
 } from '@/api/channel-probe'
-import { alias, changed, endpoint, loadRoute, newRoute, scopeKey, scopeOf, type Route } from './probeRoutes'
+import { alias, changed, endpoint, hasChanges, loadRoute, newRoute, scopeKey, scopeOf, type Route } from './probeRoutes'
 import ProbeRouteEditor from './ProbeRouteEditor.vue'
 import ProbeRouteSave from './ProbeRouteSave.vue'
 const props = defineProps<{
@@ -34,21 +34,15 @@ const loadedOnce = ref(false)
 const leaveWarning = ref(false)
 const warningBox = ref<HTMLElement>()
 const saveMode = ref<'edit' | 'review' | 'result'>('edit')
-const failedRoutes = computed(() => routes.value.filter(route => !route.done && route.message.startsWith('保存失败')))
+const failedRoutes = computed(() => routes.value.filter(route => route.message.startsWith('保存失败')))
 const identity = (route: Route) => JSON.stringify([scopeKey(route.scope), route.model])
 const active = computed(() => routes.value.find((route) => identity(route) === selected.value))
 const incomplete = computed(
   () => loading.value || !!error.value || routes.value.some((route) => !route.loaded),
 )
-const pending = computed(() =>
-  routes.value.filter(route =>
-    route.enroll || Object.keys(route.base).some(key =>
-      route.base[key as keyof Route['base']] !== route.values[key as keyof Route['values']],
-    ),
-  ),
-)
+const pending = computed(() => routes.value.filter(hasChanges))
 
-const unsaved = computed(() => pending.value.filter(route => !route.done))
+const unsaved = computed(() => pending.value)
 const choices = computed(() =>
   options.value
     .flatMap((scope) =>

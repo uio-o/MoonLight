@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { alias, endpoint, prepare, requests, saveRoute, connectionRequests, type Route } from './probeRoutes'
+import { alias, endpoint, prepare, requests, saveRoute, connectionRequests, hasChanges, type Route } from './probeRoutes'
 const props = defineProps<{ routes: Route[]; blocked?: boolean; reviewAll?: boolean; footerControlled?: boolean }>()
 const emit = defineEmits<{ lock: [value: boolean]; saved: []; mode: ['edit' | 'review' | 'result'] }>()
 const mode = ref<'edit' | 'review' | 'result'>('edit'),
   busy = ref(false),
   error = ref('')
-const pending = computed(() => props.routes.filter((route) => !route.done))
+const pending = computed(() => props.routes.filter(hasChanges))
 const totals = computed(() =>
   pending.value.reduce(
     (sum, route) => ({

@@ -1689,6 +1689,13 @@ where
         }
         None => serde_json::Map::new(),
     };
+    let mapped_model = candidate.candidate.selected_provider_model_name.trim();
+    if !mapped_model.is_empty() {
+        object.insert(
+            "mapped_model".to_string(),
+            Value::String(mapped_model.to_string()),
+        );
+    }
     object.insert("dispatch_ref".to_string(), dispatch_ref);
     Some(Value::Object(object))
 }
@@ -2284,6 +2291,18 @@ mod tests {
 
     fn no_extra_data(_: &EligibleLocalExecutionCandidate) -> Option<Value> {
         None
+    }
+
+    #[test]
+    fn available_candidate_extra_data_uses_selected_provider_model_evidence() {
+        let mut candidate = sample_eligible("key-1", None);
+        candidate.candidate.selected_provider_model_name = "  upstream-model  ".to_string();
+
+        let extra_data =
+            available_candidate_extra_data_with_dispatch_ref(&candidate, &no_extra_data)
+                .expect("available candidate extra data should build");
+
+        assert_eq!(extra_data["mapped_model"], json!("upstream-model"));
     }
 
     fn identity_skipped_candidate(
