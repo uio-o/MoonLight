@@ -5,7 +5,7 @@ import PelicanSettings from './PelicanSettings.vue'
 import QuizSettings from './QuizSettings.vue'
 import ChannelProbeModelSettings from './ChannelProbeModelSettings.vue'
 import ProbeSettingsToggle from './ProbeSettingsToggle.vue'
-import { alias, endpoint, scopeOf, sampleRate } from './probeRoutes'
+import { alias, endpoint, scopeOf, sampleRate, type Route } from './probeRoutes'
 import type { ChannelProbeCandidate } from '@/api/channel-probe'
 import { computed, reactive, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
@@ -44,6 +44,8 @@ const search = ref('')
 const archived = ref(false)
 const editingChannel = ref('')
 const historyOpen = ref(false)
+const scopeDrafts = reactive(new Map<string, Route[]>())
+const draftKey = (channel: string) => JSON.stringify([channel, archived.value])
 const initialTarget = new URLSearchParams(window.location.search).get('target_id') ?? ''
 watch(() => props.targets, targets => {
   const target = targets.find(item => item.id === initialTarget)
@@ -228,7 +230,7 @@ function selectedTitle(target: Target) {
         <ChevronDown class="chevron" aria-hidden="true" />
       </button>
       <div class="scope-search"><button @click="historyOpen=archived; editingChannel = group.key">{{ archived ? '查看归档历史' : '编辑检测范围' }}</button><button v-if="!archived" @click="historyOpen=true; editingChannel=group.key">查看历史</button></div>
-      <ProbeScopeEditor v-if="editingChannel===group.key" :open="true" :key="group.key+archived+historyOpen" :start-history="historyOpen" :targets="group.targets" :all-targets="targets" :initial="initialTarget" @close="editingChannel=''" @saved="emit('saved')" />
+      <ProbeScopeEditor v-if="editingChannel===group.key" :open="true" :key="group.key+archived+historyOpen" :draft="scopeDrafts.get(draftKey(group.key))" :start-history="historyOpen" :targets="group.targets" :all-targets="targets" :initial="initialTarget" @preserve="scopeDrafts.set(draftKey(group.key), $event)" @discard="scopeDrafts.delete(draftKey(group.key))" @close="editingChannel=''" @saved="emit('saved')" />
       <div v-if="!archived && group.channels.length" class="channel-scopes">
         <div class="route-tabs"><button v-for="target in group.channels" :key="target.id" type="button" :aria-pressed="chosen(group.channels).id===target.id" @click="active.set(rowKey(target),target.id)">{{scopeLabel(target)}} · {{ target.enabled ? status(target.last_status) : '未启用' }}</button></div>
         <HistoryStrip :target="chosen(group.channels)" />

@@ -15,13 +15,14 @@ import ProbeRouteSave from './ProbeRouteSave.vue'
 const props = defineProps<{
   targets: Target[]
   allTargets: Target[]
+  draft?: Route[]
   initial?: string
   startHistory?: boolean
   open: boolean
 }>()
-const emit = defineEmits<{ saved: []; close: []; 'update:open': [value: boolean] }>()
+const emit = defineEmits<{ saved: []; close: []; preserve: [Route[]]; discard: []; 'update:open': [value: boolean] }>()
 const saveArea = ref<{ review: () => Promise<void>; execute: () => Promise<void>; cancel: () => void }>()
-const routes = ref<Route[]>([]),
+const routes = ref<Route[]>(props.draft ? [...props.draft] : []),
   options = ref<ChannelProbeCandidate[]>([]),
   selected = ref(''),
   addition = ref('')
@@ -33,9 +34,11 @@ const error = ref(''),
 const loadedOnce = ref(false)
 const leaveWarning = ref(false)
 const warningBox = ref<HTMLElement>()
-const saveMode = ref<'edit' | 'review' | 'result'>('edit')
+const saveMode = ref<'edit' | 'review' | 'result'>(props.draft?.some(route => route.message.startsWith('保存失败')) ? 'result' : 'edit')
 const failedRoutes = computed(() => routes.value.filter(route => route.message.startsWith('保存失败')))
 const identity = (route: Route) => JSON.stringify([scopeKey(route.scope), route.model])
+const retryIds = ref<string[]>([])
+const retryRoutes = computed(() => routes.value.filter(route => retryIds.value.includes(identity(route))))
 const active = computed(() => routes.value.find((route) => identity(route) === selected.value))
 const incomplete = computed(
   () => loading.value || !!error.value || routes.value.some((route) => !route.loaded),
@@ -61,10 +64,12 @@ async function read() {
   loading.value = true
   error.value = ''
   try {
-    if (!routes.value.length) {
+    if (!options.value.length) {
       options.value = (await fetchChannelProbeCandidates()).filter(
         (scope) => scope.channel_id === props.targets[0].channel_id,
       )
+    }
+    if (!routes.value.length) {
       routes.value = props.targets.map((target) =>
         newRoute(scopeOf(target, options.value), target.model_name, props.targets, false),
       )
@@ -74,6 +79,8 @@ async function read() {
       if (props.startHistory) await showHistory()
     }
     await Promise.allSettled(routes.value.map(loadRoute))
+    if (!selected.value && routes.value.length)
+      selected.value = identity(routes.value.find(route => route.message.startsWith('保存失败')) ?? routes.value[0])
   } catch {
     error.value = '无法读取渠道范围'
   } finally {
@@ -132,8 +139,19 @@ async function archive() {
 function frequencyUnit(value: string) {
   return ({ hour: '小时', min: '分钟', day: '天', week: '周' } as Record<string, string>)[value] ?? value
 }
+async function review() {
+  retryIds.value = saveMode.value === 'result' && failedRoutes.value.length
+    ? failedRoutes.value.map(identity)
+    : []
+  await saveArea.value?.review()
+}
+async function execute() {
+  await saveArea.value?.execute()
+}
 function saved() {
   leaveWarning.value = false
+  if (!failedRoutes.value.length) retryIds.value = []
+  if (!pending.value.length) emit('discard')
   emit('saved')
 }
 function requestClose() {
@@ -146,18 +164,21 @@ function discard() {
   leaveWarning.value = false
   close()
 }
-function close() {
+function preserveFailedDraft() {
+  leaveWarning.value = false
+  close(true)
+}
+function close(preserve = false) {
   loadedOnce.value = false
+  if (preserve) emit('preserve', [...routes.value])
+  else {
+    routes.value = []
+    saveMode.value = 'edit'
+    leaveWarning.value = false
+    emit('discard')
+  }
   emit('update:open', false)
   emit('close')
-  nextTick(() => {
-    if (!props.open) {
-      loadedOnce.value = false
-      routes.value = []
-      saveMode.value = 'edit'
-      leaveWarning.value = false
-    }
-  })
 }
 
 </script>
@@ -198,14 +219,14 @@ function close() {
         <fieldset v-if="active.loaded && !active.target?.archived" :disabled="locked"><ProbeRouteEditor :key="identity(active)" :routes="routes.filter(route => route.loaded && !route.target?.archived && route.model === active?.model)" :initial="scopeKey(active.scope)" /></fieldset>
       </template>
       <div v-if="pending.length" class="notice"><b>本次更改</b><p v-for="route in pending" :key="identity(route)">{{ title(route) }} · {{ route.enroll ? '新增' : route.activate ? '恢复' : route.base.enabled && !route.values.enabled ? '暂停' : '调整' }} · 间隔 {{ route.base.interval_n }} → {{ route.values.interval_n }} {{ frequencyUnit(route.values.freq) }}<template v-if="changed(route,'quiz')"> · 修改题库</template><template v-if="changed(route,'pelican')"> · 修改鹈鹕</template></p></div>
-      <div v-if="leaveWarning" ref="warningBox" class="notice warning" role="alert"><b>{{ saveMode === 'result' && failedRoutes.length ? '还有路线未保存成功' : '有未保存的更改' }}</b><p>{{ saveMode === 'result' && failedRoutes.length ? '请重试失败路线，或放弃尚未保存的更改。' : '关闭将舍弃当前草稿和未确认的费用。' }}</p><button @click="discard">放弃更改并关闭</button><button @click="leaveWarning = false">继续编辑</button></div>
-      <ProbeRouteSave ref="saveArea" footer-controlled :routes="pending" :review-all="true" :blocked="incomplete || confirming" @mode="saveMode = $event" @lock="locked = $event" @saved="saved" />
+      <div v-if="leaveWarning" ref="warningBox" class="notice warning" role="alert"><b>{{ saveMode === 'result' && failedRoutes.length ? '还有路线未保存成功' : '有未保存的更改' }}</b><p>{{ saveMode === 'result' && failedRoutes.length ? '请重试失败路线，或放弃尚未保存的更改。' : '关闭将舍弃当前草稿和未确认的费用。' }}</p><button @click="discard">放弃更改并关闭</button><button v-if="saveMode === 'result' && failedRoutes.length" @click="preserveFailedDraft">关闭并保留</button><button @click="leaveWarning = false">继续编辑</button></div>
+      <ProbeRouteSave ref="saveArea" footer-controlled :routes="retryIds.length ? retryRoutes : pending" :initial-mode="saveMode" :review-all="true" :blocked="incomplete || confirming" @mode="saveMode = $event" @lock="locked = $event" @saved="saved" />
       <button v-if="!pending.length" disabled>保存</button>
     </section>
     <template #footer>
       <button class="secondary" :disabled="locked" @click="requestClose">取消 / 关闭</button>
       <button v-if="leaveWarning" class="danger" :disabled="locked" @click="discard">放弃更改</button>
-      <button v-else class="primary" :disabled="incomplete || locked || confirming || !unsaved.length" @click="saveMode === 'review' ? saveArea?.execute() : saveArea?.review()">{{ saveMode === 'review' ? '确认费用并保存' : saveMode === 'result' && failedRoutes.length ? '重试失败路线' : !unsaved.length && pending.length ? '已保存' : '保存更改' }}</button>
+      <button v-else class="primary" :disabled="incomplete || locked || confirming || !unsaved.length" @click="saveMode === 'review' ? execute() : review()">{{ saveMode === 'review' ? '确认费用并保存' : saveMode === 'result' && failedRoutes.length ? '重试失败路线' : !unsaved.length && pending.length ? '已保存' : '保存更改' }}</button>
     </template>
 
   </Dialog>

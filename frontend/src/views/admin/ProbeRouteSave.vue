@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { alias, endpoint, prepare, requests, saveRoute, connectionRequests, hasChanges, type Route } from './probeRoutes'
-const props = defineProps<{ routes: Route[]; blocked?: boolean; reviewAll?: boolean; footerControlled?: boolean }>()
+const props = defineProps<{ routes: Route[]; blocked?: boolean; reviewAll?: boolean; footerControlled?: boolean; initialMode?: 'edit' | 'review' | 'result' }>()
 const emit = defineEmits<{ lock: [value: boolean]; saved: []; mode: ['edit' | 'review' | 'result'] }>()
-const mode = ref<'edit' | 'review' | 'result'>('edit'),
+const mode = ref<'edit' | 'review' | 'result'>(props.initialMode ?? 'edit'),
   busy = ref(false),
   error = ref('')
 const pending = computed(() => props.routes.filter(hasChanges))
