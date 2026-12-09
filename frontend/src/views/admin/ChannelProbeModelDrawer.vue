@@ -2,7 +2,7 @@
 import { useScrollLock } from '@vueuse/core'
 import { X } from 'lucide-vue-next'
 import { FocusScope } from 'radix-vue'
-import { useId } from 'vue'
+import { reactive, useId } from 'vue'
 import type { ChannelProbeTargetView as Target } from '@/api/channel-probe'
 import Button from '@/components/ui/button.vue'
 import Drawer from '@/components/ui/drawer/Drawer.vue'
@@ -19,6 +19,10 @@ defineProps<{
 const emit = defineEmits<{ close: []; select: [target: Target] }>()
 const { t } = useI18n()
 const titleId = useId()
+const pelicanRevisions = reactive(new Map<string, number>())
+function refreshPelicanHistory(targetId: string) {
+  pelicanRevisions.set(targetId, (pelicanRevisions.get(targetId) ?? 0) + 1)
+}
 useScrollLock(document.documentElement, true)
 </script>
 
@@ -73,10 +77,13 @@ useScrollLock(document.documentElement, true)
 
         <div :key="target.id" class="mt-4 space-y-4">
           <slot />
-          <div class="deep-probes space-y-1 border-t border-border pt-2 text-sm">
+          <div class="deep-probes space-y-4 border-t border-border pt-4 text-sm">
             <QuizSettings :key="String(target.enabled)" :target-id="target.id" :enabled="target.enabled" :expanded="true" />
-            <PelicanHistory :target-id="target.id" />
-            <PelicanSettings :key="String(target.enabled)" :target-id="target.id" :enabled="target.enabled" />
+            <section class="space-y-3 rounded-xl border border-border p-3 sm:p-4">
+              <h3 class="text-base font-semibold">{{ t('deepProbe.pelican') }}</h3>
+              <PelicanSettings :key="String(target.enabled)" :target-id="target.id" :enabled="target.enabled" @ran="refreshPelicanHistory" />
+              <PelicanHistory :target-id="target.id" :revision="pelicanRevisions.get(target.id)" />
+            </section>
           </div>
         </div>
       </div>
@@ -86,8 +93,17 @@ useScrollLock(document.documentElement, true)
 
 <style scoped>
 .drawer-content { overflow-wrap: anywhere; }
+.deep-probes :deep(.deep-probe-fields) { display: grid; gap: 0.75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.deep-probes :deep(.deep-probe-fields label) { display: grid; gap: 0.25rem; min-width: 0; }
+.deep-probes :deep(.deep-probe-fields :is(select, input)) {
+  width: 100%; min-width: 0; min-height: 44px; padding: 0.5rem;
+  border: 1px solid var(--border); border-radius: 0.5rem; background: var(--background);
+}
+.deep-probes :deep(:is(summary, select, input, a):focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+.deep-probes :deep(.deep-probe-notice) { padding: 0.65rem 0.75rem; border-radius: 0.5rem; background: var(--muted); }
 @media (max-width: 639px) {
   .deep-probes :deep(:is(button, summary, select, input:not([type='checkbox']))) { min-height: 44px; min-width: 44px; }
   .deep-probes :deep(:is(select, input:not([type='checkbox']))) { max-width: 100%; font-size: 16px; }
+  .deep-probes :deep(.deep-probe-fields) { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

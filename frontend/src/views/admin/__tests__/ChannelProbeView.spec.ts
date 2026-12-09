@@ -247,7 +247,7 @@ describe('channel probe dashboard', () => {
     const dialog = modelDrawer()
     const button = (label: string) => [...dialog.querySelectorAll('button')].find(node => node.textContent?.trim() === label)!
     expect(http.get.mock.calls.some(([url]) => url.includes('/runs'))).toBe(false)
-    http.get.mockResolvedValueOnce({ data: { runs: [{ id: 'run-123', created_at_unix_secs: 42, detail_json: { has_artwork: true } }] } })
+    http.get.mockResolvedValueOnce({ data: { runs: [{ id: 'run-123', created_at_unix_secs: Math.floor(Date.now() / 1000), detail_json: { has_artwork: true } }] } })
     button('鹈鹕作品历史').click()
     await flush()
     expect(http.get).toHaveBeenLastCalledWith('/api/admin/channel-probe/runs', { params: { target_id: 'model', kind: 'pelican', limit: '30' } })

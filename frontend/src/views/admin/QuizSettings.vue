@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import apiClient from '@/api/client'
+import Badge from '@/components/ui/badge.vue'
+import Button from '@/components/ui/button.vue'
+import { useI18n } from '@/i18n'
 import { deepConfigForRequest } from './deepProbeConfig'
+import DeepProbeQuote from './DeepProbeQuote.vue'
 
 interface Config { follow: string; tier: string; threshold: number; freq: string; at_time: string; week_days: string; ids: string[] | null; version?: string }
 interface Detail { version: string; tier: string; ids: string[] | null; threshold: number; planned: number; correct: number; wrong: number; invalid: number; failed: number; rate_limited: number; timeout: number; score: number | null; questions: {id:string; status:string; answer:string|null; expected:string}[] }
@@ -16,8 +20,19 @@ const intent = ref<'run'|'save'>('save')
 const editing = ref(false)
 const busy = ref(false)
 const error = ref('')
-const tiers: Record<string,string> = {quick:'快速 12 题',standard:'标准 23 题',full:'完整 46 题',custom:'自定义题库'}
-const labels: Record<string,string> = {correct:'正确',wrong:'答错',timeout:'超时',rate_limited:'限流',invalid:'无有效选项',failed:'请求失败'}
+const notice = ref('')
+const section = ref<HTMLElement>()
+const { t, locale } = useI18n()
+const tierKeys = { quick: 'deepProbe.quizQuick', standard: 'deepProbe.quizStandard', full: 'deepProbe.quizFull', custom: 'deepProbe.quizCustom' } as const
+const outcomes = { correct: 'deepProbe.correct', wrong: 'deepProbe.wrong', failed: 'deepProbe.failed', timeout: 'deepProbe.timeout', rate_limited: 'deepProbe.rateLimited', invalid: 'deepProbe.invalid' } as const
+function tierLabel(tier: string) {
+  const key = tierKeys[tier as keyof typeof tierKeys]
+  return key ? t(key) : tier
+}
+function outcomeLabel(outcome: string) {
+  const key = outcomes[outcome as keyof typeof outcomes]
+  return key ? t(key) : outcome
+}
 const history = computed(() => snapshot.value?.history ?? [])
 const series = computed(() => {
   const config = snapshot.value?.config
@@ -26,22 +41,23 @@ const series = computed(() => {
 })
 const scores = computed(()=>series.value.flatMap(detail=>detail.score==null?[]:[detail.score]))
 const threshold = computed(()=>snapshot.value?.config?.threshold ?? 80)
+const latestScore = computed(() => series.value[series.value.length - 1]?.score)
 const verdict = computed(()=>{
   const latest=series.value[series.value.length-1]
-  if (!latest) return '尚无检验'
-  if (latest.score==null) return '无有效答题'
-  if (scores.value.length<3) return '样本不足'
-  if (latest.score<50) return '高风险'
-  if (latest.score<threshold.value-15 || scores.value.slice(-3).every(score=>score<threshold.value)) return '疑似降智'
-  return latest.score<threshold.value?'降智':'正常'
+  if (!latest) return t('deepProbe.quizNoRun')
+  if (latest.score==null) return t('deepProbe.quizNoValid')
+  if (scores.value.length<3) return t('deepProbe.quizInsufficient')
+  if (latest.score<50) return t('deepProbe.quizHighRisk')
+  if (latest.score<threshold.value-15 || scores.value.slice(-3).every(score=>score<threshold.value)) return t('deepProbe.quizSuspected')
+  return t(latest.score<threshold.value ? 'deepProbe.quizDegraded' : 'deepProbe.quizNormal')
 })
-const subjects: Record<string,string> = {high_school_geography:'高中地理',chinese_language_and_literature:'中国语言文学',education_science:'教育学',modern_chinese_history:'中国近现代史'}
+const subjects = { high_school_geography: 'deepProbe.quizGeography', chinese_language_and_literature: 'deepProbe.quizChinese', education_science: 'deepProbe.quizEducation', modern_chinese_history: 'deepProbe.quizHistorySubject' } as const
 function categories(detail:Detail) {
   return Object.entries(subjects).flatMap(([subject,name])=>{
     const items=detail.questions.filter(item=>item.id.split('/')[0]===subject)
     if(!items.length) return []
     const valid=items.filter(item=>item.status==='correct'||item.status==='wrong')
-    return [`${name} ${valid.length?`${items.filter(item=>item.status==='correct').length}/${valid.length}`:'无有效答题'}`]
+    return [`${t(name)} ${valid.length ? `${items.filter(item=>item.status==='correct').length}/${valid.length}` : t('deepProbe.quizNoValid')}`]
   }).join(' · ')
 }
 function height(score:number) {
@@ -50,7 +66,6 @@ function height(score:number) {
   return 39-36*(score-low)/(high-low)
 }
 const points = computed(()=>scores.value.map((score,index)=>[5+190*index/Math.max(1,scores.value.length-1),height(score)].join(',')).join(' '))
-function fee(value:number|null) { return value == null ? '缺少模型价格，暂无法估算' : new Intl.NumberFormat('zh-CN',{style:'currency',currency:'USD',maximumFractionDigits:8}).format(value) }
 async function load() {
   snapshot.value=(await apiClient.get<Snapshot>(endpoint)).data
   if(snapshot.value.config) draft.value={...snapshot.value.config, ids:[...(snapshot.value.config.ids??[])]}
@@ -59,168 +74,153 @@ async function perform(action:()=>Promise<void>) {
   if(busy.value) return
   busy.value=true
   error.value=''
-  try { await action() } catch(reason) { const err=reason as {response?:{data?:{detail?:string}};message?:string}; error.value=err.response?.data?.detail || err.message || '读取失败' } finally {busy.value=false}
+  notice.value=''
+  try { await action() } catch(reason) { const err=reason as {response?:{data?:{detail?:string}};message?:string}; error.value=err.response?.data?.detail || err.message || t('deepProbe.readFailed') } finally {busy.value=false}
 }
 onMounted(()=>perform(load))
 function review(mode:'save'|'run') {
   return perform(async()=>{intent.value=mode;quote.value=(await apiClient.post<Quote>(`${endpoint}/quote`,{config:deepConfigForRequest('quiz',mode==='run'?snapshot.value?.config:draft.value),intent:mode})).data})
 }
-function confirm() {
-  return perform(async()=>{
+async function confirm() {
+  await perform(async()=>{
     if(!quote.value) return
     const payload={config:deepConfigForRequest('quiz',quote.value.config),fingerprint:quote.value.fingerprint}
     if(intent.value==='run') await apiClient.post(`${endpoint}/run`,payload,{timeout:0})
     else await apiClient.put(endpoint,payload)
     quote.value=undefined;editing.value=false;await load()
+    notice.value = t(intent.value === 'save' ? 'deepProbe.scheduleSaved' : 'deepProbe.quizRunSaved')
   })
+  if (!quote.value) await focusControl(intent.value === 'run' ? '[data-quiz-run]' : '[data-quiz-edit]')
 }
 function disable() { return perform(async()=>{await apiClient.put(endpoint,{disable:true});editing.value=false;await load()}) }
+async function focusControl(selector: string) {
+  await nextTick()
+  const target = section.value?.querySelector<HTMLElement>(selector) ?? section.value?.querySelector<HTMLElement>('[data-quiz-edit]')
+  target?.focus()
+}
+function setEditing(value: boolean) {
+  editing.value = value
+  void focusControl(value ? 'select' : '[data-quiz-edit]')
+}
+function cancelQuote() {
+  quote.value = undefined
+  void focusControl(intent.value === 'save' ? '[data-review="save"]' : '[data-quiz-run]')
+}
+function weekday(day: number) {
+  return new Intl.DateTimeFormat(locale.value, { weekday: 'long', timeZone: 'UTC' }).format(Date.UTC(2024, 0, day))
+}
 </script>
 
 <template>
-  <section
-    v-if="expanded || snapshot?.config"
-    class="quiz"
-  >
-    <div
-      v-if="snapshot?.config"
-      class="trend"
-    >
-      <b>题库检验得分</b> · {{ verdict }} <span v-if="series[series.length-1]?.score != null">{{ series[series.length-1]?.score?.toFixed(1) }} 分</span>
-      <svg
-        v-if="scores.length"
-        viewBox="0 0 200 44"
-        role="img"
-        :aria-label="'得分走势，阈值 '+threshold"
-      ><line
-        x1="0"
-        x2="200"
-        :y1="height(threshold)"
-        :y2="height(threshold)"
-        stroke="currentColor"
-        stroke-dasharray="3 4"
-        opacity=".45"
-      /><polyline
-        :points="points"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      /><circle
-        :cx="scores.length===1?5:195"
-        :cy="height(scores[scores.length-1])"
-        r="2.5"
-        fill="currentColor"
-      /></svg>
+  <section v-if="expanded || snapshot?.config" ref="section" class="space-y-3 rounded-xl border border-border p-3 sm:p-4" :aria-busy="busy">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 class="text-base font-semibold">{{ t('deepProbe.quiz') }}</h3>
+      <Badge v-if="snapshot" variant="outline">{{ t(snapshot.paused ? 'deepProbe.schedulePaused' : snapshot.config ? 'deepProbe.quizOn' : 'deepProbe.quizOff') }}</Badge>
+    </div>
+    <div v-if="snapshot?.config" class="rounded-lg bg-muted/65 p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p class="font-medium">{{ t('deepProbe.quizScore') }}</p>
+          <p class="text-xs text-muted-foreground">{{ t('deepProbe.threshold') }} {{ threshold }} · {{ tierLabel(snapshot.config.tier) }}</p>
+        </div>
+        <p v-if="latestScore != null" class="text-lg font-semibold tabular-nums">{{ t('deepProbe.quizPoints', { value: latestScore.toFixed(1) }) }}</p>
+      </div>
+      <svg v-if="scores.length" viewBox="0 0 200 44" role="img" class="mt-2 h-14 w-full text-primary" preserveAspectRatio="none" :aria-label="t('deepProbe.quizTrend', { value: threshold })">
+        <line x1="0" x2="200" :y1="height(threshold)" :y2="height(threshold)" stroke="currentColor" stroke-dasharray="3 4" opacity=".45" vector-effect="non-scaling-stroke" />
+        <polyline :points="points" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
+        <circle :cx="scores.length === 1 ? 5 : 195" :cy="height(scores[scores.length - 1])" r="2.5" fill="currentColor" />
+      </svg>
+      <p class="mt-1 text-sm">{{ verdict }}</p>
     </div>
     <template v-if="expanded">
-      <p v-if="snapshot?.paused">排程或题库版本已变化，请重新核对计划与费用。</p>
-      <fieldset :disabled="busy || !enabled">
-        <legend>题库检验</legend>
-        <p v-if="editing || quote">
-          C-Eval · Huang 等 · CC BY-NC-SA 4.0 · <a
-            href="https://huggingface.co/datasets/ceval/ceval-exam/tree/617524a00b307ff6f9933702f724131fe12ca7ce"
-            target="_blank"
-            rel="noopener"
-          >题源与版本</a>
+      <p v-if="snapshot?.paused" class="deep-probe-notice">{{ t('deepProbe.quizPaused') }}</p>
+      <p v-if="!enabled" class="text-muted-foreground">{{ t('deepProbe.probeDisabled') }}</p>
+      <p v-if="busy && !snapshot" role="status">{{ t('deepProbe.quizLoading') }}</p>
+      <fieldset :disabled="busy || !enabled" class="min-w-0 space-y-3">
+        <legend class="sr-only">{{ t('deepProbe.quiz') }}</legend>
+        <p v-if="editing || quote" class="text-xs text-muted-foreground">
+          C-Eval · Huang et al. · CC BY-NC-SA 4.0 ·
+          <a href="https://huggingface.co/datasets/ceval/ceval-exam/tree/617524a00b307ff6f9933702f724131fe12ca7ce" target="_blank" rel="noopener" class="underline underline-offset-4 max-sm:inline-flex max-sm:min-h-11 max-sm:items-center">{{ t('deepProbe.quizSource') }}</a>
         </p>
-        <p v-if="!enabled">
-          请先启用该模型的监控探针。
-        </p>
-        <p v-else-if="snapshot && !snapshot.config">
-          已关闭
-        </p>
-        <template v-if="quote">
-          <p>{{ quote.target.channel }} / {{ quote.target.endpoint }} / {{ quote.target.key }} / {{ quote.target.model }}</p><p>{{ tiers[quote.config.tier] }} · {{ quote.frequency }} · 每轮 {{ quote.requests }} 请求，每月约 {{ quote.monthly_requests.toFixed(1) }} 请求</p>
-          <p>每轮 {{ fee(quote.unit_usd) }}，每月 {{ fee(quote.monthly_usd) }}</p><p>按本轮输入 {{ quote.input_budget }} token 预算、输出 {{ quote.output_budget }} token 上限估算，费用归属所选渠道密钥。</p>
-          <button @click="confirm">
-            {{ intent==='save'?'确认启用排程':'确认运行一轮' }}
-          </button><button @click="quote=undefined">
-            取消
-          </button>
-        </template>
+        <DeepProbeQuote
+          v-if="quote"
+          :target="quote.target"
+          :frequency="quote.frequency"
+          :tier="tierLabel(quote.config.tier)"
+          :requests="quote.requests"
+          :monthly-requests="quote.monthly_requests"
+          :monthly-precision="1"
+          :unit-cost="quote.unit_usd"
+          :monthly-cost="quote.monthly_usd"
+          :input-budget="quote.input_budget"
+          :output-budget="quote.output_budget"
+          :confirm-label="t(intent === 'save' ? 'deepProbe.confirmSchedule' : 'deepProbe.quizConfirmRun')"
+          @confirm="confirm"
+          @cancel="cancelQuote"
+        />
         <template v-else-if="editing">
-          <label>题库 <select v-model="draft.tier" aria-label="题库"><option
-            v-for="(label,key) in tiers"
-            :key="key"
-            :value="key"
-          >{{ label }}</option></select></label>
-          <div
-            v-if="draft.tier==='custom'"
-            class="choices"
-          >
-            <label
-              v-for="item in snapshot?.catalog"
-              :key="item.id"
-            ><input
-              v-model="draft.ids"
-              type="checkbox"
-              :value="item.id"
-            >{{ item.question }}</label>
+          <div class="deep-probe-fields">
+            <label>{{ t('deepProbe.quizTier') }}
+              <select v-model="draft.tier"><option v-for="(key, tier) in tierKeys" :key="tier" :value="tier">{{ t(key) }}</option></select>
+            </label>
+            <label>{{ t('deepProbe.threshold') }} <input v-model.number="draft.threshold" type="number" min="1" max="100"></label>
+            <label>{{ t('deepProbe.scheduleSource') }}
+              <select v-model="draft.follow"><option value="independent">{{ t('deepProbe.independent') }}</option><option value="channel">{{ t('deepProbe.followChannel') }}</option><option value="model">{{ t('deepProbe.followModel') }}</option></select>
+            </label>
+            <template v-if="draft.follow === 'independent'">
+              <label>{{ t('deepProbe.frequency') }} <select v-model="draft.freq"><option value="hour">{{ t('deepProbe.hourly') }}</option><option value="day">{{ t('deepProbe.daily') }}</option><option value="week">{{ t('deepProbe.weekly') }}</option></select></label>
+              <label v-if="draft.freq === 'week'">{{ t('deepProbe.weekday') }} <select v-model="draft.week_days"><option v-for="day in 7" :key="day" :value="String(day)">{{ weekday(day) }}</option></select></label>
+              <label v-if="draft.freq !== 'hour'">{{ t('deepProbe.time') }} <input v-model="draft.at_time" type="time"></label>
+            </template>
           </div>
-          <label>排程来源 <select v-model="draft.follow"><option value="independent">独立排程</option><option value="channel">跟随渠道</option><option value="model">跟随模型</option></select></label>
-          <label v-if="draft.follow==='independent'">频率 <select v-model="draft.freq" aria-label="频率"><option value="hour">每小时</option><option value="day">每日</option><option value="week">每周</option></select></label>
-          <label v-if="draft.follow==='independent' && draft.freq==='week'">星期 <select v-model="draft.week_days"><option
-            v-for="day in 7"
-            :key="day"
-            :value="String(day)"
-          >{{ '一二三四五六日'[day-1] }}</option></select></label>
-          <label v-if="draft.follow==='independent' && draft.freq!=='hour'">时间 <input
-            v-model="draft.at_time"
-            type="time"
-          ></label><label>阈值 <input
-            v-model.number="draft.threshold"
-            type="number"
-            min="1"
-            max="100"
-          ></label>
-          <button @click="review('save')">
-            核对计划与费用
-          </button><button @click="editing=false">
-            取消编辑
-          </button>
+          <fieldset v-if="draft.tier === 'custom'" class="min-w-0">
+            <legend class="mb-1 font-medium">{{ t('deepProbe.quizQuestions') }}</legend>
+            <div class="max-h-56 divide-y divide-border overflow-y-auto overscroll-contain rounded-lg border border-border bg-background">
+              <label v-for="item in snapshot?.catalog" :key="item.id" class="flex min-h-11 cursor-pointer items-start gap-2 p-2">
+                <input v-model="draft.ids" class="mt-1 shrink-0" type="checkbox" :value="item.id">
+                <span>{{ item.question }}</span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="flex flex-wrap gap-2">
+            <Button data-review="save" class="h-auto min-h-11 px-3 py-2" @click="review('save')">{{ t('deepProbe.quizReview') }}</Button>
+            <Button variant="outline" class="px-3" @click="setEditing(false)">{{ t('deepProbe.cancelEdit') }}</Button>
+          </div>
         </template>
-        <template v-else-if="snapshot">
-          <button @click="editing=true">
-            {{ snapshot.config?'调整题库计划':'开启题库检验' }}
-          </button><template v-if="snapshot.config">
-            <button :disabled="snapshot.paused" @click="review('run')">
-              手动检验
-            </button><button @click="disable">
-              关闭题库检验
-            </button>
+        <div v-else-if="snapshot" class="flex flex-wrap gap-2">
+          <Button data-quiz-edit variant="outline" class="px-3" @click="setEditing(true)">{{ t(snapshot.config ? 'deepProbe.quizEdit' : 'deepProbe.quizEnable') }}</Button>
+          <template v-if="snapshot.config">
+            <Button data-quiz-run variant="outline" class="px-3" :disabled="snapshot.paused" @click="review('run')">{{ t('deepProbe.quizRun') }}</Button>
+            <Button variant="ghost" class="px-3" @click="disable">{{ t('deepProbe.quizDisable') }}</Button>
           </template>
-        </template>
+        </div>
       </fieldset>
-      <details v-if="history.length">
-        <summary>题库版本与历史</summary><details
-          v-for="run in history"
-          :key="run.id"
-        >
-          <summary>{{ new Date(run.created_at_unix_secs*1000).toLocaleString() }} · {{ tiers[run.detail_json.tier] }} · {{ run.detail_json.score==null?'无有效答题':run.detail_json.score.toFixed(1)+' 分' }}</summary>
-          <p>{{ run.detail_json.version }} · 阈值 {{ run.detail_json.threshold }}</p><p>正确 {{ run.detail_json.correct }}，答错 {{ run.detail_json.wrong }}，超时 {{ run.detail_json.timeout }}，限流 {{ run.detail_json.rate_limited }}，无有效选项 {{ run.detail_json.invalid }}，请求失败 {{ run.detail_json.failed }}</p>
-          <p>{{ categories(run.detail_json) }}</p>
-          <ul>
-            <li
-              v-for="item in run.detail_json.questions"
-              :key="item.id"
-            >
-              {{ item.id }} · {{ labels[item.status] }} · 作答 {{ item.answer??'—' }} / 标准 {{ item.expected }}
-            </li>
-          </ul>
+      <p v-if="error" role="alert" class="text-destructive">{{ error }} <Button variant="outline" class="px-3" @click="perform(load)">{{ t('deepProbe.retry') }}</Button></p>
+      <p v-if="notice" role="status" class="text-muted-foreground">{{ notice }}</p>
+      <details v-if="history.length" class="rounded-lg border border-border bg-background px-3">
+        <summary class="min-h-11 cursor-pointer py-3 font-medium">{{ t('deepProbe.quizHistory') }}</summary>
+        <details v-for="run in history" :key="run.id" class="border-t border-border">
+          <summary class="min-h-11 cursor-pointer py-3">
+            {{ new Date(run.created_at_unix_secs * 1000).toLocaleString(locale) }} · {{ tierLabel(run.detail_json.tier) }} · {{ run.detail_json.score == null ? t('deepProbe.quizNoValid') : t('deepProbe.quizPoints', { value: run.detail_json.score.toFixed(1) }) }}
+          </summary>
+          <div class="space-y-3 pb-3">
+            <p class="text-xs text-muted-foreground">{{ run.detail_json.version }} · {{ t('deepProbe.threshold') }} {{ run.detail_json.threshold }}</p>
+            <dl class="grid grid-cols-2 gap-2 tabular-nums sm:grid-cols-3">
+              <div v-for="(label, key) in outcomes" :key="key" class="rounded-md bg-muted p-2">
+                <dt class="text-xs text-muted-foreground">{{ t(label) }}</dt>
+                <dd class="font-semibold">{{ run.detail_json[key] }}</dd>
+              </div>
+            </dl>
+            <p v-if="categories(run.detail_json)" class="text-xs text-muted-foreground">{{ categories(run.detail_json) }}</p>
+            <ul class="divide-y divide-border">
+              <li v-for="item in run.detail_json.questions" :key="item.id" class="space-y-1 py-2">
+                <div class="flex flex-wrap items-center gap-2"><span>{{ item.id }}</span><Badge variant="outline">{{ outcomeLabel(item.status) }}</Badge></div>
+                <p class="text-xs text-muted-foreground">{{ t('deepProbe.quizAnswer', { answer: item.answer ?? '—', expected: item.expected }) }}</p>
+              </li>
+            </ul>
+          </div>
         </details>
       </details>
-      <p
-        v-if="error"
-        role="status"
-      >
-        {{ error }} <button @click="perform(load)">
-          重试
-        </button>
-      </p>
     </template>
   </section>
 </template>
-
-<style scoped>
-.quiz {padding:.6rem 0;color:var(--foreground);font-size:.875rem;overflow-wrap:anywhere}.quiz fieldset {border:0;padding:.4rem 0}.quiz legend,.trend b {font-weight:600}.quiz label,.quiz button {margin:.25rem .5rem .25rem 0}.quiz select,.quiz input:not([type=checkbox]),.quiz button {border:1px solid var(--border);border-radius:.35rem;padding:.25rem .45rem}.quiz button:disabled {opacity:.5}.quiz input[type=number] {width:4rem}.choices {max-height:12rem;overflow:auto}.choices label {display:block}.trend svg {width:12rem;height:2.8rem;vertical-align:middle}.quiz summary {cursor:pointer}
-</style>
