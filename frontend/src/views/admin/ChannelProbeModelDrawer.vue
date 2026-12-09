@@ -26,6 +26,7 @@ useScrollLock(document.documentElement, true)
   <Drawer
     open
     appear
+    close-on-escape-from-input
     layout="column"
     width="sm:w-[560px] sm:max-w-[90vw]"
     panel-class="border-l-0 sm:border-l"

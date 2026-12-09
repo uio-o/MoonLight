@@ -195,7 +195,6 @@ function close(preserve = false) {
     :disable-escape-on-input="true"
     trap-focus
     panel-class="scope-dialog max-sm:h-[100dvh] max-sm:rounded-none"
-    @update:open="requestClose"
   >
     <template #header-actions>
       <span class="scope-context">{{ active ? title(active) : targets[0].channel_name }}</span>
@@ -310,5 +309,17 @@ function close(preserve = false) {
   .scope-panel :deep(:is(button, select, input:not([type='checkbox']))) { min-height: 44px; min-width: 44px; }
   .scope-panel :deep(:is(select, input:not([type='checkbox']))) { font-size: 16px; }
   .scope-panel :deep(.form-grid label) { max-width: 100%; }
+  .scope-panel :deep(.scope-options label) {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 0.25rem 0.5rem;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .scope-panel :deep(.scope-options input) { flex-shrink: 0; }
 }
 </style>

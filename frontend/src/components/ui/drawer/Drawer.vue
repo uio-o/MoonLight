@@ -15,7 +15,7 @@
           data-drawer-backdrop
           @click="handleBackdropClick"
         />
-        <div :class="panelClasses">
+        <div ref="panel" :class="panelClasses">
           <slot />
         </div>
       </div>
@@ -24,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { cn } from '@/lib/utils'
 import { useEscapeKey } from '@/composables/useEscapeKey'
 
@@ -49,6 +49,7 @@ const props = withDefaults(defineProps<{
   appear?: boolean
   closeOnBackdrop?: boolean
   closeOnEscape?: boolean
+  closeOnEscapeFromInput?: boolean
 }>(), {
   width: 'sm:w-[700px] sm:max-w-[90vw]',
   layout: 'scroll',
@@ -58,11 +59,13 @@ const props = withDefaults(defineProps<{
   appear: false,
   closeOnBackdrop: true,
   closeOnEscape: true,
+  closeOnEscapeFromInput: false,
 })
 
 const emit = defineEmits<{
   close: []
 }>()
+const panel = ref<HTMLElement>()
 
 const panelClasses = computed(() => cn(
   'drawer-panel relative h-full w-full border-l border-border bg-card text-card-foreground shadow-2xl',
@@ -79,6 +82,8 @@ useEscapeKey(() => {
   if (!props.open || !props.closeOnEscape) return false
   emit('close')
   return true
+}, {
+  disableOnInput: element => !props.closeOnEscapeFromInput || !panel.value?.contains(element),
 })
 </script>
 

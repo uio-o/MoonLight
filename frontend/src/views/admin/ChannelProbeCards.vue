@@ -145,6 +145,7 @@ function closeDetails() {
 }
 
 function closeScope() {
+  if (!editingScope.value) return
   editingScope.value = undefined
   void restoreFocus()
 }

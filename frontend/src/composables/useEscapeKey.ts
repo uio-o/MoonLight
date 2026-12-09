@@ -42,8 +42,8 @@ function globalEscapeHandler(event: KeyboardEvent) {
 export function useEscapeKey(
   callback: () => void | boolean,
   options: {
-    /** 是否在输入框获得焦点时禁用 ESC 键，默认 true */
-    disableOnInput?: boolean
+    /** 是否在输入框获得焦点时禁用 ESC 键，默认 true。可按焦点所在区域判断。 */
+    disableOnInput?: boolean | ((element: Element) => boolean)
     /** 是否只监听一次，默认 false */
     once?: boolean
   } = {}
@@ -70,7 +70,7 @@ export function useEscapeKey(
       )
 
       // 如果焦点在输入框中，不处理 ESC 键
-      if (isInputElement) return false
+      if (isInputElement && activeElement && (typeof disableOnInput !== 'function' || disableOnInput(activeElement))) return false
     }
 
     // 执行原始回调
