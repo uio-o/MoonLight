@@ -37,14 +37,17 @@
           :leave-from-class="isDrawer ? 'translate-x-0' : 'opacity-100 translate-y-0 sm:scale-100'"
           :leave-to-class="isDrawer ? 'translate-x-full' : 'opacity-0 translate-y-4 sm:translate-y-0 sm:scale-95'"
         >
-          <div
+          <component
+            :is="trapFocus ? FocusScope : 'div'"
             v-if="isOpen"
+            v-bind="trapFocus ? { trapped: true, loop: true } : {}"
             class="relative flex max-h-[100dvh] w-full transform flex-col overflow-hidden border-border bg-background text-left shadow-2xl transition-all pointer-events-auto"
             :style="{ zIndex: contentZIndex }"
             :class="[maxWidthClass, panelClass, isDrawer ? 'h-full border-l' : 'rounded-t-xl border border-x-0 border-b-0 sm:my-8 sm:w-full sm:max-h-[calc(100dvh-4rem)] sm:rounded-lg sm:border']"
             role="dialog"
             aria-modal="true"
             :aria-label="title"
+            @unmount-auto-focus.prevent
             @click.stop
           >
             <!-- Header 区域：优先使用 slot，否则使用 title prop -->
@@ -92,7 +95,7 @@
             >
               <slot name="footer" />
             </div>
-          </div>
+          </component>
         </Transition>
       </div>
     </div>
@@ -101,6 +104,7 @@
 
 <script setup lang="ts">
 import { computed, provide, useSlots, type Component } from 'vue'
+import { FocusScope } from 'radix-vue'
 import { useEscapeKey } from '@/composables/useEscapeKey'
 import { DIALOG_CONTEXT_KEY } from './context'
 
@@ -120,6 +124,7 @@ const props = defineProps<{
   persistent?: boolean // Prevent closing on backdrop click
   closeOnBackdrop?: boolean // Allow closing on backdrop click (default: true)
   disableEscapeOnInput?: boolean
+  trapFocus?: boolean
   panelClass?: string
 }>()
 

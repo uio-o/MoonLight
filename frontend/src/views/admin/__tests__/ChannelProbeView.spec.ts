@@ -27,8 +27,11 @@ async function mount(targets: unknown[]) {
   app.mount(root)
   await flush()
 }
-async function click(selector: string) {
-  const el = root.querySelector<HTMLButtonElement>(selector)
+function modelDrawer() {
+  return document.querySelector<HTMLElement>('.model-detail[role="dialog"]')!
+}
+async function click(selector: string, container: ParentNode = root) {
+  const el = container.querySelector<HTMLButtonElement>(selector)
   expect(el, selector).toBeTruthy()
   el!.click(); await flush()
 }
@@ -172,7 +175,7 @@ describe('channel probe dashboard', () => {
     expect(root.querySelector('.ch-summary .dot')?.classList.contains(channelStatus)).toBe(true)
     expect(root.querySelector('.model-summary .dot')?.classList.contains(modelStatus)).toBe(true)
   })
-  it('switches only the selected route history and opens the editor only from settings', async () => {
+  it('switches the preview without opening the detail drawer or inline editor', async () => {
     const routes = [
       { key: 'primary', endpoint: 'chat', reason: '无法构造上游请求地址', cadence: '每小时' },
       { key: 'primary', endpoint: 'responses', reason: '端点格式暂不支持一句话探针', cadence: '每2小时' },
@@ -182,14 +185,14 @@ describe('channel probe dashboard', () => {
     await click('.ch-summary')
     expect(root.querySelectorAll('article.model')).toHaveLength(1)
     for (const [index,route] of routes.entries()) {
-      const tags=root.querySelectorAll<HTMLButtonElement>('.model-summary .tag')
+      const tags=root.querySelectorAll<HTMLButtonElement>('.model .tag')
       tags[index].click(); await flush()
       expect(tags[index].getAttribute('aria-pressed')).toBe('true')
-      expect(root.querySelectorAll('.model-summary .tag[aria-pressed=true]')).toHaveLength(1)
+      expect(root.querySelectorAll('.model .tag[aria-pressed=true]')).toHaveLength(1)
       const history=root.querySelector('.model .history')!
       expect(history.textContent).toContain(route.cadence)
       expect(history.querySelector('.strip-cell')?.getAttribute('aria-label')).toContain(route.reason)
-      expect(root.querySelector('.model-detail, .inline-settings')).toBeNull()
+      expect(document.querySelector('.model-detail, .inline-settings')).toBeNull()
     }
     await click('.settings-button')
     const editor=root.querySelector('.model .inline-settings')!
@@ -200,26 +203,28 @@ describe('channel probe dashboard', () => {
     await mount([model, channel])
     await click('.ch-summary')
     await click('.model-summary')
-    const button = (label: string) => [...root.querySelectorAll('button')].find(node => node.textContent?.trim() === label)
+    const dialog = modelDrawer()
+    const button = (label: string) => [...dialog.querySelectorAll('button')].find(node => node.textContent?.trim() === label)
     const failed = { id: 'failed', created_at_unix_secs: Math.floor(Date.now() / 1000), reason: '未评分', detail_json: { has_artwork: true, scoring_failed: true } }
     const expired = { id: 'expired', created_at_unix_secs: 1, reason: '覆盖 1/6', detail_json: { artwork_expired: true, scores: [2], evidence: ['原有依据'] } }
     http.get.mockResolvedValueOnce({ data: { runs: [failed, expired] } })
     button('鹈鹕作品历史')!.click()
     await flush()
-    expect(root.textContent).toContain('原作已到期清理')
-    expect(root.textContent).toContain('原有依据')
+    expect(dialog.textContent).toContain('原作已到期清理')
+    expect(dialog.textContent).toContain('原有依据')
     http.post.mockResolvedValueOnce({ data: { ...failed, reason: '评分已更新', detail_json: { has_artwork: true, scores: [1] } } })
     button('重新评分')!.click()
     await flush()
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/runs/failed/rescore')
-    expect(root.textContent).toContain('评分已更新')
+    expect(dialog.textContent).toContain('评分已更新')
     expect(button('重新评分')).toBeUndefined()
   })
   it('cancels the cost confirmation without enabling or dispatching the selected model', async () => {
     await mount([model,channel])
     await click('.ch-summary')
     await click('.model-summary')
-    const button=(label:string)=>[...root.querySelectorAll('button')].find(b=>b.textContent?.trim()===label)!
+    const dialog = modelDrawer()
+    const button=(label:string)=>[...dialog.querySelectorAll('button')].find(b=>b.textContent?.trim()===label)!
     const target={ model:'hy4-preview',channel:'workbuddy',key:'key',endpoint:'endpoint',config:null,enabled:true }
     http.get.mockResolvedValueOnce({data:target})
     button('鹈鹕检验设置').click()
@@ -227,9 +232,9 @@ describe('channel probe dashboard', () => {
     http.post.mockResolvedValueOnce({data:{target,frequency:'每周一 18:00',monthly_runs:4.348,unit_usd:null,monthly_usd:null,input_token_budget:300,output_token_budget:4096}})
     button('核对排程与费用').click()
     await flush()
-    expect(root.textContent).toContain('workbuddy / endpoint / key / hy4-preview')
-    expect(root.textContent).toContain('4.35 次')
-    expect(root.textContent).toContain('暂无法估算')
+    expect(dialog.textContent).toContain('workbuddy / endpoint / key / hy4-preview')
+    expect(dialog.textContent).toContain('4.35 次')
+    expect(dialog.textContent).toContain('暂无法估算')
     button('取消').click()
     await flush()
     expect(http.put).not.toHaveBeenCalled()
@@ -239,13 +244,14 @@ describe('channel probe dashboard', () => {
     await mount([model, channel])
     await click('.ch-summary')
     await click('.model-summary')
-    const button = (label: string) => [...root.querySelectorAll('button')].find(node => node.textContent?.trim() === label)!
+    const dialog = modelDrawer()
+    const button = (label: string) => [...dialog.querySelectorAll('button')].find(node => node.textContent?.trim() === label)!
     expect(http.get.mock.calls.some(([url]) => url.includes('/runs'))).toBe(false)
     http.get.mockResolvedValueOnce({ data: { runs: [{ id: 'run-123', created_at_unix_secs: 42, detail_json: { has_artwork: true } }] } })
     button('鹈鹕作品历史').click()
     await flush()
     expect(http.get).toHaveBeenLastCalledWith('/api/admin/channel-probe/runs', { params: { target_id: 'model', kind: 'pelican', limit: '30' } })
-    expect(root.querySelector('.model-detail img')).toBeNull()
+    expect(dialog.querySelector('img')).toBeNull()
     http.get.mockResolvedValueOnce({ data: { svg: '<svg xmlns="http://www.w3.org/2000/svg"/>' } })
     button('查看作品').click()
     await flush()
@@ -260,7 +266,7 @@ describe('channel probe dashboard', () => {
     if (order === 'descending') history.reverse()
     await mount([{ ...model, last_status: 'bad', last_reason: '旧诊断', last_run_at_unix_secs: 90, history }, channel])
     await click('.ch-summary')
-    expect(root.querySelector('.model-summary .tag')?.textContent).toContain('endpoint · 跳过·未发起推理')
+    expect(root.querySelector('.model .tag')?.textContent).toContain('endpoint · 跳过·未发起推理')
     expect(root.querySelector('.model .history')?.textContent).toContain('跳过·未发起推理 · 无法构造上游请求地址')
     await click('.head-actions [aria-pressed]')
     const row = [...root.querySelectorAll('tbody tr')].find(row => row.textContent?.includes('hy4-preview'))!
@@ -284,8 +290,8 @@ describe('channel probe dashboard', () => {
     await flush()
     expect(root.querySelector('.model [role=status]')?.textContent).toContain('模型探针缺少模型名')
     await click('.model-summary')
-    await click('.model .recent summary')
-    const rows = root.querySelectorAll('.model .recent tbody tr')
+    await click('.recent summary', modelDrawer())
+    const rows = modelDrawer().querySelectorAll('.recent tbody tr')
     expect(rows).toHaveLength(30)
     expect(rows[0].textContent).toContain('模型探针缺少模型名')
     expect(rows[29].textContent).toContain('未记录原因')
@@ -302,9 +308,9 @@ describe('channel probe dashboard', () => {
     expect(root.querySelectorAll('.ch-summary')).toHaveLength(1)
     await click('.ch-summary')
     await click('.model-summary')
-    expect(root.querySelector('.model-detail')?.textContent).toContain('题库检验')
+    expect(modelDrawer().textContent).toContain('题库检验')
     http.post.mockResolvedValue({ data: { status: 'ok' } })
-    await click('.model-detail .actions button')
+    await click('.actions button', modelDrawer())
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/targets/model/run')
   })
   it('uses observed channel history and preserves access to the target table', async () => {
@@ -335,7 +341,7 @@ describe('channel probe dashboard', () => {
     http.post.mockResolvedValue({ data: { status: 'ok' } })
     await click('.ch-summary')
     await click('.model-summary')
-    await click('.model-detail .actions button')
+    await click('.actions button', modelDrawer())
     expect(confirmMock).not.toHaveBeenCalled()
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/admin/channel-probe/targets/model/run')
   })

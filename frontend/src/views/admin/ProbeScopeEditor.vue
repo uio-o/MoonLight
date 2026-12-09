@@ -193,7 +193,8 @@ function close(preserve = false) {
     :persistent="locked"
     :close-on-backdrop="!locked"
     :disable-escape-on-input="true"
-    panel-class="scope-dialog"
+    trap-focus
+    panel-class="scope-dialog max-sm:h-[100dvh] max-sm:rounded-none"
     @update:open="requestClose"
   >
     <template #header-actions>
@@ -224,25 +225,17 @@ function close(preserve = false) {
       <button v-if="!pending.length" disabled>保存</button>
     </section>
     <template #footer>
-      <button class="secondary" :disabled="locked" @click="requestClose">取消 / 关闭</button>
-      <button v-if="leaveWarning" class="danger" :disabled="locked" @click="discard">放弃更改</button>
-      <button v-else class="primary" :disabled="incomplete || locked || confirming || !unsaved.length" @click="saveMode === 'review' ? execute() : review()">{{ saveMode === 'review' ? '确认费用并保存' : saveMode === 'result' && failedRoutes.length ? '重试失败路线' : !unsaved.length && pending.length ? '已保存' : '保存更改' }}</button>
+      <button class="scope-dialog-footer-button secondary" :disabled="locked" @click="requestClose">取消 / 关闭</button>
+      <button v-if="leaveWarning" class="scope-dialog-footer-button danger" :disabled="locked" @click="discard">放弃更改</button>
+      <button v-else class="scope-dialog-footer-button primary" :disabled="incomplete || locked || confirming || !unsaved.length" @click="saveMode === 'review' ? execute() : review()">{{ saveMode === 'review' ? '确认费用并保存' : saveMode === 'result' && failedRoutes.length ? '重试失败路线' : !unsaved.length && pending.length ? '已保存' : '保存更改' }}</button>
     </template>
 
   </Dialog>
 </template>
 
 <style scoped>
-.scope-dialog { --scope-mobile-gutter: 0px; }
-.scope-dialog :deep(.scope-context) { display:block;max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.78rem;color:var(--muted-foreground); }
-.scope-dialog :deep([role='dialog']) { width:min(960px, calc(100vw - 2rem)); }
-@media(max-width:640px) { .scope-dialog :deep([role='dialog']) { width:100%;max-height:100dvh;height:100dvh;border-radius:0; } .scope-dialog :deep([role='dialog']>div:last-child) { flex:1;min-height:0; } }
-.scope-dialog :deep([role='dialog']>div:nth-child(2)) { flex:1;min-height:0;display:flex;flex-direction:column; }
-.scope-dialog :deep([role='dialog']>div:nth-child(2)) { min-width:0; }
-.scope-dialog :deep([role='dialog']>div:last-child) { flex-wrap:wrap;justify-content:flex-end; }
-.scope-dialog :deep([role='dialog']>div:last-child > button) { flex:0 0 auto;width:auto!important; }
-@media(max-width:640px) { .scope-dialog :deep([role='dialog']>div:last-child > button) { flex:1 1 100%;width:100%!important; } }
-.scope-dialog :deep([role='dialog']>div:nth-child(2)>section) { flex:1;min-height:0;overflow-y:auto; }
+.scope-context { display: block; max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .78rem; color: var(--muted-foreground); }
+:global(.scope-dialog > [data-dialog-body]) { flex: 1 1 auto; }
 
 .scope-summary{display:flex;flex-wrap:wrap;gap:.5rem}.scope-summary span{padding:.25rem .55rem;border-radius:999px;background:var(--muted);font-size:.8rem;color:var(--muted-foreground)}
 .scope-panel {
@@ -284,10 +277,11 @@ function close(preserve = false) {
   border-radius: 0.4rem;
   background: var(--background);
 }
-.scope-panel button,.scope-dialog :deep([role='dialog']>div:last-child > button){min-height:2.5rem;cursor:pointer}
-.scope-dialog :deep([role='dialog']>div:last-child > .primary){background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
-.scope-dialog :deep([role='dialog']>div:last-child > .danger){border-color:var(--destructive);color:var(--destructive)}
-.scope-dialog :deep([role='dialog']>div:last-child > .secondary){background:var(--background)}
+.scope-panel button { min-height: 2.5rem; cursor: pointer; }
+.scope-dialog-footer-button { min-height: 44px !important; min-width: 44px; border: 1px solid var(--border); border-radius: 8px; padding-inline: 12px; }
+.scope-dialog-footer-button.primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.scope-dialog-footer-button.danger { border-color: var(--destructive); color: var(--destructive); }
+.scope-dialog-footer-button:disabled { opacity: .5; }
 .scope-panel button:disabled {
   opacity: 0.5;
 }
@@ -311,5 +305,10 @@ function close(preserve = false) {
   border-radius: 0.4rem;
   padding: 0.2rem 0.5rem;
   font-size: 0.8rem;
+}
+@media (max-width: 639px) {
+  .scope-panel :deep(:is(button, select, input:not([type='checkbox']))) { min-height: 44px; min-width: 44px; }
+  .scope-panel :deep(:is(select, input:not([type='checkbox']))) { font-size: 16px; }
+  .scope-panel :deep(.form-grid label) { max-width: 100%; }
 }
 </style>
