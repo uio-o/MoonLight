@@ -47,7 +47,7 @@ async function loadProviderMonitors(lookbackHours: number): Promise<HealthMonito
     per_provider_model_limit: 12,
     per_model_limit: 100
   })
-  const providers = (data.providers || []).filter(provider => provider.total_attempts > 0)
+  const providers = data.providers || []
   return {
     generatedAt: data.generated_at,
     items: providers.map(provider => ({

@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useI18n } from '@/i18n'
 import {
   fetchChannelProbeTargets,
   type ChannelProbeTargetView,
   type TrafficRoute,
 } from '@/api/channel-probe'
+
 const props = defineProps<{ routes: TrafficRoute[] }>()
-const dimensions = { endpoint: '端点', model: '模型', provider: '提供商' } as const
-const dimension = ref<keyof typeof dimensions>('endpoint'),
+const { t } = useI18n()
+const dimensions = computed(() => ({
+  endpoint: t('traffic.endpoint'),
+  model: t('traffic.model'),
+  provider: t('traffic.provider'),
+}))
+const dimension = ref<'endpoint' | 'model' | 'provider'>('endpoint'),
   selected = ref('')
 const candidates = ref<ChannelProbeTargetView[]>([]),
   choice = ref(''),
@@ -51,7 +58,7 @@ const groups = computed(() => {
       name = dimension.value === 'provider' ? route.provider_name || value : value
     const group = rows.get(id) ?? {
       id,
-      name: name || '未知',
+      name: name || t('chart.unknown'),
       total: 0,
       success: 0,
       failed: 0,
@@ -77,12 +84,12 @@ function chooseGroup(id: string) {
 function current(routes: TrafficRoute[]) {
   const states = new Set(routes.map((route) => route.endpoint_enabled))
   return states.size !== 1
-    ? '多种状态'
+    ? t('traffic.mixedStatus')
     : states.has(true)
-      ? '已启用'
+      ? t('ui.enabled')
       : states.has(false)
-        ? '已暂停'
-        : '未知'
+        ? t('ui.disabled')
+        : t('chart.unknown')
 }
 async function locate(route: TrafficRoute) {
   reset()
@@ -93,7 +100,7 @@ async function locate(route: TrafficRoute) {
     const targets = await fetchChannelProbeTargets()
     if (ticket !== generation) return
     if (!route.provider_id && !route.endpoint_id && !route.key_id) {
-      issue.value = '缺少路线标识'
+      issue.value = t('traffic.routeIdentifierMissing')
       return
     }
     candidates.value = targets.filter(
@@ -105,9 +112,9 @@ async function locate(route: TrafficRoute) {
         (!route.model_name || (target.kind === 'model' && target.model_name === route.model_name)),
     )
     if (candidates.value.length === 1) open(candidates.value[0].id)
-    else if (!candidates.value.length) issue.value = '未找到对应检测目标'
+    else if (!candidates.value.length) issue.value = t('traffic.targetNotFound')
   } catch {
-    if (ticket === generation) issue.value = '检测设置读取失败，请重试'
+    if (ticket === generation) issue.value = t('traffic.targetLoadFailed')
   } finally {
     if (ticket === generation) looking.value = false
   }
@@ -119,73 +126,74 @@ function open(id: string) {
 
 <template>
   <section class="details md:col-span-3">
-    <h2>窗口内对象明细</h2>
-    <nav aria-label="明细视角">
+    <h2>{{ t('traffic.objectDetails') }}</h2>
+    <nav :aria-label="t('traffic.objectPerspectives')">
       <button
         v-for="(label, key) in dimensions"
         :key="key"
         :aria-pressed="dimension === key"
+        class="min-h-11 min-w-11 px-3"
         @click="dimension = key"
       >
         {{ label }}
       </button>
     </nav>
-    <p>按所选维度汇总窗口内全部确认出站记录，含来源未知。已纳入检测的对象即使零样本也会列出。</p>
+    <p>{{ t('traffic.objectDetailsDescription') }}</p>
     <div class="scroll">
       <table>
         <thead>
           <tr>
             <th>{{ dimensions[dimension] }}</th>
-            <th>窗口尝试</th>
-            <th>成功 / 失败</th>
-            <th>成功率</th>
-            <th>来源未知</th>
-            <th>当前端点配置</th>
+            <th>{{ t('traffic.windowAttempts') }}</th>
+            <th>{{ t('traffic.successAndFailure') }}</th>
+            <th>{{ t('traffic.successRate') }}</th>
+            <th>{{ t('traffic.unknownSource') }}</th>
+            <th>{{ t('traffic.currentEndpointConfig') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="group in groups" :key="group.id">
             <td>
-              <button @click="chooseGroup(group.id)">{{ group.name }} ›</button>
+              <button class="min-h-11 px-2 text-left" @click="chooseGroup(group.id)">{{ group.name }} ›</button>
             </td>
-            <td data-label="窗口尝试">{{ group.total }}</td>
-            <td data-label="成功 / 失败">{{ group.success }} / {{ group.failed }}</td>
-            <td data-label="成功率">
-              {{ group.total ? ((100 * group.success) / group.total).toFixed(1) + '%' : '— 零样本' }}
+            <td :data-label="t('traffic.windowAttempts')">{{ group.total }}</td>
+            <td :data-label="t('traffic.successAndFailure')">{{ group.success }} / {{ group.failed }}</td>
+            <td :data-label="t('traffic.successRate')">
+              {{ group.total ? ((100 * group.success) / group.total).toFixed(1) + '%' : '— ' + t('traffic.zeroSamples') }}
             </td>
-            <td data-label="来源未知">{{ group.unknown }}</td>
-            <td data-label="当前端点配置">{{ current(group.routes) }}</td>
+            <td :data-label="t('traffic.unknownSource')">{{ group.unknown }}</td>
+            <td :data-label="t('traffic.currentEndpointConfig')">{{ current(group.routes) }}</td>
           </tr>
         </tbody>
       </table>
     </div>
-    <p v-if="!groups.length">本窗口零样本</p>
-    <p>窗口合计 {{ groups.reduce((sum, row) => sum + row.total, 0) }} 次</p>
+    <p v-if="!groups.length">{{ t('traffic.windowEmpty') }}</p>
+    <p>{{ t('traffic.windowTotal', { count: groups.reduce((sum, row) => sum + row.total, 0) }) }}</p>
     <div v-if="active">
-      <h3>{{ active.name }} · 路线明细</h3>
+      <h3>{{ t('traffic.routeDetails', { name: active.name }) }}</h3>
       <article v-for="(route, index) in active.routes" :key="index">
         <p>
-          {{ route.provider_name || '提供商未知' }} / {{ route.api_format || '端点未知' }} /
-          {{ route.key_id || '密钥未知' }} / {{ route.model_name || '模型未知' }} ·
-          {{ route.total }} 次尝试，失败 {{ route.failed }} 次
+          {{ route.provider_name || t('traffic.unknownProvider') }} / {{ route.api_format || t('traffic.unknownEndpoint') }} /
+          {{ route.key_id || t('traffic.unknownKey') }} / {{ route.model_name || t('traffic.unknownModel') }} ·
+          {{ t('traffic.routeAttemptSummary', { total: route.total, failed: route.failed }) }}
         </p>
-        <p v-if="route.failed">当前明细仅汇总失败次数，可查看对应路线记录</p>
-        <button @click="locate(route)">编辑检测设置</button>
+        <p v-if="route.failed">{{ t('traffic.failureDetailsOnly') }}</p>
+        <button class="min-h-11 px-3" @click="locate(route)">{{ t('traffic.editProbeSettings') }}</button>
       </article>
     </div>
     <div v-if="resolveOpen" aria-live="polite">
-      <p v-if="looking">正在定位路线…</p>
+      <p v-if="looking">{{ t('traffic.locatingRoute') }}</p>
       <p v-if="issue">{{ issue }}</p>
       <template v-if="candidates.length > 1"
         ><label
-          >选择要编辑的路线<select v-model="choice">
-            <option value="">请选择密钥、端点与模型</option>
+          >{{ t('traffic.selectRouteToEdit') }}<select v-model="choice">
+            <option value="">{{ t('traffic.selectRoutePlaceholder') }}</option>
             <option v-for="target in candidates" :key="target.id" :value="target.id">
               {{ target.channel_name }} / {{ target.key_id }} / {{ target.endpoint_id }} /
-              {{ target.model_name || '渠道连通' }}
+              {{ target.model_name || t('traffic.channelConnectivity') }}
             </option>
           </select></label
-        ><button :disabled="!choice" @click="open(choice)">打开所选设置</button></template
+        ><button class="min-h-11 px-3" :disabled="!choice" @click="open(choice)">{{ t('traffic.openSelectedSettings') }}</button></template
       >
     </div>
   </section>
@@ -204,12 +212,14 @@ function open(id: string) {
 }
 .details nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin: 0.75rem 0;
 }
 .details button,
 .details select {
   padding: 0.35rem 0.65rem;
+  min-height: 2.75rem;
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   max-width: 100%;

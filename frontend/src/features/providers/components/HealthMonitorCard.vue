@@ -91,7 +91,7 @@ async function loadEndpointMonitors(lookbackHours: number): Promise<HealthMonito
   const data = props.isAdmin
     ? await getEndpointStatusMonitor(params)
     : await getPublicEndpointStatusMonitor(params)
-  const monitors: EndpointMonitor[] = (data.formats || []).filter(monitor => monitor.total_attempts > 0)
+  const monitors: EndpointMonitor[] = data.formats || []
   return {
     generatedAt: data.generated_at,
     items: monitors.map((monitor, index) => ({

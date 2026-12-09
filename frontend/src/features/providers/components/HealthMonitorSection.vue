@@ -7,21 +7,27 @@
       v-model:lookback-hours="lookbackHours"
       :title="title"
       :description="description"
-      :loading="loading"
+      :loading="loadingMonitors"
       @refresh="refreshData"
     />
 
     <div class="p-6">
-      <div
-        v-if="loadingMonitors"
-        class="flex items-center justify-center py-12"
-      >
+      <div v-if="loadingMonitors && !hasLoaded" role="status" class="flex min-h-40 items-center justify-center py-12 text-sm text-muted-foreground">
         <Loader2 class="w-6 h-6 animate-spin text-muted-foreground" />
         <span class="ml-2 text-muted-foreground">{{ t('common.loading') }}</span>
       </div>
 
+      <div v-else-if="error" role="alert" class="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+        <p>{{ error }}</p>
+        <Button variant="outline" class="mt-2 min-h-11 px-3" :disabled="loadingMonitors" @click="refreshData">{{ t('ui.refresh') }}</Button>
+      </div>
+
+      <p v-if="loadingMonitors && hasLoaded" role="status" class="mb-3 text-xs text-muted-foreground">
+        <Loader2 class="mr-1 inline h-3.5 w-3.5 animate-spin" />{{ t('traffic.refreshing') }}
+      </p>
+
       <div
-        v-else-if="items.length === 0"
+        v-if="hasLoaded && !items.length && !error"
         class="flex flex-col items-center justify-center py-12 text-muted-foreground"
       >
         <component
@@ -35,7 +41,7 @@
       </div>
 
       <div
-        v-else
+        v-if="items.length"
         class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
       >
         <HealthMonitorItemCard
@@ -73,9 +79,9 @@ import { useI18n } from '@/i18n'
 import { computed, onMounted, ref, shallowRef, watch, type Component } from 'vue'
 import { Loader2 } from 'lucide-vue-next'
 import Card from '@/components/ui/card.vue'
+import Button from '@/components/ui/button.vue'
 import HealthMonitorHeader from './HealthMonitorHeader.vue'
 import HealthMonitorItemCard from './HealthMonitorItemCard.vue'
-import { useToast } from '@/composables/useToast'
 import { parseApiError } from '@/utils/errorParser'
 import {
   summarizeHealthMonitorItems,
@@ -107,36 +113,35 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const { error: showError } = useToast()
-
-const loading = ref(false)
 const loadingMonitors = ref(false)
+const hasLoaded = ref(false)
+const error = ref('')
 const items = shallowRef<HealthMonitorSectionItem<T>[]>([])
 const generatedAt = ref<string | null>(null)
 const lookbackHours = ref('6')
 const lookbackHoursNumber = computed(() => parseInt(lookbackHours.value))
+let requestSequence = 0
 
 async function loadMonitors() {
+  const request = ++requestSequence
   loadingMonitors.value = true
+  error.value = ''
   try {
     const data = await props.load(lookbackHoursNumber.value)
+    if (request !== requestSequence) return
     items.value = data.items
     generatedAt.value = data.generatedAt ?? null
+    hasLoaded.value = true
     emit('summaryUpdated', summarizeHealthMonitorItems(items.value.map(item => item.monitor)))
   } catch (err: unknown) {
-    showError(parseApiError(err, props.errorMessage), t('ui.error'))
+    if (request === requestSequence) error.value = parseApiError(err, props.errorMessage)
   } finally {
-    loadingMonitors.value = false
+    if (request === requestSequence) loadingMonitors.value = false
   }
 }
 
 async function refreshData() {
-  loading.value = true
-  try {
-    await loadMonitors()
-  } finally {
-    loading.value = false
-  }
+  await loadMonitors()
 }
 
 function openDetails(item: HealthMonitorSectionItem<T>) {

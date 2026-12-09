@@ -10,9 +10,9 @@
         </p>
       </div>
       <div class="flex items-center gap-3">
-        <Label class="text-xs text-muted-foreground">{{ t('ui.lookback') }}</Label>
+        <Label for="health-lookback-hours" class="text-xs text-muted-foreground">{{ t('ui.lookback') }}</Label>
         <Select v-model="selectedLookbackHours">
-          <SelectTrigger class="w-28 h-8 text-xs border-border/60">
+          <SelectTrigger id="health-lookback-hours" :aria-label="t('ui.lookback')" class="h-11 w-32 border-border/60 text-base sm:h-9 sm:text-sm">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

@@ -1,17 +1,16 @@
 <template>
   <div class="space-y-6 pb-8">
     <section v-if="isAdminPage" class="space-y-3">
-      <div class="flex items-center gap-3">
-        <h1 class="text-xl font-semibold">健康监控</h1>
-        <select v-model="trafficHours" :aria-label="t('ui.timeRange')" class="rounded border bg-background px-2 py-1" @change="refreshTraffic">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <h1 class="text-xl font-semibold">{{ t('nav.healthMonitor') }}</h1>
+        <select v-model="trafficHours" :aria-label="t('ui.timeRange')" class="min-h-11 w-full rounded border bg-background px-3 text-base sm:w-auto sm:text-sm" @change="refreshTraffic">
           <option v-for="hours in [1, 6, 24, 72]" :key="hours" :value="hours">{{ t('traffic.hours', { hours }) }}</option>
         </select>
-        <button class="text-sm" @click="refreshTraffic">{{ t('ui.refresh') }}</button>
+        <button class="min-h-11 rounded border px-3 text-sm" @click="refreshTraffic">{{ t('ui.refresh') }}</button>
       </div>
-      <p class="text-sm text-muted-foreground">统计窗口 {{ new Date(trafficRange.from).toLocaleString() }} 至 {{ new Date(trafficRange.to).toLocaleString() }}（不含结束时刻）</p>
+      <p class="break-words text-sm text-muted-foreground">{{ t('traffic.windowRange', { from: new Date(trafficRange.from).toLocaleString(), to: new Date(trafficRange.to).toLocaleString() }) }}</p>
       <TrafficHealthPanel :range="trafficRange" />
     </section>
-    <template v-else>
     <Card
       variant="default"
       class="overflow-hidden"
@@ -188,7 +187,6 @@
       :is-admin="isAdminPage"
       @view-details="openHealthDetails"
     />
-    </template>
   </div>
 </template>
 

@@ -24,15 +24,15 @@ async function mount(path: string) {
   await nextTick()
   return root
 }
-it('renders only traffic health on the admin page', async () => {
-  const root = await mount('/admin/health')
+it('renders traffic health and all three monitor perspectives on the admin health-monitor page', async () => {
+  const root = await mount('/admin/health-monitor')
   expect(root.querySelector('[data-test=traffic-panel]')).toBeTruthy()
-  expect(root.textContent).not.toContain('旧端点卡片')
-  expect(root.textContent).not.toContain('旧模型卡片')
-  expect(root.textContent).not.toContain('旧提供商卡片')
+  expect(root.textContent).toContain('旧端点卡片')
+  expect(root.textContent).toContain('旧模型卡片')
+  expect(root.textContent).toContain('旧提供商卡片')
 })
-it('keeps the legacy health objects for non-admin pages', async () => {
-  const root = await mount('/health')
+it('keeps only endpoint and model health on the user endpoint-status page', async () => {
+  const root = await mount('/dashboard/endpoint-status')
   expect(root.querySelector('[data-test=traffic-panel]')).toBeNull()
   expect(root.textContent).toContain('旧端点卡片')
   expect(root.textContent).toContain('旧模型卡片')
