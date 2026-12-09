@@ -1,730 +1,746 @@
 <template>
-  <PageContainer>
-    <div class="probe-page">
-      <header class="page-head">
-        <div>
-          <h1 class="page-title">
-            {{ t('ui.channelProbeTitle') }}
-          </h1>
-          <p class="page-sub">
-            {{ t('ui.channelProbeHierarchy') }} ·
-            {{ t('ui.channelProbeUpdated') }} <span>{{ overview ? new Date(overview.generated_at_unix_secs * 1000).toLocaleString() : '—' }}</span>
-          </p>
-        </div>
-        <div class="head-actions">
-          <span class="text-xs text-muted-foreground">{{ t('ui.channelProbeWindow') }}</span>
-          <button
-            class="btn"
+  <div class="probe-page space-y-6">
+    <PageHeader
+      :title="t('admin.channelProbe.title')"
+      :description="t('admin.channelProbe.subtitle')"
+    >
+      <template #actions>
+        <div class="head-actions flex flex-wrap items-center gap-2 sm:gap-3">
+          <Button
+            v-if="overview?.enabled"
+            type="button"
+            variant="default"
+            size="default"
+            class="min-h-[44px] sm:min-h-9"
+            :disabled="runningAll"
+            @click="runAll"
+          >
+            <Play class="mr-1.5 h-4 w-4" />
+            {{ t('admin.channelProbe.runAll') }}
+          </Button>
+          <Button
+            v-if="overview?.enabled"
+            type="button"
+            variant="outline"
+            size="default"
+            class="min-h-[44px] sm:min-h-9"
+            @click="enrollOpen = true"
+          >
+            <Plus class="mr-1.5 h-4 w-4" />
+            {{ t('admin.channelProbe.addChannel') }}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="default"
+            class="min-h-[44px] sm:min-h-9"
             :aria-pressed="tableView"
             @click="tableView = !tableView"
           >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-            ><rect
-              x="3"
-              y="4"
-              width="18"
-              height="16"
-              rx="2"
-            /><path d="M3 10h18M9 10v10" /></svg>
-            {{ tableView ? t('ui.channelProbeCardView') : t('ui.channelProbeTableView') }}
-          </button>
-          <button
-            class="btn btn-icon"
+            <LayoutGrid v-if="tableView" class="mr-1.5 h-4 w-4" />
+            <Table2 v-else class="mr-1.5 h-4 w-4" />
+            {{ tableView ? t('admin.channelProbe.cardView') : t('admin.channelProbe.tableView') }}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="default"
+            class="min-h-[44px] sm:min-h-9"
             :disabled="loading"
-            :title="t('ui.refresh')"
-            :aria-label="t('ui.refresh')"
             @click="refresh"
           >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            ><path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 3v6h-6" /></svg>
-          </button>
-          <button
-            class="btn btn-primary"
-            disabled
-            :title="t('ui.channelProbeSingleRunHint')"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            ><path d="M5 3l14 9-14 9z" /></svg>
-            {{ t('ui.channelProbeRunAll') }}
-            <span class="whitespace-nowrap">{{ t('ui.channelProbeUnavailable') }}</span>
-          </button>
+            <RefreshCw :class="['mr-1.5 h-4 w-4', loading && 'animate-spin']" />
+            {{ t('admin.channelProbe.refresh') }}
+          </Button>
         </div>
-      </header>
-      <section
-        class="card global"
-        :aria-label="t('ui.channelProbeGlobal')"
-      >
-        <div class="card-head">
-          <svg
-            viewBox="0 0 24 24"
-            width="15"
-            height="15"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            style="color:var(--ink-muted)"
-          ><circle
-            cx="12"
-            cy="12"
-            r="3"
-          /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v0c.24.6.83 1.03 1.5 1.03H21a2 2 0 1 1 0 4h-.09c-.67 0-1.26.43-1.51 1.03z" /></svg>
-          <h2>{{ t('ui.channelProbeGlobal') }}</h2>
-          <span class="hint">{{ t('ui.channelProbeGlobalHint') }}</span>
+      </template>
+    </PageHeader>
+
+    <Card v-if="overview && !overview.enabled" class="p-4 text-sm text-muted-foreground">
+      <p>{{ t('admin.channelProbe.disabledBanner') }}</p>
+    </Card>
+
+    <Card v-if="overview?.enabled && overview.stale" class="border-amber-500/40 bg-amber-500/5 p-4 text-sm text-amber-800 dark:text-amber-200">
+      <p>{{ t('admin.channelProbe.staleBanner') }}</p>
+    </Card>
+
+    <Card v-if="error" class="border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+      <p>{{ error }}</p>
+    </Card>
+
+    <section v-if="overview?.enabled" class="kpi-row grid grid-cols-2 gap-3 sm:grid-cols-5 sm:gap-4">
+      <Card class="kpi p-4 sm:p-5">
+        <span class="kpi-label text-xs font-medium text-muted-foreground sm:text-sm">{{ t('admin.channelProbe.kpi.channels') }}</span>
+        <strong class="kpi-value mt-1 block text-xl font-bold tabular-nums text-foreground sm:text-2xl">{{ summary.channels }}</strong>
+      </Card>
+      <Card class="kpi p-4 sm:p-5">
+        <span class="kpi-label text-xs font-medium text-muted-foreground sm:text-sm">{{ t('admin.channelProbe.kpi.models') }}</span>
+        <strong class="kpi-value mt-1 block text-xl font-bold tabular-nums text-foreground sm:text-2xl">{{ summary.models }}</strong>
+      </Card>
+      <Card class="kpi p-4 sm:p-5">
+        <span class="kpi-label text-xs font-medium text-muted-foreground sm:text-sm">{{ t('admin.channelProbe.kpi.routes') }}</span>
+        <strong class="kpi-value mt-1 block text-xl font-bold tabular-nums text-foreground sm:text-2xl">{{ summary.routes }}</strong>
+      </Card>
+      <Card class="kpi p-4 sm:p-5">
+        <span class="kpi-label text-xs font-medium text-muted-foreground sm:text-sm">{{ t('admin.channelProbe.kpi.enabled') }}</span>
+        <strong class="kpi-value mt-1 block text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 sm:text-2xl">{{ summary.enabled }}</strong>
+      </Card>
+      <Card class="kpi col-span-2 p-4 sm:col-span-1 sm:p-5">
+        <span class="kpi-label text-xs font-medium text-muted-foreground sm:text-sm">{{ t('admin.channelProbe.kpi.paused') }}</span>
+        <strong class="kpi-value mt-1 block text-xl font-bold tabular-nums text-amber-600 dark:text-amber-400 sm:text-2xl">{{ summary.paused }}</strong>
+      </Card>
+    </section>
+
+    <Card v-if="overview?.enabled" class="overview p-4 sm:p-6 space-y-4">
+      <div class="overview-head flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-foreground sm:text-lg">{{ t('admin.channelProbe.overview.title') }}</h2>
+          <p class="mt-0.5 text-xs text-muted-foreground sm:text-sm">{{ t('admin.channelProbe.overview.subtitle') }}</p>
         </div>
-        <div class="global-body">
-          <div
-            v-for="field in [t('ui.channelProbeEnableGlobal'), t('ui.channelProbeRetention'), t('ui.channelProbeFailureAlerts'), t('ui.channelProbeBackoff'), t('ui.channelProbeConcurrency')]"
-            :key="field"
-            class="field"
-          >
-            <span class="field-label">{{ field }}</span><span class="pending">{{ t('ui.channelProbeUnavailable') }}</span>
-          </div>
-        </div>
-      </section>
-      <section
-        class="kpi-row"
-        :aria-label="t('ui.channelProbeHealth')"
-      >
-        <div class="card tile">
-          <div class="tile-label">
-            {{ t('ui.channelProbeEnrolledChannels') }}
-          </div><div class="tile-value">
-            {{ overview?.totals.channel_total ?? '—' }}
-          </div><div class="tile-foot">
-            {{ t('ui.channelProbeModelCount', { count: overview?.totals.model_total ?? '—' }) }}
-          </div>
-        </div>
-        <div
-          v-for="status in channelStates"
-          :key="status"
-          class="card tile"
-        >
-          <div class="tile-label">
-            {{ statusLabel(status) }}
-          </div><div
-            class="tile-value"
-            :class="status"
-          >
-            {{ overview?.totals[`channel_${status}`] ?? '—' }}<span class="unit">{{ t('ui.channelProbeChannelUnit') }}</span>
-          </div><div class="tile-foot">
-            {{ t('ui.channelProbeLatestChannelCheck') }}
-          </div>
-        </div>
-      </section>
-      <section
-        class="card overview"
-        :aria-label="t('ui.channelProbeAvailability')"
-      >
-        <div class="hero-wrap">
-          <div class="hero-fig">
-            {{ availability }}<small v-if="availability != null">%</small>
-          </div><div class="hero-cap">
-            近24小时渠道有效样本 · {{ channelChecks?.filter(cell=>cell.status==='ok').length ?? 0 }}/{{ channelChecks?.filter(cell=>channelStates.some(status=>status===cell.status)).length ?? 0 }}（每路最近30次）
-            <span v-if="channelChecks?.length && availability == null"> · {{ t('traffic.noScorableChecks') }}</span>
-          </div>
-        </div>
-        <div class="dist">
-          <div class="dist-head">
-            <span class="dist-title">{{ t('ui.channelProbeDistribution') }}</span><span class="dist-note">{{ t('ui.channelProbeLatestCheck') }}</span>
-          </div>
-          <div class="segbar">
-            <span
-              v-for="item in distribution.filter(d => d.count)"
-              :key="item.status"
-              :class="statusDotClass(item.status)"
-              :style="{ flex: item.count }"
-              :title="`${statusLabel(item.status)} · ${item.count}`"
-            />
-          </div>
-          <div class="legend">
-            <span
-              v-for="item in distribution"
-              :key="item.status"
-              class="legend-item"
-            ><i
-              class="dot"
-              :class="statusDotClass(item.status)"
-            />{{ statusLabel(item.status) }} {{ item.count ?? '—' }}</span>
-          </div>
-        </div>
-      </section>
-      <div class="list-head">
-        <h2>{{ t('ui.channelProbeDetails') }}</h2>
-        <div class="acts">
-          <button
-            class="btn btn-sm"
-            :aria-expanded="enrollOpen"
-            @click="enrollOpen = !enrollOpen"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-            ><path d="M12 5v14M5 12h14" /></svg>
-            {{ t('ui.channelProbeAddChannel') }}
-          </button>
-          <span class="meta">{{ t('ui.channelProbeExpandHint') }}</span>
+        <div class="overview-rate text-right">
+          <span class="rate-value block text-2xl font-bold tabular-nums text-foreground">{{ summary.rate === null ? '--' : `${summary.rate}%` }}</span>
+          <span class="rate-label text-xs text-muted-foreground">{{ t('admin.channelProbe.overview.rate24h') }}</span>
         </div>
       </div>
+
+      <div v-if="summary.total > 0" class="segbar flex h-2.5 overflow-hidden rounded-full bg-muted" role="img" :aria-label="t('admin.channelProbe.overview.title')">
+        <span
+          v-for="seg in segments"
+          :key="seg.key"
+          :class="segClass(seg.key)"
+          :style="{ width: `${seg.pct}%` }"
+        />
+      </div>
+
+      <div class="legend flex flex-wrap gap-3 text-xs text-muted-foreground">
+        <span class="legend-item inline-flex items-center gap-1.5">
+          <i class="h-2 w-2 rounded-full bg-emerald-500" />{{ t('admin.channelProbe.overview.passed') }} <span class="tabular-nums">{{ summary.ok }}</span>
+        </span>
+        <span class="legend-item inline-flex items-center gap-1.5">
+          <i class="h-2 w-2 rounded-full bg-amber-500" />{{ t('admin.channelProbe.overview.degraded') }} <span class="tabular-nums">{{ summary.warn }}</span>
+        </span>
+        <span class="legend-item inline-flex items-center gap-1.5">
+          <i class="h-2 w-2 rounded-full bg-red-500" />{{ t('admin.channelProbe.overview.failed') }} <span class="tabular-nums">{{ summary.bad }}</span>
+        </span>
+        <span class="legend-item inline-flex items-center gap-1.5">
+          <i class="h-2 w-2 rounded-full bg-slate-400" />{{ t('admin.channelProbe.overview.skipped') }} <span class="tabular-nums">{{ summary.skip }}</span>
+        </span>
+        <span class="legend-item inline-flex items-center gap-1.5">
+          <i class="h-2 w-2 rounded-full bg-muted-foreground/40" />{{ t('admin.channelProbe.overview.unrun') }} <span class="tabular-nums">{{ summary.unrun }}</span>
+        </span>
+        <span class="legend-item inline-flex items-center gap-1.5">
+          <i class="h-2 w-2 rounded-full bg-muted-foreground/40" />{{ t('admin.channelProbe.overview.paused') }} <span class="tabular-nums">{{ summary.paused }}</span>
+        </span>
+      </div>
+
+      <div class="channel-bars grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        <div v-for="item in channelRates" :key="item.key" class="channel-bar flex flex-col gap-2 rounded-xl border border-border p-3">
+          <div class="channel-bar-head flex items-center justify-between gap-2 text-xs">
+            <span class="channel-bar-name truncate font-medium text-foreground">{{ item.name }}</span>
+            <span class="channel-bar-stat inline-flex shrink-0 items-baseline gap-1.5 tabular-nums">
+              <strong class="channel-bar-pct text-foreground">{{ item.rate === null ? '--' : `${item.rate}%` }}</strong>
+              <small class="channel-bar-count text-muted-foreground">{{ item.ok }}/{{ item.total }}</small>
+            </span>
+          </div>
+          <div class="channel-bar-track h-1.5 overflow-hidden rounded-full bg-muted">
+            <div
+              class="channel-bar-fill h-full rounded-full"
+              :class="barFillClass(item.tone)"
+              :style="{ width: `${item.rate ?? 0}%` }"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+        <span>{{ t('admin.channelProbe.overview.note') }}</span>
+        <div class="overview-meta flex flex-wrap gap-3 tabular-nums">
+          <span v-if="overview.last_completed_at">{{ t('admin.channelProbe.lastCompletedAt', { time: formatTime(overview.last_completed_at) }) }}</span>
+          <span>{{ t('admin.channelProbe.channelSamples24h', { ok: summary.ok, total: summary.total }) }}</span>
+          <span v-if="overview.retention_days">{{ t('admin.channelProbe.retention', { days: overview.retention_days }) }}</span>
+        </div>
+      </div>
+    </Card>
+
+    <Card v-if="overview?.enabled && tableView" class="filters p-4">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label class="field flex flex-col gap-1.5 text-xs">
+          <span class="font-medium text-muted-foreground">{{ t('admin.channelProbe.filters.search') }}</span>
+          <Input
+            v-model="filters.q"
+            type="search"
+            class="min-h-[44px] text-base sm:min-h-10 sm:text-sm"
+            :placeholder="t('admin.channelProbe.filters.searchPlaceholder')"
+          />
+        </label>
+        <label class="field flex flex-col gap-1.5 text-xs">
+          <span class="font-medium text-muted-foreground">{{ t('admin.channelProbe.filters.kind') }}</span>
+          <select
+            v-model="filters.kind"
+            class="min-h-[44px] w-full rounded-lg border border-input bg-background px-3 py-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-10 sm:text-sm"
+          >
+            <option value="">{{ t('admin.channelProbe.filters.allKinds') }}</option>
+            <option value="channel">{{ t('admin.channelProbe.kind.channel') }}</option>
+            <option value="model">{{ t('admin.channelProbe.kind.model') }}</option>
+          </select>
+        </label>
+        <label class="field flex flex-col gap-1.5 text-xs">
+          <span class="font-medium text-muted-foreground">{{ t('admin.channelProbe.filters.status') }}</span>
+          <select
+            v-model="filters.status"
+            class="min-h-[44px] w-full rounded-lg border border-input bg-background px-3 py-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-10 sm:text-sm"
+          >
+            <option value="">{{ t('admin.channelProbe.filters.allStatuses') }}</option>
+            <option value="active">{{ t('admin.channelProbe.status.active') }}</option>
+            <option value="paused">{{ t('admin.channelProbe.status.paused') }}</option>
+            <option value="archived">{{ t('admin.channelProbe.status.archived') }}</option>
+          </select>
+        </label>
+        <label class="field flex flex-col gap-1.5 text-xs">
+          <span class="font-medium text-muted-foreground">{{ t('admin.channelProbe.filters.outcome') }}</span>
+          <select
+            v-model="filters.outcome"
+            class="min-h-[44px] w-full rounded-lg border border-input bg-background px-3 py-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-10 sm:text-sm"
+          >
+            <option value="">{{ t('admin.channelProbe.filters.allOutcomes') }}</option>
+            <option value="ok">{{ t('admin.channelProbe.outcomeOk') }}</option>
+            <option value="warn">{{ t('admin.channelProbe.outcomeWarn') }}</option>
+            <option value="bad">{{ t('admin.channelProbe.outcomeBad') }}</option>
+            <option value="skip">{{ t('admin.channelProbe.outcomeSkip') }}</option>
+          </select>
+        </label>
+      </div>
+    </Card>
+
+    <Card v-if="overview?.enabled && !tableView" class="list p-4 sm:p-5 space-y-4">
+      <div class="list-head flex items-center justify-between gap-3">
+        <h2 class="text-base font-semibold text-foreground sm:text-lg">{{ t('admin.channelProbe.targetsTitle') }}</h2>
+        <span class="text-xs tabular-nums text-muted-foreground">{{ formatCount(visibleTargets.length) }}</span>
+      </div>
+      <p v-if="!visibleTargets.length && !enrollOpen" class="py-6 text-center text-sm text-muted-foreground">
+        {{ t('admin.channelProbe.empty') }}
+      </p>
       <ChannelProbeEnrollDialog v-if="enrollOpen" :targets="overview?.targets ?? []" @close="enrollOpen = false" @saved="refresh" />
       <ChannelProbeCards
-        v-if="!tableView && overview?.targets.length"
-        :targets="overview.targets"
-        :running-ids="runningIds"
+        v-if="visibleTargets.length"
+        :targets="visibleTargets"
+        :runs-by-target="runsByTarget"
+        :selected="selectedRoutes"
+        :picked="pickedRuns"
+        :running="runningTargets"
         :candidates="candidates"
-        :now="overview.generated_at_unix_secs"
+        @select-target="selectTarget"
+        @select-cell="selectCell"
+        @run-now="runOne"
         @saved="refresh"
-        @run="runTarget"
-      />
-      <div
-        v-else-if="!tableView"
-        class="card p-5 text-sm"
+        @history="openHistory"
       >
-        {{ !overview ? (loading ? t('ui.channelProbeLoading') : t('ui.channelProbeLoadFailed')) : t('ui.channelProbeEmptyHint') }}
-      </div>
-      <Card
-        v-else
-        variant="default"
-      >
-        <div class="flex flex-wrap items-center gap-3 border-b p-4">
-          <div class="relative flex-1 min-w-[12rem]">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              :model-value="keyword"
-              :placeholder="t('ui.channelProbeSearchPlaceholder')"
-              class="h-8 pl-8"
-              @update:model-value="keyword = String($event ?? '')"
-            />
-          </div>
-          <Select
-            :model-value="kindFilter"
-            @update:model-value="kindFilter = String($event)"
-          >
-            <SelectTrigger class="h-8 w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem
-                v-for="option in kindOptions"
-                :key="option.value"
-                :value="option.value"
-              >
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-          <Select
-            :model-value="statusFilter"
-            @update:model-value="statusFilter = String($event)"
-          >
-            <SelectTrigger class="h-8 w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem
-                v-for="option in statusOptions"
-                :key="option.value"
-                :value="option.value"
-              >
-                {{ option.label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
+        <template #deep="{ target }">
+          <QuizSettings
+            v-if="target.kind === 'model'"
+            :key="`${target.id}-quiz-${deepVersion[target.id] ?? 0}`"
+            :target="target"
+            @saved="refresh"
+            @ran="refresh"
+          />
+          <PelicanHistory
+            v-if="target.kind === 'model'"
+            :key="`${target.id}-pelican-history-${deepVersion[target.id] ?? 0}`"
+            :target-id="target.id"
+          />
+          <PelicanSettings
+            v-if="target.kind === 'model'"
+            :key="`${target.id}-pelican-${deepVersion[target.id] ?? 0}`"
+            :target="target"
+            @saved="refresh"
+            @ran="refresh"
+          />
+        </template>
+      </ChannelProbeCards>
+    </Card>
 
-        <div
-          v-if="loading && !overview"
-          class="p-8 text-center text-sm text-muted-foreground"
-        >
-          {{ t('ui.channelProbeLoading') }}
-        </div>
-        <div
-          v-else-if="visibleTargets.length === 0"
-          class="p-8 text-center"
-        >
-          <p class="text-sm font-medium">
-            {{ overview?.targets.length ? t('ui.channelProbeNoResults') : t('ui.channelProbeEmpty') }}
-          </p>
-          <p
-            v-if="!overview?.targets.length"
-            class="mt-1 text-xs text-muted-foreground"
-          >
-            {{ t('ui.channelProbeEmptyHint') }}
-          </p>
-        </div>
-        <Table v-else>
+    <Card v-if="overview?.enabled && tableView" class="overflow-hidden">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+        <h2 class="text-base font-semibold text-foreground">{{ t('admin.channelProbe.targetsTitle') }}</h2>
+        <span class="text-xs tabular-nums text-muted-foreground">{{ formatCount(filteredTargets.length) }}</span>
+      </div>
+      <div v-if="!filteredTargets.length" class="p-6 text-center text-sm text-muted-foreground">
+        {{ t('admin.channelProbe.empty') }}
+      </div>
+      <div v-else class="overflow-x-auto">
+        <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>{{ t('ui.channelProbeTarget') }}</TableHead>
-              <TableHead class="w-40">
-                {{ t('ui.channelProbeCadence') }}
-              </TableHead>
-              <TableHead class="w-44">
-                {{ t('ui.channelProbeLastResult') }}
-              </TableHead>
-              <TableHead class="w-48">
-                {{ t('ui.channelProbeHistory') }}
-              </TableHead>
-              <TableHead class="w-32">
-                {{ t('ui.channelProbeNextRun') }}
-              </TableHead>
-              <TableHead class="w-28 text-right">
-                {{ t('ui.channelProbeActions') }}
-              </TableHead>
+              <TableHead>{{ t('admin.channelProbe.colChannel') }}</TableHead>
+              <TableHead>{{ t('admin.channelProbe.colKind') }}</TableHead>
+              <TableHead>{{ t('admin.channelProbe.colModel') }}</TableHead>
+              <TableHead>{{ t('admin.channelProbe.colStatus') }}</TableHead>
+              <TableHead>{{ t('admin.channelProbe.colLatest') }}</TableHead>
+              <TableHead>{{ t('admin.channelProbe.col24h') }}</TableHead>
+              <TableHead>{{ t('admin.channelProbe.colNextRun') }}</TableHead>
+              <TableHead class="text-right">{{ t('admin.channelProbe.colActions') }}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            <template v-for="target in visibleTargets" :key="target.id"><TableRow
-              :class="target.enabled ? '' : 'opacity-60'"
-            >
-              <TableCell>
-                <div class="flex items-center gap-2">
-                  <Badge class="whitespace-nowrap" :variant="target.kind === 'channel' ? 'secondary' : 'outline'">
-                    {{ target.kind === 'channel' ? t('ui.channelProbeChannelKind') : t('ui.channelProbeModelKind') }}
+            <template v-for="target in filteredTargets" :key="target.id">
+              <TableRow>
+                <TableCell class="font-medium text-foreground">
+                  {{ targetName(target) }}
+                </TableCell>
+                <TableCell>{{ kindLabel(target.kind) }}</TableCell>
+                <TableCell class="font-mono text-xs">{{ target.model || '--' }}</TableCell>
+                <TableCell>
+                  <Badge :variant="probeStatusBadgeVariant(target.status)">
+                    {{ statusLabel(target.status) }}
                   </Badge>
-                  <div class="min-w-0">
-                    <div class="truncate text-sm font-medium">
-                      {{ target.channel_name || target.channel_id }}
-                    </div>
-                    <div class="truncate text-xs text-muted-foreground">
-                      {{ target.model_name || target.key_id }}
-                    </div>
+                </TableCell>
+                <TableCell>
+                  <div v-if="target.latest" class="latest-cell flex flex-wrap items-center gap-2">
+                    <Badge :variant="probeOutcomeBadgeVariant(target.latest.outcome)">
+                      {{ outcomeLabel(target.latest.outcome) }}
+                    </Badge>
+                    <span class="tabular-nums text-muted-foreground">{{ formatDuration(target.latest.latency_ms) }}</span>
+                    <span v-if="target.latest.http_status" class="tabular-nums text-muted-foreground">{{ target.latest.http_status }}</span>
                   </div>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div class="text-sm">
-                  {{ target.cadence_text }}
-                </div>
-                <div
-                  v-if="target.cadence_is_interval && target.offset_minutes"
-                  class="text-xs text-muted-foreground"
-                >
-                  {{ t('ui.channelProbeOffsetMinutes') }}: {{ target.offset_minutes }}
-                </div>
-              </TableCell>
-              <TableCell>
-                <div class="flex items-center gap-2">
-                  <span
-                    class="h-2.5 w-2.5 shrink-0 rounded-full"
-                    :class="statusDotClass(target.last_status ?? 'unknown')"
-                  />
-                  <span class="text-sm">{{ target.kind === 'model' && target.last_status === 'skip' ? t('ui.channelProbeModelSkipped') : statusLabel(target.last_status) }}</span>
-                </div>
-                <div class="mt-0.5 text-xs text-muted-foreground">
-                  <span v-if="target.last_latency_ms != null">{{ t('ui.channelProbeLatency', { value: formatLatency(target.last_latency_ms) }) }}</span>
-                  <span v-else-if="target.last_run_at_unix_secs == null">{{ t('ui.channelProbeNeverRun') }}</span>
-                </div>
-                <div
-                  v-if="target.consecutive_failures > 1"
-                  class="mt-0.5 text-xs text-destructive"
-                >
-                  {{ t('ui.channelProbeConsecutiveFailures', { count: target.consecutive_failures }) }}
-                </div>
-              </TableCell>
-              <TableCell>
-                <div class="flex items-center gap-0.5">
-                  <button
-                    v-for="(cell, index) in target.history"
-                    :key="`${target.id}-${index}`"
-                    class="h-4 w-1.5 rounded-sm"
-                    :class="statusDotClass(cell.status)"
-                    type="button"
-                    :title="cellTitle(target, cell)"
-                    :aria-label="cellTitle(target, cell)"
-                    @focus="selectedCells[target.id] = index"
-                    @click="selectedCells[target.id] = index"
-                  />
-                  <span
-                    v-for="index in Math.max(0, historyCells - target.history.length)"
-                    :key="`${target.id}-pad-${index}`"
-                    class="h-4 w-1.5 rounded-sm bg-muted"
-                  />
-                </div>
-                <p v-if="target.history[selectedCells[target.id]]" role="status" class="text-xs">{{ cellTitle(target, target.history[selectedCells[target.id]]) }}</p>
-              </TableCell>
-              <TableCell>
-                <div class="text-sm">
-                  {{ target.enabled ? formatNextDue(target.next_due_in_seconds) : t('ui.channelProbePaused') }}
-                </div>
-                <div
-                  v-if="target.last_reason || target.last_status === 'skip'"
-                  class="mt-0.5 line-clamp-2 text-xs text-muted-foreground"
-                >
-                  {{ target.last_status === 'skip' ? target.history[0]?.reason || t('ui.channelProbeSkipReasonUnknown') : target.last_reason }}
-                </div>
-              </TableCell>
-              <TableCell class="text-right">
-                <div class="flex items-center justify-end gap-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    :disabled="runningIds.has(target.id)"
-                    @click="runTarget(target)"
-                  >
-                    <Play
-                      class="h-3.5 w-3.5"
-                      :class="runningIds.has(target.id) ? 'animate-pulse' : ''"
-                    />
-                    <span class="sr-only">{{ t('ui.channelProbeRunNow') }}</span>
-                  </Button>
-                  <ProbeSettingsToggle :expanded="tableSettingsId===target.id" @click="tableSettingsId=tableSettingsId===target.id?'':target.id" />
-                </div>
-              </TableCell>
-            </TableRow>
-              <TableRow v-show="tableSettingsId===target.id"><TableCell :colspan="8"><KeepAlive><ChannelProbeModelSettings v-if="tableSettingsId===target.id" :targets="[target]" :initial="target" :candidates="candidates" @saved="refresh" /></KeepAlive></TableCell></TableRow></template>
+                  <span v-else class="text-muted-foreground">{{ t('admin.channelProbe.noRuns') }}</span>
+                </TableCell>
+                <TableCell class="tabular-nums text-muted-foreground">{{ target.ok_24h }}/{{ target.total_24h }}</TableCell>
+                <TableCell class="tabular-nums text-muted-foreground">{{ formatTime(target.next_run_at) }}</TableCell>
+                <TableCell>
+                  <div class="flex flex-wrap justify-end gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class="min-h-[44px] sm:min-h-8"
+                      :disabled="target.status === 'paused' || runningTargets[target.id]"
+                      @click="runOne(target)"
+                    >
+                      {{ t('admin.channelProbe.runNow') }}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class="min-h-[44px] sm:min-h-8"
+                      @click="openHistory(target)"
+                    >
+                      {{ t('admin.channelProbe.recentRuns') }}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class="min-h-[44px] sm:min-h-8"
+                      @click="toggleTargetStatus(target)"
+                    >
+                      {{ target.status === 'paused' ? t('admin.channelProbe.resume') : t('admin.channelProbe.pause') }}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class="min-h-[44px] sm:min-h-8"
+                      @click="openCadence(target)"
+                    >
+                      {{ t('admin.channelProbe.cadence') }}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class="min-h-[44px] sm:min-h-8"
+                      @click="removeTarget(target)"
+                    >
+                      {{ t('admin.channelProbe.remove') }}
+                    </Button>
+                    <ProbeSettingsToggle :expanded="tableSettingsId === target.id" @click="tableSettingsId = tableSettingsId === target.id ? '' : target.id" />
+                  </div>
+                </TableCell>
+              </TableRow>
+              <TableRow v-show="tableSettingsId === target.id">
+                <TableCell :colspan="8">
+                  <KeepAlive>
+                    <ChannelProbeModelSettings v-if="tableSettingsId === target.id" :targets="[target]" :initial="target" :candidates="candidates" @saved="refresh" />
+                  </KeepAlive>
+                </TableCell>
+              </TableRow>
+            </template>
           </TableBody>
         </Table>
-      </Card>
+      </div>
+    </Card>
 
-      <Card
-        v-if="overview?.notes.length"
-        variant="default"
-        class="mt-4 p-5"
-      >
-        <h3 class="text-sm font-medium">
-          {{ t('ui.channelProbeNotesTitle') }}
-        </h3>
-        <div class="mt-3 space-y-3">
-          <div
-            v-for="note in overview?.notes ?? []"
-            :key="note.kind"
-            class="text-sm"
-          >
-            <div class="font-medium">
-              {{ note.title }}
-            </div>
-            <p class="mt-0.5 text-xs text-muted-foreground">
-              {{ note.body }}
-            </p>
+    <Drawer :open="Boolean(historyTarget)" :title="t('admin.channelProbe.historyTitle')" :description="historyTargetLabel" @update:open="handleHistoryDrawerToggle">
+      <div v-if="historyLoading" class="py-6 text-center text-sm text-muted-foreground">{{ t('admin.channelProbe.loading') }}</div>
+      <div v-else-if="!historyRuns.length" class="py-6 text-center text-sm text-muted-foreground">{{ t('admin.channelProbe.noRuns') }}</div>
+      <div v-else class="history-list space-y-2.5">
+        <div v-for="run in historyRuns" :key="run.id" class="history-item rounded-xl border border-border p-3 space-y-1.5">
+          <div class="history-top flex flex-wrap items-center gap-2 text-xs">
+            <Badge :variant="probeOutcomeBadgeVariant(run.outcome)">{{ outcomeLabel(run.outcome) }}</Badge>
+            <span class="tabular-nums text-muted-foreground">{{ formatTime(run.finished_at) }}</span>
+            <span class="tabular-nums text-muted-foreground">{{ formatDuration(run.latency_ms) }}</span>
+            <span v-if="run.http_status" class="tabular-nums text-muted-foreground">{{ run.http_status }}</span>
           </div>
+          <p v-if="run.reason_code" class="text-xs text-muted-foreground">{{ run.reason_code }}</p>
+          <p v-if="run.error_message" class="text-xs text-destructive">{{ run.error_message }}</p>
         </div>
-      </Card>
-    </div>
+      </div>
+    </Drawer>
 
-
-
-  </PageContainer>
+    <Dialog :open="Boolean(cadenceTarget)" @update:open="handleCadenceDialogToggle">
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{{ t('admin.channelProbe.cadenceTitle') }}</DialogTitle>
+          <DialogDescription>{{ cadenceTarget ? targetName(cadenceTarget) : '' }}</DialogDescription>
+        </DialogHeader>
+        <div class="space-y-3 py-2">
+          <label class="flex flex-col gap-1.5 text-xs">
+            <span class="font-medium text-muted-foreground">{{ t('admin.channelProbe.cadenceInterval') }}</span>
+            <Input v-model.number="cadenceMinutes" type="number" min="5" max="1440" class="min-h-[44px] text-base sm:min-h-10 sm:text-sm" />
+          </label>
+          <div v-if="cadenceError" class="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive">{{ cadenceError }}</div>
+        </div>
+        <DialogFooter class="gap-2">
+          <Button variant="outline" class="min-h-[44px] sm:min-h-9" @click="cadenceTarget = null">{{ t('admin.channelProbe.cancel') }}</Button>
+          <Button class="min-h-[44px] sm:min-h-9" :disabled="cadenceSaving" @click="saveCadence">{{ t('admin.channelProbe.save') }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-const { t } = useI18n()
-
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Play, Search } from 'lucide-vue-next'
-import ProbeSettingsToggle from './ProbeSettingsToggle.vue'
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { LayoutGrid, Play, Plus, RefreshCw, Table2 } from 'lucide-vue-next'
 import {
-  fetchChannelProbeOverview,
+  deleteChannelProbeTarget,
   fetchChannelProbeCandidates,
-  type ChannelProbeCandidate,
+  fetchChannelProbeOverview,
+  fetchChannelProbeRuns,
+  runAllChannelProbes,
   runChannelProbeTarget,
-  type ChannelProbeOverview,
-  type ChannelProbeHistoryCell,
-  type ChannelProbeStatus,
-  type ChannelProbeTargetView,
+  updateChannelProbeTarget,
+  type ProbeCandidate,
+  type ProbeOverview,
+  type ProbeRunItem,
+  type ProbeTargetItem,
 } from '@/api/channel-probe'
+import { PageHeader } from '@/components/layout'
+import {
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Drawer,
+  Input,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui'
+import { useConfirm } from '@/composables/useConfirm'
+import { formatCount, formatDuration, formatTime } from '@/utils/format'
+import ChannelProbeCards from './ChannelProbeCards.vue'
 import ChannelProbeEnrollDialog from './ChannelProbeEnrollDialog.vue'
 import ChannelProbeModelSettings from './ChannelProbeModelSettings.vue'
-import { PageContainer } from '@/components/layout'
-import { Badge } from '@/components/ui'
-import Button from '@/components/ui/button.vue'
-import Card from '@/components/ui/card.vue'
-import Input from '@/components/ui/input.vue'
-import Select from '@/components/ui/select.vue'
-import SelectContent from '@/components/ui/select-content.vue'
-import SelectItem from '@/components/ui/select-item.vue'
-import SelectTrigger from '@/components/ui/select-trigger.vue'
-import SelectValue from '@/components/ui/select-value.vue'
-import Table from '@/components/ui/table.vue'
-import TableBody from '@/components/ui/table-body.vue'
-import TableCell from '@/components/ui/table-cell.vue'
-import TableHead from '@/components/ui/table-head.vue'
-import TableHeader from '@/components/ui/table-header.vue'
-import TableRow from '@/components/ui/table-row.vue'
-import ChannelProbeCards from './ChannelProbeCards.vue'
-import { useToast } from '@/composables/useToast'
-import { log } from '@/utils/logger'
+import PelicanHistory from './PelicanHistory.vue'
+import PelicanSettings from './PelicanSettings.vue'
+import ProbeSettingsToggle from './ProbeSettingsToggle.vue'
+import QuizSettings from './QuizSettings.vue'
+import {
+  groupProbeChannels,
+  probeOutcomeBadgeVariant,
+  probeStatusBadgeVariant,
+  targetChannelName,
+} from './probeRoutes'
 
-const { success, error } = useToast()
-
-/** Server-side cap on the history strip; kept in sync with `payload::HISTORY_CELLS`. */
-const historyCells = 30
-
-const overview = ref<ChannelProbeOverview | null>(null)
+const { t } = useI18n()
+const { confirm } = useConfirm()
+const overview = ref<ProbeOverview | null>(null)
+const candidates = ref<ProbeCandidate[]>([])
 const loading = ref(false)
-const keyword = ref('')
-const kindFilter = ref('all')
-const statusFilter = ref('all')
-const runningIds = ref(new Set<string>())
+const runningAll = ref(false)
+const runningTargets = ref<Record<string, boolean>>({})
+const error = ref('')
 const enrollOpen = ref(false)
-const tableSettingsId = ref('')
-
-let pollTimer: number | undefined
-
-const kindOptions = computed(() => [
-  { value: 'all', label: t('ui.channelProbeAllKinds') },
-  { value: 'channel', label: t('ui.channelProbeChannelKind') },
-  { value: 'model', label: t('ui.channelProbeModelKind') },
-])
-
-const statusOptions = computed(() => [
-  { value: 'all', label: t('ui.channelProbeAllStatuses') },
-  { value: 'ok', label: t('ui.channelProbeStatusOk') },
-  { value: 'warn', label: t('ui.channelProbeStatusWarn') },
-  { value: 'bad', label: t('ui.channelProbeStatusBad') },
-  { value: 'skip', label: t('ui.channelProbeStatusSkip') },
-  { value: 'unknown', label: t('ui.channelProbeStatusUnknown') },
-])
-
-
-
 const tableView = ref(false)
-const candidates = ref<ChannelProbeCandidate[]>([])
-const channelStates = ['ok', 'warn', 'bad'] as const
-const channelChecks = computed(() => {
-  const data=overview.value
-  return data?.targets.filter(target => target.kind === 'channel' && target.enabled).flatMap(target=>target.history).filter(cell=>cell.at_unix_secs>=data.generated_at_unix_secs-86400 && cell.at_unix_secs<=data.generated_at_unix_secs)
-})
-const distribution = computed(() => (['ok', 'warn', 'bad', 'skip', 'unknown'] as const).map(status => ({
-  status, count: channelChecks.value?.filter(cell => cell.status === status).length,
-})))
-const availability = computed(() => {
-  const measured = channelChecks.value?.filter(cell => channelStates.some(status => cell.status === status))
-  if (!measured?.length) return null
-  return (100 * measured.filter(cell => cell.status === 'ok').length / measured.length).toFixed(1)
+const tableSettingsId = ref('')
+const deepVersion = ref<Record<string, number>>({})
+const runsByTarget = ref<Record<string, ProbeRunItem[]>>({})
+const selectedRoutes = ref<Record<string, string>>({})
+const pickedRuns = ref<Record<string, ProbeRunItem>>({})
+const historyTarget = ref<ProbeTargetItem | null>(null)
+const historyRuns = ref<ProbeRunItem[]>([])
+const historyLoading = ref(false)
+const cadenceTarget = ref<ProbeTargetItem | null>(null)
+const cadenceMinutes = ref(60)
+const cadenceSaving = ref(false)
+const cadenceError = ref('')
+const filters = ref({
+  q: '',
+  kind: '',
+  status: '',
+  outcome: '',
 })
 
-const visibleTargets = computed(() => {
-  const targets = overview.value?.targets ?? []
-  const needle = keyword.value.trim().toLowerCase()
-  return targets.filter((target) => {
-    if (target.archived) return false
-    if (kindFilter.value !== 'all' && target.kind !== kindFilter.value) return false
-    const status = target.last_status ?? 'unknown'
-    if (statusFilter.value !== 'all' && status !== statusFilter.value) return false
-    if (!needle) return true
-    return [target.channel_name, target.channel_id, target.model_name, target.key_id]
-      .filter(Boolean)
-      .some(value => String(value).toLowerCase().includes(needle))
+const visibleTargets = computed(() => overview.value?.targets ?? [])
+
+const filteredTargets = computed(() => {
+  const q = filters.value.q.trim().toLowerCase()
+  return visibleTargets.value.filter((target) => {
+    if (filters.value.kind && target.kind !== filters.value.kind) return false
+    if (filters.value.status && target.status !== filters.value.status) return false
+    if (filters.value.outcome && target.latest?.outcome !== filters.value.outcome) return false
+    if (!q) return true
+    const text = `${targetName(target)} ${target.model} ${target.channel_id ?? ''}`.toLowerCase()
+    return text.includes(q)
   })
 })
 
-function statusLabel(status: ChannelProbeStatus | null): string {
-  switch (status) {
-    case 'ok':
-      return t('ui.channelProbeStatusOk')
-    case 'warn':
-      return t('ui.channelProbeStatusWarn')
-    case 'bad':
-      return t('ui.channelProbeStatusBad')
-    case 'skip':
-      return t('ui.channelProbeStatusSkip')
-    default:
-      return t('ui.channelProbeStatusUnknown')
+const summary = computed(() => {
+  const list = visibleTargets.value
+  const active = list.filter((item) => item.status !== 'archived')
+  const groups = groupProbeChannels(active)
+  const models = new Set(active.filter((item) => item.kind === 'model').map((item) => `${item.channel_id ?? ''}:${item.model}`))
+  let ok = 0
+  let total = 0
+  let warn = 0
+  let bad = 0
+  let skip = 0
+  let unrun = 0
+  let paused = 0
+  for (const item of active) {
+    ok += item.ok_24h ?? 0
+    total += item.total_24h ?? 0
+    if (item.status === 'paused') paused += 1
+    if (!item.latest) unrun += 1
+    else if (item.latest.outcome === 'warn') warn += 1
+    else if (item.latest.outcome === 'bad') bad += 1
+    else if (item.latest.outcome === 'skip') skip += 1
   }
-}
-
-function statusDotClass(status: ChannelProbeStatus): string {
-  if (status === 'ok') return 'bg-emerald-500'
-  if (status === 'warn') return 'bg-amber-500'
-  if (status === 'bad') return 'bg-red-500'
-  if (status === 'skip') return 'bg-sky-500'
-  return 'bg-muted-foreground/25'
-}
-
-function formatLatency(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`
-  return `${ms}ms`
-}
-
-function formatNextDue(seconds: number): string {
-  if (seconds <= 0) return t('ui.channelProbeNextRunIn', { value: t('ui.channelProbeDueNow') })
-  if (seconds < 60) return t('ui.channelProbeNextRunIn', { value: `${seconds}s` })
-  if (seconds < 3600) return t('ui.channelProbeNextRunIn', { value: `${Math.round(seconds / 60)}m` })
-  if (seconds < 86400) return t('ui.channelProbeNextRunIn', { value: `${Math.round(seconds / 3600)}h` })
-  return t('ui.channelProbeNextRunIn', { value: `${Math.round(seconds / 86400)}d` })
-}
-
-/** Tooltip for one history cell: that check's own result, and its own skip reason when it has one. */
-const selectedCells = ref<Record<string, number>>({})
-function cellTitle(target: ChannelProbeTargetView, cell: ChannelProbeHistoryCell): string {
-  const at = new Date(cell.at_unix_secs * 1000).toLocaleString()
-  if (cell.status === 'skip') {
-    return [at, t(target.kind === 'model' ? 'ui.channelProbeModelSkipped' : 'ui.channelProbeStatusSkip'), cell.reason || t('ui.channelProbeSkipReasonUnknown')].join(' · ')
+  const latestOk = active.filter((item) => item.latest?.outcome === 'ok').length
+  return {
+    channels: groups.length,
+    models: models.size,
+    routes: active.length,
+    enabled: active.filter((item) => item.status === 'active').length,
+    paused,
+    ok: latestOk,
+    warn,
+    bad,
+    skip,
+    unrun,
+    total,
+    rate: total > 0 ? Math.round((ok / total) * 100) : null,
   }
-  return `${at} · ${statusLabel(cell.status)}`
+})
+
+const segments = computed(() => {
+  const total = summary.value.routes || 1
+  return [
+    { key: 'ok', pct: (summary.value.ok / total) * 100 },
+    { key: 'warn', pct: (summary.value.warn / total) * 100 },
+    { key: 'bad', pct: (summary.value.bad / total) * 100 },
+    { key: 'skip', pct: (summary.value.skip / total) * 100 },
+    { key: 'unrun', pct: (summary.value.unrun / total) * 100 },
+  ].filter((item) => item.pct > 0)
+})
+
+const channelRates = computed(() =>
+  groupProbeChannels(visibleTargets.value.filter((item) => item.status !== 'archived')).map((group) => {
+    const ok = group.targets.reduce((acc, item) => acc + (item.ok_24h ?? 0), 0)
+    const total = group.targets.reduce((acc, item) => acc + (item.total_24h ?? 0), 0)
+    const rate = total > 0 ? Math.round((ok / total) * 100) : null
+    return {
+      key: group.key,
+      name: group.name,
+      ok,
+      total,
+      rate,
+      tone: rate === null ? 'muted' : rate >= 95 ? 'ok' : rate >= 80 ? 'warn' : 'bad',
+    }
+  }),
+)
+
+const historyTargetLabel = computed(() => {
+  if (!historyTarget.value) return ''
+  const name = targetName(historyTarget.value)
+  return historyTarget.value.model ? `${name} · ${historyTarget.value.model}` : name
+})
+
+function segClass(key: string) {
+  if (key === 'ok') return 'bg-emerald-500'
+  if (key === 'warn') return 'bg-amber-500'
+  if (key === 'bad') return 'bg-red-500'
+  if (key === 'skip') return 'bg-slate-400'
+  return 'bg-muted-foreground/30'
 }
 
-async function load() {
+function barFillClass(tone: string) {
+  if (tone === 'ok') return 'bg-emerald-500'
+  if (tone === 'warn') return 'bg-amber-500'
+  if (tone === 'bad') return 'bg-red-500'
+  return 'bg-muted-foreground/40'
+}
+
+function targetName(target: ProbeTargetItem) {
+  return targetChannelName(target)
+}
+
+function kindLabel(kind: string) {
+  return kind === 'model' ? t('admin.channelProbe.kind.model') : t('admin.channelProbe.kind.channel')
+}
+
+function statusLabel(status: string) {
+  if (status === 'active') return t('admin.channelProbe.status.active')
+  if (status === 'paused') return t('admin.channelProbe.status.paused')
+  return t('admin.channelProbe.status.archived')
+}
+
+function outcomeLabel(outcome: string) {
+  if (outcome === 'ok') return t('admin.channelProbe.outcomeOk')
+  if (outcome === 'warn') return t('admin.channelProbe.outcomeWarn')
+  if (outcome === 'skip') return t('admin.channelProbe.outcomeSkip')
+  return t('admin.channelProbe.outcomeBad')
+}
+
+function rowKey(target: ProbeTargetItem) {
+  return `${target.channel_id ?? ''}:${target.kind}:${target.model || '__channel__'}`
+}
+
+function selectTarget(key: string, targetId: string) {
+  selectedRoutes.value = { ...selectedRoutes.value, [key]: targetId }
+  void ensureTargetRuns(targetId)
+}
+
+function selectCell(key: string, run: ProbeRunItem) {
+  pickedRuns.value = { ...pickedRuns.value, [key]: run }
+}
+
+async function ensureTargetRuns(targetId: string) {
+  if (!targetId) return
+  const runs = await fetchChannelProbeRuns({ target_id: targetId, limit: 30 })
+  runsByTarget.value = { ...runsByTarget.value, [targetId]: runs }
+}
+
+async function refresh() {
   loading.value = true
+  error.value = ''
   try {
-    overview.value = await fetchChannelProbeOverview()
+    const [ov, cand] = await Promise.all([
+      fetchChannelProbeOverview(),
+      fetchChannelProbeCandidates(),
+    ])
+    overview.value = ov
+    candidates.value = cand
+    const activeIds = groupProbeChannels(ov.targets).flatMap((group) => [
+      ...(group.channels[0] ? [selectedRoutes.value[rowKey(group.channels[0])] || group.channels[0].id] : []),
+      ...group.models.map((m) => selectedRoutes.value[rowKey(m.targets[0])] || m.targets[0].id),
+    ])
+    const pairs = await Promise.all(activeIds.map(async (id) => [id, await fetchChannelProbeRuns({ target_id: id, limit: 30 })] as const))
+    runsByTarget.value = Object.fromEntries(pairs)
+    const nextDeep: Record<string, number> = {}
+    for (const target of ov.targets) nextDeep[target.id] = (deepVersion.value[target.id] ?? 0) + 1
+    deepVersion.value = nextDeep
   } catch (err) {
-    error(t('ui.channelProbeLoadFailed'))
-    log.error('加载渠道检验数据失败:', err)
+    error.value = err instanceof Error ? err.message : t('admin.channelProbe.loadError')
   } finally {
     loading.value = false
   }
 }
 
-
-function refresh() {
-  void load()
-}
-
-async function runTarget(target: ChannelProbeTargetView) {
-  runningIds.value = new Set([...runningIds.value, target.id])
+async function runAll() {
+  runningAll.value = true
   try {
-    const result = await runChannelProbeTarget(target.id)
-    success(t('ui.channelProbeRunFinished', { status: statusLabel(result.status) }))
-    await load()
+    await runAllChannelProbes()
+    await refresh()
   } catch (err) {
-    error(t('ui.channelProbeRunFailed'))
-    log.error('运行渠道检验失败:', err)
+    error.value = err instanceof Error ? err.message : t('admin.channelProbe.runError')
   } finally {
-    const next = new Set(runningIds.value)
-    next.delete(target.id)
-    runningIds.value = next
+    runningAll.value = false
   }
 }
 
+async function runOne(target: ProbeTargetItem) {
+  runningTargets.value = { ...runningTargets.value, [target.id]: true }
+  try {
+    await runChannelProbeTarget(target.id)
+    await refresh()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : t('admin.channelProbe.runError')
+  } finally {
+    const next = { ...runningTargets.value }
+    delete next[target.id]
+    runningTargets.value = next
+  }
+}
 
+async function openHistory(target: ProbeTargetItem) {
+  historyTarget.value = target
+  historyLoading.value = true
+  try {
+    historyRuns.value = await fetchChannelProbeRuns({ target_id: target.id, limit: 30 })
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function handleHistoryDrawerToggle(open: boolean) {
+  if (!open) {
+    historyTarget.value = null
+    historyRuns.value = []
+  }
+}
+
+async function toggleTargetStatus(target: ProbeTargetItem) {
+  const next = target.status === 'paused' ? 'active' : 'paused'
+  await updateChannelProbeTarget(target.id, { status: next })
+  await refresh()
+}
+
+function openCadence(target: ProbeTargetItem) {
+  cadenceTarget.value = target
+  cadenceMinutes.value = target.cadence_minutes
+  cadenceError.value = ''
+}
+
+function handleCadenceDialogToggle(open: boolean) {
+  if (!open) {
+    cadenceTarget.value = null
+  }
+}
+
+async function saveCadence() {
+  if (!cadenceTarget.value) return
+  cadenceSaving.value = true
+  cadenceError.value = ''
+  try {
+    await updateChannelProbeTarget(cadenceTarget.value.id, { cadence_minutes: Number(cadenceMinutes.value) })
+    cadenceTarget.value = null
+    await refresh()
+  } catch (err) {
+    cadenceError.value = err instanceof Error ? err.message : t('admin.channelProbe.saveError')
+  } finally {
+    cadenceSaving.value = false
+  }
+}
+
+async function removeTarget(target: ProbeTargetItem) {
+  const ok = await confirm({
+    title: t('admin.channelProbe.removeConfirmTitle'),
+    description: t('admin.channelProbe.removeConfirmDescription', { name: targetName(target) }),
+    variant: 'destructive',
+  })
+  if (!ok) return
+  await deleteChannelProbeTarget(target.id)
+  await refresh()
+}
 
 onMounted(() => {
-  void fetchChannelProbeCandidates().then(items => { candidates.value = items ?? [] }).catch(() => {})
-  void load()
-  // The overview is cheap and the page is a dashboard: poll while it is open so
-  // a probe that fires elsewhere shows up without a manual refresh.
-  pollTimer = window.setInterval(() => {
-    if (document.hidden) return
-    void load()
-  }, 30_000)
-})
-
-onBeforeUnmount(() => {
-  if (pollTimer) window.clearInterval(pollTimer)
+  void refresh()
 })
 </script>
-
-<style scoped>
-.probe-page { --surface: var(--card); --ink: var(--foreground); --ink-strong: var(--foreground); --ink-2: var(--foreground); --ink-muted: var(--muted-foreground); --border-soft: var(--border); --hover: var(--accent); --shadow: 0 1px 3px #0001; }
-  .page-head {
-    display: flex; align-items: flex-start; justify-content: space-between;
-    gap: 16px; flex-wrap: wrap;
-    padding-bottom: 18px; border-bottom: 1px solid var(--border-soft);
-  }
-  .page-title { font-size: 20px; font-weight: 600; letter-spacing: -.015em; margin: 0; }
-  .page-sub { margin: 5px 0 0; font-size: 12.5px; color: var(--ink-muted); }
-  .page-sub .ok { color: var(--ok-ink); font-weight: 500; }
-  .page-sub .warn { color: var(--warn-ink); font-weight: 500; }
-  .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-  .btn {
-    display: inline-flex; align-items: center; gap: 6px;
-    height: 34px; padding: 0 12px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--surface);
-    font-size: 13px; color: var(--ink);
-    transition: background .12s;
-  }
-  .btn:hover:not(:disabled) { background: var(--hover); }
-  .btn:disabled { opacity: .5; }
-  .btn svg { width: 14px; height: 14px; }
-  .btn-primary {
-    background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 500;
-  }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
-  .btn-icon { width: 34px; padding: 0; justify-content: center; }
-  .btn-sm { height: 28px; font-size: 12px; padding: 0 9px; }
-
-  .select {
-    height: 34px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--ink); font-size: 13px;
-    padding: 0 8px; font-family: inherit;
-  }
-
-  /* ============================================================
-     卡片通用
-     ============================================================ */
-  .card {
-    background: var(--surface); border: 1px solid var(--border-soft);
-    border-radius: var(--radius); box-shadow: var(--shadow);
-  }
-  .card-head {
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    padding: 13px 16px; border-bottom: 1px solid var(--border-soft);
-  }
-  .card-head h2 { font-size: 13.5px; font-weight: 600; margin: 0; }
-  .card-head .hint { font-size: 12px; color: var(--ink-muted); }
-
-  .global { margin-top: 18px; }
-  .global-body { padding: 15px 16px; display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: flex-end; }
-  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-  .field[hidden] { display: none; }
-  .field-label { font-size: 11.5px; color: var(--ink-muted); }
-  .seg { display: inline-flex; flex-wrap: wrap; background: var(--surface-3); border-radius: 8px; padding: 2px; gap: 2px; max-width: 100%; }
-  .kpi-row { margin-top: 18px; display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0,1fr)); }
-  .tile { padding: 14px 15px 13px; }
-  .tile-label { font-size: 12px; color: var(--ink-muted); }
-  .tile-value {
-    margin-top: 7px; font-size: 25px; font-weight: 600; letter-spacing: -.02em;
-    color: var(--ink-strong); display: flex; align-items: baseline; gap: 6px;
-  }
-  .tile-value .unit { font-size: 13px; font-weight: 500; color: var(--ink-muted); }
-  .tile-foot { margin-top: 6px; font-size: 11.5px; color: var(--ink-muted); }
-
-  /* ============================================================
-     整体可用率 + 分布
-     ============================================================ */
-  .overview { margin-top: 12px; padding: 17px 18px; display: flex; gap: 26px; align-items: center; flex-wrap: wrap; }
-  .hero-fig { font-size: 50px; font-weight: 600; letter-spacing: -.03em; line-height: 1; color: var(--ink-strong); }
-  .hero-cap { font-size: 12px; color: var(--ink-muted); margin-top: 6px; }
-  .hero-wrap { min-width: 130px; }
-  .dist { flex: 1; min-width: 260px; }
-  .dist-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
-  .dist-title { font-size: 12.5px; font-weight: 500; }
-  .dist-note { font-size: 11.5px; color: var(--ink-muted); }
-  .segbar { display: flex; height: 8px; gap: 2px; border-radius: 99px; overflow: hidden; }
-  .segbar span { display: block; height: 100%; }
-  .segbar span:first-child { border-radius: 99px 0 0 99px; }
-  .segbar span:last-child  { border-radius: 0 99px 99px 0; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 11px; }
-  .legend-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
-  .legend-item .n { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-  .dot { width: 8px; height: 8px; border-radius: 99px; flex: 0 0 8px; }
-  .list-head {
-    margin-top: 26px; margin-bottom: 11px;
-    display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  }
-  .list-head h2 { font-size: 14px; font-weight: 600; margin: 0; }
-  .list-head .meta { font-size: 12px; color: var(--ink-muted); }
-  .list-head .acts { display: flex; align-items: center; gap: 8px; }
-  .select { display: inline-flex; align-items: center; }
-  .pending { font-size: 12px; color: var(--ink-muted); }
-  .hero-fig small { font-size: 22px; color: var(--ink-muted); }
-  .segbar { background: var(--muted); }
-  .tile-value.ok { color: #047857; } .tile-value.warn { color: #b45309; } .tile-value.bad { color: #b91c1c; }
-  :global(.dark) .tile-value.ok { color: #34d399; } :global(.dark) .tile-value.warn { color: #fbbf24; } :global(.dark) .tile-value.bad { color: #f87171; }
-  .acts { flex-wrap: wrap; }
-  @media (max-width: 760px) { .kpi-row { grid-template-columns: repeat(2,minmax(0,1fr)); } .dist { min-width: min(100%,260px); } }
-</style>
