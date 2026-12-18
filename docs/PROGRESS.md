@@ -1,0 +1,97 @@
+# MoonLight 2.0 本机进度与复验
+
+[项目入口](PRODUCT.md) · [工作区与分支](UPSTREAM.md) · [路线图](ROADMAP.md) · [上游开发说明](developers/local-development.md)
+
+## 2026-12-17 本地基线
+
+本机固定 OctaFuse `v2.23.0`，开发分支 `v2/develop`。初始化覆盖工程、文档与原版运行验证。待开展的首期任务为 New API 只读发现。
+
+| 项目 | 实测结果 |
+|---|---|
+| 环境 | Debian 12 容器，Node.js 24.24.0、npm 11.21.3、Git 2.39.5。8 个可见逻辑核、8.73 GiB 内存、采样可用约 6 GiB、无交换区。构建和测试串行 |
+| 安装与类型 | `npm ci --no-audit --no-fund` 约 22 秒，全仓类型检查含管理端约 29 秒，均通过 |
+| 单元测试 | 首轮因缺官网目录模板中断。按官方 CI 补齐 `catalog` 后重跑，2660 项通过，0 失败、0 跳过，约 33 秒 |
+| 构建 | 核心约 1 秒，代理及打包检查各不足 1 秒，管理端约 26 秒，均通过 |
+| 数据库 | 用户态 PostgreSQL 16.16，首次执行 41 项，第二次新增 0 项、跳过 41 项 |
+| 启动与严格冒烟 | 数据库初始化至停机约 10 秒。代理 `/health` 返回 200，管理端 `/` 返回 307，仪表盘 HTML、管理配置、创建与回读两把测试密钥、审计、MCP 测试服务初始化、删除临时用户均通过。预置用户密钥检查跳过，使用新建测试密钥访问 `/v1/models` 通过 |
+| 收尾 | 临时库与两个进程停止，`15432`、`18787`、`18789` 监听释放 |
+
+验证边界为本机 Node 代理构建产物和管理端开发运行时。生产镜像、旧库升级、界面交互、真实上游、付费请求、各协议转换、SSE 断流和跨站分配均待专项验收。具体断言见[架构](ARCHITECTURE.md)。
+
+## 安装和验证命令
+
+以下命令从 `/workspace/AI网关开发/moonlight` 执行。当前容器没有 Docker CLI 及默认 socket。已安装依赖时从需要复验的步骤开始。首次准备官网模板时使用独立临时目录，固定本次验证通过的提交。后续按目标版本核对模板。[官方 CI](../.github/workflows/docker-compose-smoke.yml)
+
+```bash
+node -v
+npm -v
+npm ci --no-audit --no-fund
+export OCTAFUSE_WEBSITE_ROOT="$(mktemp -d)/website"
+git clone --filter=blob:none --sparse https://github.com/OctaFuse/octafuse-website.git "$OCTAFUSE_WEBSITE_ROOT"
+git -C "$OCTAFUSE_WEBSITE_ROOT" sparse-checkout set catalog
+git -C "$OCTAFUSE_WEBSITE_ROOT" switch --detach c65a788121524d8812c864df58752c44a2451e12
+npm run typecheck
+npm run test:unit
+npm run build -w @octafuse/core
+npm run build -w @octafuse/proxy
+npm run verify:proxy-bundle
+npm run build -w @octafuse/admin
+npm run test:docs
+git diff --check
+git status --short --branch
+```
+
+## 隔离 PostgreSQL 与运行入口
+
+本机原服务占用 `8787` 和 `8789`。先确认测试端口空闲，创建全新本地临时集群。以下示例适用当前 Linux x64 普通用户，使用包自带的安装脚本补齐共享库链接。使用交互提示设置一次性数据库口令。
+
+```bash
+export ML_PG_DIR="$(mktemp -d)"
+npm install --prefix "$ML_PG_DIR" --no-audit --no-fund @embedded-postgres/linux-x64@16.16.0-beta.19
+export ML_PG_BIN="$ML_PG_DIR/node_modules/@embedded-postgres/linux-x64/native/bin"
+"$ML_PG_BIN/postgres" --version
+"$ML_PG_BIN/initdb" -D "$ML_PG_DIR/data" -U moon -A scram-sha-256 -W --locale=C -E UTF8
+"$ML_PG_BIN/pg_ctl" -D "$ML_PG_DIR/data" -l "$ML_PG_DIR/server.log" -o "-h 127.0.0.1 -k $ML_PG_DIR -p 15432 -c shared_buffers=32MB" -w start
+```
+
+为以下各终端私下提供一致的临时 `DATABASE_URL`、`DATABASE_DRIVER=postgres`、`ADMIN_USERNAME` 和 `ADMIN_PASSWORD`。确认目标为回环地址、端口 `15432`、新集群的 `postgres` 库、角色 `moon`。使用干净的开发环境和临时凭据，检查本地配置覆盖项。运行两次迁移，核对第二次全部跳过。
+
+```bash
+npm run db:migrate:pg
+npm run db:migrate:pg
+```
+
+分别启动两个进程。代理入口默认只指定端口，本次通过临时 Node 预加载脚本将监听限定在回环。以下等效复验命令在临时文件中限定监听地址。管理端的根开发脚本会固定 `8789`，因此直接运行其底层入口。
+
+```bash
+# 终端一，在主仓根目录执行
+cat > "$ML_PG_DIR/loopback.cjs" <<'JS'
+const net = require('node:net');
+const listen = net.Server.prototype.listen;
+net.Server.prototype.listen = function (port, ...args) {
+  if (port === 18787) return listen.call(this, port, '127.0.0.1', ...args);
+  return listen.call(this, port, ...args);
+};
+JS
+PORT=18787 node --require "$ML_PG_DIR/loopback.cjs" packages/proxy/dist/runtime/node.js
+```
+
+```bash
+# 终端二，从主仓进入管理端
+cd packages/admin
+HOSTNAME=127.0.0.1 PORT=18789 node --import tsx runtime/node-server.ts
+```
+
+```bash
+# 终端三，在主仓根目录使用全新开发库的测试身份
+export GATEWAY_BASE_URL=http://127.0.0.1:18787
+export GATEWAY_MASTER_URL=http://127.0.0.1:18789
+curl -fsS "$GATEWAY_BASE_URL/health"
+GATEWAY_SMOKE_STRICT=1 npm run test:gateway:postgres-smoke
+```
+
+冒烟会写入临时用户、密钥及 MCP 测试记录。完成后在前两个终端分别按 Ctrl+C，并在创建集群的终端执行停止命令。确认监听释放后再进行下一轮验证。
+
+```bash
+"$ML_PG_BIN/pg_ctl" -D "$ML_PG_DIR/data" -m fast -w stop
+```

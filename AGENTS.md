@@ -1,5 +1,13 @@
 # AGENTS.md
 
+## MoonLight 2.0 本地开发补充
+
+先读 [项目入口](docs/PRODUCT.md)、[进度和复验](docs/PROGRESS.md) 与 [上游维护](docs/UPSTREAM.md)。以下 OctaFuse 说明用于对照原版。当前开发分支为 `v2/develop`，基线为 `v2/main`。本机已有服务占用原版默认端口，使用进度文档中的隔离端口及专用库。
+
+- 在主仓库内开发。旧版独立仓仅供查阅功能行为，复用材料前按[决策记录](docs/DECISIONS.md)核实授权。
+- 需求和验收用例分别维护在[路线图](docs/ROADMAP.md)和[架构](docs/ARCHITECTURE.md)。提交时同步记录实际运行环境、通过项和待验收项。
+- 修改文档时运行 `npm run test:docs` 和 `git diff --check`。官网目录模板需另行准备。变更记录沿用本文件下方的上游约定。
+
 本文件给各类 coding agent。人类开发者读 [README.md](README.md) 和 [docs/README.md](docs/README.md)。
 
 Octafuse Gateway 是 AI 网关：`packages/proxy` 是代理服务，`packages/admin` 是管理后台，共享 `@octafuse/core`。SoloEnt 国际区与中国区当前部署都是 **Docker + Postgres**（区内代理服务与管理后台共用本区库）。Cloudflare / D1 仍是本仓库支持的其他运行后端。

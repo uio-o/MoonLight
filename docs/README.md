@@ -1,5 +1,11 @@
 # Octafuse Gateway 文档
 
+## MoonLight 2.0
+
+[产品与范围](PRODUCT.md) · [架构与验收](ARCHITECTURE.md) · [路线图](ROADMAP.md) · [本机进度与复验](PROGRESS.md) · [决策记录](DECISIONS.md) · [上游与发布](UPSTREAM.md)
+
+## OctaFuse 上游文档
+
 这套文档按读者任务组织。先选择自己的角色，再进入对应目录。
 
 ## 读者入口
