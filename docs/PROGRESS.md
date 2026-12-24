@@ -2,6 +2,23 @@
 
 [项目入口](PRODUCT.md) · [工作区与分支](UPSTREAM.md) · [路线图](ROADMAP.md) · [上游开发说明](developers/local-development.md)
 
+## 2026-12-24 MoonLight 协议转换与 R4 默认值复验
+
+本轮完成来源切片合并、六向文本协议转换、图片双向文生图与参考图编辑、A27/A34 真实入口测试，以及 R4 新建分组默认值修正。主工作树原有的文档、后台与 billing 未提交改动保持原样。
+
+| 项目 | 实测结果 |
+|---|---|
+| 环境 | Debian 12 容器，Node.js 24.22.3、npm 11.21.3、Git 2.39.5，8 个逻辑核、8.7 GiB 内存；用户态 PostgreSQL 16.16（`127.0.0.1:55432` 临时集群）；官网目录模板克隆到 `/tmp/octafuse-website`（`c65a788`）并设置 `OCTAFUSE_WEBSITE_ROOT` |
+| 提交 | 来源切片 `bea02dc2`；合并提交 `1035e5b3`（`v2/develop`）；实现提交 `983ddda0`、`56576a4c`、`4cc56a34`；R4 默认值增量提交 `9287ce6d` |
+| R4 默认值 | `0042` 与 `validateMoonlightGatewayGroupInput` 新建默认均为 `allow_protocol_conversion=true`；显式 `false` 的校验与入库保持 `false`；新增 `0044` 仅执行 `SET DEFAULT TRUE`，不回写既有分组 |
+| 旧库升级 | 临时库先执行 43 个迁移并模拟旧默认 `false`，写入 `legacy-default-false` 与 `legacy-explicit-false`；执行 `0044` 后列默认变为 `true`，两条既有记录仍为 `false`，新建未指定记录为 `true` |
+| 干净 HEAD | 在 `/tmp/moonlight-clean-verify2` 检出 `9287ce6d`，`npm ci` 后在全新库执行 44 个迁移；`typecheck`、core 711 项、proxy 810 项（含 23 项真实代理入口 Postgres 集成测试，0 skipped）、core/proxy 构建、`verify:proxy-bundle`、`test:docs`（4 项）全部通过 |
+| 收尾 | 临时验证数据库、隔离 worktree 与 PostgreSQL 实例已停止或移除；生产库与付费上游未触碰 |
+
+已通过范围：六向文本 JSON/SSE/工具、并行工具与下一轮；OpenAI Images 与 Gemini 非流式文生图及单参考图编辑双向；遮罩、多输出、多参考图、透明背景、流式与不支持尺寸在出站前返回 400。
+
+待验收项：真实部署旧库升级演练与备份恢复；管理端分组创建界面默认值与显式关闭的交互；多轮图片编辑状态、Mask、多输出/多参考图、透明背景、流式图片转换；PRD A32–A36 的计费/成本/断流全量联调；生产镜像与真实上游付费请求。
+
 ## 2026-12-17 本地基线
 
 本机固定 OctaFuse `v2.23.0`，开发分支 `v2/develop`。初始化覆盖工程、文档与原版运行验证。待开展的首期任务为 New API 只读发现。
