@@ -370,7 +370,8 @@ export async function dispatchAnthropicRoute(
         response,
         options?.firstEventTimeoutMs ?? 0,
         `protocol=anthropic providerId=${route.providerId}`,
-        control.beforeFirstEvent
+        control.beforeFirstEvent,
+        route.targetId?.startsWith('moonlight:') ? 'messages' : undefined
       );
       if (peeked.timedOut) {
         return {

@@ -6,6 +6,7 @@ import type { GatewayRepositories } from "@octafuse/core";
 import type { RouteResult } from "./model-router";
 import { dispatchOpenAiRoute } from "./egress/openai-driver";
 import { dispatchOpenAiResponsesRoute } from "./egress/openai-responses-driver";
+import { TEXT_CONVERSION_DISPATCH } from "./egress/openai-text-conversion-driver";
 import type { FirstEventTimeoutOptions } from "./stream-first-event-timeout";
 import type { StreamIdleClockOptions } from "./egress/stream-idle-timeout";
 import type { UpstreamHeadersTimeoutOptions } from "./egress/upstream-fetch-timeout";
@@ -209,7 +210,16 @@ export async function proxyChatCompletions(
 			attempt?: RequestTimingAttempt,
 			context?: DispatchAttemptContext
 		) =>
-			dispatchOpenAiRoute(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context)),
+			route.adapter === 'openai-chat-to-responses'
+				? TEXT_CONVERSION_DISPATCH[route.adapter](
+						route,
+						body,
+						signal,
+						timing,
+						attempt,
+						textStreamDispatchOptions(options, context)
+					)
+				: dispatchOpenAiRoute(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context)),
 		requestSignal,
 		options
 	);
@@ -237,7 +247,23 @@ export async function proxyResponses(
 			attempt?: RequestTimingAttempt,
 			context?: DispatchAttemptContext
 		) =>
-			dispatchOpenAiResponsesRoute(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context)),
+			route.adapter === 'openai-responses-to-chat'
+				? TEXT_CONVERSION_DISPATCH[route.adapter](
+						route,
+						body,
+						signal,
+						timing,
+						attempt,
+						textStreamDispatchOptions(options, context)
+					)
+				: dispatchOpenAiResponsesRoute(
+						route,
+						body,
+						signal,
+						timing,
+						attempt,
+						textStreamDispatchOptions(options, context)
+					),
 		requestSignal,
 		options
 	);
@@ -255,8 +281,8 @@ export async function proxyAnthropicMessages(
 ): Promise<ProxyResult> {
 	return failoverDispatch(
 		repos,
-		routes,
-		"anthropic",
+		routes.filter((route) => route.upstreamProtocol === 'anthropic' || route.adapter === 'messages-chat-bridge'),
+		['anthropic', 'openai'],
 		(
 			route,
 			signal,
@@ -264,7 +290,9 @@ export async function proxyAnthropicMessages(
 			attempt?: RequestTimingAttempt,
 			context?: DispatchAttemptContext
 		) =>
-			dispatchAnthropicRoute(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context)),
+			(route.adapter === 'messages-chat-bridge' ? TEXT_CONVERSION_DISPATCH[route.adapter] : dispatchAnthropicRoute)(
+				route, body, signal, timing, attempt, textStreamDispatchOptions(options, context)
+			),
 		requestSignal,
 		options
 	);

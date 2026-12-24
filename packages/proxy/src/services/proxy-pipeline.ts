@@ -35,6 +35,8 @@ import {
 	markUserModelSuccess,
 } from './user-model-circuit-route';
 import { EMPTY_USAGE, type ProxyResult } from './proxy';
+import { resolveMoonlightRouteSurface } from './moonlight-route-surface';
+import { sanitizeRewrappedHeaders } from './egress/response-headers';
 import type { FailoverDispatchOptions } from './failover-dispatch';
 import { getClientAbortPolicy } from '@octafuse/core/lib/client-abort-policy';
 import { RequestTimingCollector } from './request-timing';
@@ -245,7 +247,32 @@ export async function runProxyPipeline<TBody>(
 	if (parsed instanceof Response) return parsed;
 
 	const { body, rawModelId } = parsed;
-	const resolved = await resolveModelRouting(repos, rawModelId);
+
+	// MoonLight 分组路由优先于 OctaFuse 模型目录：只有 Postgres 且 Key 开启 MoonLight 才接管。
+	const moonlight = await resolveMoonlightRouteSurface(repos, {
+		apiKey,
+		rawModelId,
+		requestProtocol: spec.requestProtocol,
+		requestOperation: spec.requestOperation,
+		body,
+	});
+	if (moonlight.kind === 'denied') {
+		const error = gatewayErrorJson(c, {
+			status: moonlight.status,
+			code: moonlight.code,
+			message: moonlight.message,
+		});
+		return moonlight.status === 400 ? formatMoonlightTextError(error, spec.requestProtocol) : error;
+	}
+	const moonlightResolved = moonlight.kind === 'resolved' ? moonlight : null;
+
+	const resolved = moonlightResolved
+		? {
+				model: moonlightResolved.model,
+				baseModelId: moonlightResolved.baseModelId,
+				explicitGroup: moonlightResolved.effectiveRouteGroup,
+			}
+		: await resolveModelRouting(repos, rawModelId);
 	if (!resolved) {
 		return gatewayErrorJson(c, {
 			status: 404,
@@ -264,12 +291,14 @@ export async function runProxyPipeline<TBody>(
 		});
 	}
 
-	const loaded = await loadProxyRouteSurface(repos, {
-		modelId: baseModelId,
-		routeGroup: effectiveRouteGroup,
-		requestProtocol: spec.requestProtocol,
-		requestOperation: spec.requestOperation,
-	});
+	const loaded: Awaited<ReturnType<typeof loadProxyRouteSurface>> = moonlightResolved
+		? { ok: true, loaded: moonlightResolved.loaded }
+		: await loadProxyRouteSurface(repos, {
+				modelId: baseModelId,
+				routeGroup: effectiveRouteGroup,
+				requestProtocol: spec.requestProtocol,
+				requestOperation: spec.requestOperation,
+			});
 	if (!loaded.ok) {
 		if (spec.logRouteResolutionError) {
 			console.error(`[Gateway ${spec.logTag}] model route resolution failed`, {
@@ -313,6 +342,10 @@ export async function runProxyPipeline<TBody>(
 		console.log(
 			`[Gateway ${spec.logTag}] forwarding baseModelId=${baseModelId} clientModel=${rawModelId} providerIds=${routes.map((r) => r.providerId).join(',')} keyId=${apiKey.keyId}`
 		);
+		if (moonlightResolved) {
+			// MoonLight 选路轨迹：直连/转换顺序与被排除资源，供验收样本核对。
+			console.log(`[Gateway ${spec.logTag}] moonlight route trace`, moonlightResolved.trace);
+		}
 	}
 
 	const nameForLog = modelDisplayName(model, baseModelId);
@@ -345,6 +378,7 @@ export async function runProxyPipeline<TBody>(
 			routes,
 			timing,
 			inboundHeaders: c.req.raw.headers,
+			includeSticky: !moonlightResolved,
 		})),
 		firstChunkTimeoutMs: streamTimeouts.firstChunkTimeoutMs,
 		idleTimeoutMs: streamTimeouts.idleTimeoutMs,
@@ -433,7 +467,12 @@ export async function runProxyPipeline<TBody>(
 				});
 				const stickyTrace = proxyResult.stickyTrace ? await proxyResult.stickyTrace() : null;
 				const timingSnapshot = timing.snapshot();
-				const upstreamRequestBody = spec.accounting.upstreamWireBodyForLog(proxyResult.chosenRoute, body);
+				const chosen = proxyResult.chosenRoute;
+				// The Messages redactor cannot safely log Chat-specific fields and vice versa.
+				// Keep the incoming summary and the actual route metadata for converted attempts.
+				const upstreamRequestBody = moonlightResolved && chosen.adapter !== 'passthrough'
+					? null
+					: spec.accounting.upstreamWireBodyForLog(chosen, body);
 				const sourceBody = spec.accounting.requestBodyForSources?.(body);
 				const event = buildAccountingEvent({
 					requestLogId,
@@ -474,7 +513,26 @@ export async function runProxyPipeline<TBody>(
 			})
 	);
 
-	return withGatewayRequestIdHeader(response, requestLogId);
+	const clientResponse = moonlightResolved && !response.ok && proxyResult.chosenRoute.adapter !== 'passthrough'
+		? await formatMoonlightTextError(response, spec.requestProtocol)
+		: response;
+	return withGatewayRequestIdHeader(clientResponse, requestLogId);
+}
+
+async function formatMoonlightTextError(response: Response, protocol: string): Promise<Response> {
+	const payload = await response.json<{ type?: string; error?: string | { message?: string } }>().catch(() => null);
+	if (protocol === 'anthropic' && payload?.type === 'error' && typeof payload.error === 'object' && typeof payload.error?.message === 'string') {
+		return Response.json(payload, { status: response.status, headers: sanitizeRewrappedHeaders(response.headers) });
+	}
+	const message = typeof payload?.error === 'string' ? payload.error : payload?.error?.message;
+	const code = response.headers.get('x-octafuse-error-code');
+	const type = response.status === 429 ? 'rate_limit_error' : response.status < 500 ? 'invalid_request_error' : protocol === 'anthropic' ? 'api_error' : 'server_error';
+	const error = { type, message: typeof message === 'string' ? message : 'Upstream request failed' };
+	const headers = sanitizeRewrappedHeaders(response.headers);
+	headers.set('Content-Type', 'application/json');
+	return Response.json(protocol === 'anthropic' ? { type: 'error', error } : { error: { ...error, code } }, {
+		status: response.status, headers,
+	});
 }
 
 export async function parseJsonModelBody(

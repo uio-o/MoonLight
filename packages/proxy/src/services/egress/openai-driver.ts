@@ -524,7 +524,8 @@ export async function dispatchOpenAiRoute(
         response,
         options?.firstEventTimeoutMs ?? 0,
         `protocol=openai-chat providerId=${route.providerId}`,
-        control.beforeFirstEvent
+        control.beforeFirstEvent,
+        route.targetId?.startsWith('moonlight:') ? 'chat' : undefined
       );
       if (peeked.timedOut) {
         return {

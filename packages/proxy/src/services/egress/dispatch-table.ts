@@ -66,6 +66,7 @@ import {
 } from './elevenlabs-openai-driver';
 import { dispatchOpenAiImageEdits, dispatchOpenAiImageGenerations, type NormalizedImageEditRequest } from './openai-images-driver';
 import { dispatchVolcengineOpenAiImage } from './volcengine-openai-driver';
+import { TEXT_CONVERSION_DISPATCH } from './openai-text-conversion-driver';
 
 type Timing = {
 	signal?: AbortSignal;
@@ -114,6 +115,7 @@ export const IMPLEMENTED_CONVERSION_ADAPTERS: readonly RouteAdapter[] = [
 	...AUDIO_SPEECH_ADAPTERS,
 	...IMAGE_GENERATION_ADAPTERS,
 	...IMAGE_EDIT_ADAPTERS,
+	...(Object.keys(TEXT_CONVERSION_DISPATCH) as Array<keyof typeof TEXT_CONVERSION_DISPATCH>),
 ];
 
 export function implementedConversionAdapterIds(): readonly string[] {

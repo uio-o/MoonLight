@@ -1,0 +1,313 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer, type ServerResponse } from 'node:http';
+import { test } from 'node:test';
+import { createPostgresStorageContext } from '@octafuse/core';
+import { createProxyApp } from '../../app';
+import { readSseFrames } from '../../services/openai-text-sse-conversion';
+
+const databaseUrl = process.env.MOONLIGHT_TEST_DATABASE_URL;
+const paths = { chat: '/v1/chat/completions', responses: '/v1/responses', messages: '/v1/messages' };
+type Operation = keyof typeof paths;
+type Call = { path: string; body: Record<string, unknown>; credential: string | undefined };
+type Reply = (res: ServerResponse, call: Call) => void;
+
+const chatUsage = { prompt_tokens: 13, completion_tokens: 5, total_tokens: 18, prompt_tokens_details: { cached_tokens: 3 } };
+const responsesUsage = { input_tokens: 13, output_tokens: 5, total_tokens: 18, input_tokens_details: { cached_tokens: 3 } };
+const args = '{"city":"Paris"}';
+const parameters = { type: 'object', properties: { city: { type: 'string' } } };
+const chatTool = { id: 'call_weather', type: 'function', function: { name: 'weather', arguments: args } };
+const responseTool = { type: 'function_call', id: 'fc_weather', call_id: 'call_weather', name: 'weather', arguments: args };
+const messageTool = { type: 'tool_use', id: 'call_weather', name: 'weather', input: { city: 'Paris' } };
+const chatCompletion = {
+	id: 'chat_1', object: 'chat.completion', created: 123, model: 'upstream',
+	choices: [{ index: 0, message: { role: 'assistant', content: 'Weather', tool_calls: [chatTool] }, finish_reason: 'tool_calls' }], usage: chatUsage,
+};
+const responseCompletion = {
+	id: 'resp_1', object: 'response', created_at: 123, model: 'upstream', status: 'completed',
+	output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Weather' }] }, responseTool], usage: responsesUsage,
+};
+const nativeMessage = {
+	id: 'msg_1', type: 'message', role: 'assistant', model: 'upstream', content: [{ type: 'text', text: 'Weather' }],
+	stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 13, output_tokens: 5 },
+};
+
+function json(res: ServerResponse, body: unknown, status = 200): void {
+	res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+}
+
+function data(payload: unknown): string { return `data: ${JSON.stringify(payload)}\n\n`; }
+function event(type: string, fields: Record<string, unknown> = {}): string { return `event: ${type}\n${data({ type, ...fields })}`; }
+function sse(res: ServerResponse, frames: string[]): void {
+	res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(frames.join(''));
+}
+
+function chatChunk(delta: object, finish_reason: string | null = null): string {
+	return data({ id: 'chat_1', object: 'chat.completion.chunk', created: 123, model: 'upstream', choices: [{ index: 0, delta, finish_reason }] });
+}
+
+const chatFrames = [chatChunk({ role: 'assistant' }), chatChunk({ content: 'Weather' }),
+	chatChunk({ tool_calls: [{ index: 0, ...chatTool, function: { name: 'weather', arguments: args.slice(0, 7) } }] }),
+	chatChunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(7) } }] }), chatChunk({}, 'tool_calls'),
+	data({ id: 'chat_1', object: 'chat.completion.chunk', choices: [], usage: chatUsage }), 'data: [DONE]\n\n'];
+const responsesFrames = [event('response.created', { response: { id: 'resp_1' } }),
+	event('response.output_text.delta', { delta: 'Weather' }), event('response.output_item.added', { item: { ...responseTool, arguments: '' } }),
+	event('response.function_call_arguments.delta', { item_id: 'fc_weather', delta: args.slice(0, 7) }),
+	event('response.function_call_arguments.delta', { item_id: 'fc_weather', delta: args.slice(7) }),
+	event('response.completed', { response: responseCompletion })].map((frame, index) => frame.replace(/}\n\n$/, `,"sequence_number":${index}}\n\n`));
+const messagesFrames = [event('message_start', { message: { ...nativeMessage, content: [], stop_reason: null } }),
+	event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Weather' } }),
+	event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }), event('message_stop')];
+
+const requests = {
+	chat: { messages: [{ role: 'user', content: 'Paris?' }], tools: [{ type: 'function', function: { name: 'weather', parameters } }] },
+	responses: { input: 'Paris?', tools: [{ type: 'function', name: 'weather', parameters }] },
+	messages: { max_tokens: 100, messages: [{ role: 'user', content: 'Paris?' }], tools: [{ name: 'weather', input_schema: parameters }] },
+};
+
+async function payloads(response: Response) {
+	assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
+	const values = [];
+	for await (const frame of readSseFrames(response.body!)) if (frame.data !== '[DONE]') values.push(JSON.parse(frame.data));
+	return values;
+}
+
+test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { skip: !databaseUrl }, async (t) => {
+	const storage = await createPostgresStorageContext(databaseUrl!);
+	const { client } = storage;
+	assert.equal(client.driver, 'postgres');
+	const sql = client.raw;
+	const calls: Call[] = [];
+	const replies = new Map<string, Reply>();
+	const server = createServer(async (req, res) => {
+		try {
+			let body = '';
+			for await (const chunk of req) body += chunk;
+			const call = { path: req.url!, body: JSON.parse(body), credential: req.headers.authorization ?? req.headers['x-api-key'] as string | undefined };
+			calls.push(call);
+			const reply = replies.get(call.path);
+			if (!reply) return json(res, { error: 'Unexpected upstream path' }, 500);
+			reply(res, call);
+		} catch {
+			res.destroy();
+		}
+	});
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	const bound = server.address();
+	assert.ok(bound && typeof bound === 'object');
+	const base = `http://127.0.0.1:${bound.port}`;
+	const app = createProxyApp(async () => storage);
+	const prefix = `test-${crypto.randomUUID()}`;
+	const user = `${prefix}-user`;
+	const model = `${prefix}:model`;
+	const modelId = `${prefix}-model-id`;
+	const group = `${prefix}-group`;
+	const keyId = `${prefix}-key`;
+	const headers = { Authorization: `Bearer ${keyId}`, 'Content-Type': 'application/json' };
+	let nextResource = 0;
+	let lastLogId: string | null;
+	t.after(async () => {
+		server.closeAllConnections();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		try {
+			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${user}`;
+			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${user}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${group}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${modelId}`;
+			await sql`DELETE FROM octafuse_gateway.providers WHERE id LIKE ${`${prefix}-%`}`;
+		} finally {
+			await sql.end();
+		}
+	});
+	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${user}, ${`${prefix}@example.test`}, 100)`;
+	const [policy] = await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${group}, ${group}) RETURNING prefer_request_protocol, allow_protocol_conversion`;
+	assert.deepEqual({ ...policy }, { prefer_request_protocol: true, allow_protocol_conversion: true });
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_models (id, name) VALUES (${modelId}, ${model})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
+	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id) VALUES (${keyId}, ${keyId}, ${user}, true, ${group})`;
+
+	async function resource(operations: Operation[], priority: number) {
+		const id = `${prefix}-${++nextResource}`;
+		const endpoints = JSON.stringify({ openai: { base: `${base}/${nextResource}/v1` }, anthropic: { base: `${base}/${nextResource}` } });
+		await sql`INSERT INTO octafuse_gateway.providers (id, name, api_key, endpoints) VALUES (${id}, ${id}, 'mock-key', ${endpoints})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind, base_url) VALUES (${id}, ${id}, ${id}, 'custom', ${base})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref) VALUES (${id}, ${id}, ${id}, ${id}, ${id})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id, priority) VALUES (${group}, ${id}, ${priority})`;
+		const resourcePath = `/${nextResource}`;
+		for (const operation of operations) {
+			const protocol = operation === 'messages' ? 'anthropic' : 'openai';
+			const capabilities = JSON.stringify({ upstream_operation: operation });
+			const upstreamModel = `${id}-${operation}`;
+			await sql`INSERT INTO octafuse_gateway.moonlight_resource_model_mappings (id, resource_id, gateway_model_id, upstream_model_name, upstream_protocol, capabilities) VALUES (${upstreamModel}, ${id}, ${modelId}, ${upstreamModel}, ${protocol}, ${capabilities}::text::jsonb)`;
+		}
+		return { path: (operation: Operation) => `${resourcePath}${paths[operation]}`, model: (operation: Operation) => `${id}-${operation}` };
+	}
+	async function reset(prefer = true, allow = true) {
+		await sql`DELETE FROM octafuse_gateway.moonlight_gateway_group_resources WHERE gateway_group_id = ${group}`;
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET prefer_request_protocol = ${prefer}, allow_protocol_conversion = ${allow} WHERE id = ${group}`;
+		calls.length = 0;
+		replies.clear();
+	}
+	async function send(operation: Operation, fields: object = {}) {
+		const pending: Promise<unknown>[] = [];
+		const response = await app.request(paths[operation], {
+			method: 'POST', headers, body: JSON.stringify({ model, ...requests[operation], ...fields }),
+		}, { STREAM_FIRST_CHUNK_TIMEOUT_MS: '150', STREAM_IDLE_TIMEOUT_MS: '300' }, {
+			waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {},
+		});
+		lastLogId = response.headers.get('x-octafuse-request-id');
+		return { response, accounted: () => Promise.all(pending) };
+	}
+	async function loggedUsage() {
+		const rows = await sql`SELECT input_tokens, output_tokens, cache_read_tokens, status FROM octafuse_gateway.api_key_request_logs WHERE id = ${lastLogId}`;
+		assert.equal(rows.length, 1);
+		return { ...rows[0] };
+	}
+	const native = {
+		chat: { completion: chatCompletion, frames: chatFrames, extra: { logprobs: true } },
+		responses: { completion: responseCompletion, frames: responsesFrames, extra: { store: true } },
+		messages: { completion: nativeMessage, frames: messagesFrames, extra: { thinking: { type: 'enabled', budget_tokens: 64 } } },
+	};
+	for (const operation of Object.keys(paths) as Operation[]) {
+		await t.test(`${operation}: direct JSON and SSE preserve native data on the same multi-endpoint resource`, async () => {
+			await reset(false, true);
+			const both = await resource(['responses', 'messages', 'chat'], 10);
+			const { completion, frames, extra } = native[operation];
+			replies.set(both.path(operation), (res, call) => call.body.stream ? sse(res, frames) : json(res, completion));
+			const ordinary = await send(operation, extra);
+			assert.equal(ordinary.response.status, 200);
+			assert.deepEqual(await ordinary.response.json(), completion);
+			await ordinary.accounted();
+			const streamed = await send(operation, { ...extra, stream: true });
+			assert.equal(streamed.response.status, 200);
+			assert.equal(await streamed.response.text(), frames.join(''));
+			await streamed.accounted();
+			assert.deepEqual(calls.map((call) => call.path), [both.path(operation), both.path(operation)]);
+			assert.equal(calls[0].credential, operation === 'messages' ? 'mock-key' : 'Bearer mock-key');
+			assert.deepEqual(calls[0].body, { model: both.model(operation), ...requests[operation], ...extra });
+		});
+	}
+
+	for (const [ingress, upstream] of [['chat', 'responses'], ['responses', 'chat'], ['messages', 'chat']] as const) {
+		await t.test(`${ingress} → ${upstream}: JSON, SSE, tools and persisted usage`, async () => {
+			await reset();
+			const target = await resource([upstream], 1);
+			replies.set(target.path(upstream), (res, call) => call.body.stream ? sse(res, native[upstream].frames) : json(res, native[upstream].completion));
+			const ordinary = await send(ingress);
+			assert.equal(ordinary.response.status, 200);
+			const answer = await ordinary.response.json();
+			if (ingress === 'chat') assert.deepEqual(answer.choices[0].message.tool_calls, [chatTool]);
+			if (ingress === 'responses') assert.equal(answer.output.find((item: { type: string }) => item.type === 'function_call').call_id, 'call_weather');
+			if (ingress === 'messages') assert.deepEqual(answer.content, [{ type: 'text', text: 'Weather' }, messageTool]);
+			await ordinary.accounted();
+			assert.deepEqual(await loggedUsage(), { input_tokens: 13, output_tokens: 5, cache_read_tokens: 3, status: 'success' });
+			const streamed = await send(ingress, { stream: true, ...(ingress === 'chat' ? { stream_options: { include_usage: true } } : {}) });
+			assert.equal(streamed.response.status, 200);
+			const events = await payloads(streamed.response);
+			if (ingress === 'chat') {
+				assert.equal(events.at(-1).usage.prompt_tokens, 13);
+				assert.equal(events.flatMap((entry) => entry.choices[0]?.delta.tool_calls ?? []).map((call) => call.function.arguments).join(''), args);
+			} else if (ingress === 'responses') {
+				assert.equal(events.at(-1).type, 'response.completed');
+				assert.equal(events.at(-1).response.usage.input_tokens, 13);
+				assert.equal(events.filter((entry) => entry.type === 'response.function_call_arguments.delta').map((entry) => entry.delta).join(''), args);
+			} else {
+				assert.equal(events[0].type, 'message_start');
+				assert.equal(events.at(-1).type, 'message_stop');
+				assert.equal(events.at(-2).usage.output_tokens, 5);
+				assert.equal(events.filter((entry) => entry.delta?.type === 'input_json_delta').map((entry) => entry.delta.partial_json).join(''), args);
+			}
+			await streamed.accounted();
+			assert.deepEqual(await loggedUsage(), { input_tokens: 13, output_tokens: 5, cache_read_tokens: 3, status: 'success' });
+			assert.deepEqual(calls.map((call) => call.path), [target.path(upstream), target.path(upstream)]);
+			assert.equal(calls[0].body.model, target.model(upstream));
+			assert.equal('messages' in calls[0].body, upstream === 'chat');
+			assert.equal('input' in calls[0].body, upstream === 'responses');
+			if (upstream === 'chat') assert.deepEqual(calls[1].body.stream_options, { include_usage: true });
+		});
+	}
+
+	await t.test('protocol preference, conversion toggle and retryable HTTP failure', async () => {
+		for (const [prefer, allow, situation] of [[true, true, 'direct'], [false, true, 'conversion'], [true, false, 'blocked'], [false, false, 'blocked'], [true, true, 'failover']] as const) {
+			await reset(prefer, allow);
+			const converter = await resource(['responses'], 100);
+			replies.set(converter.path('responses'), (res) => json(res, responseCompletion));
+			const direct = situation === 'blocked' ? null : await resource(['chat'], 1);
+			if (direct) replies.set(direct.path('chat'), (res) => situation === 'failover' ? json(res, { error: { message: 'Temporarily unavailable' } }, 503) : json(res, chatCompletion));
+			const result = await send('chat');
+			assert.equal(result.response.status, situation === 'blocked' ? 404 : 200);
+			await result.response.json();
+			await result.accounted();
+			const expected = situation === 'blocked' ? [] : situation === 'conversion' ? [converter.path('responses')]
+				: situation === 'failover' ? [direct!.path('chat'), converter.path('responses')] : [direct!.path('chat')];
+			assert.deepEqual(calls.map((call) => call.path), expected);
+		}
+	});
+
+	await t.test('tool results retain their call IDs on the second request in all three conversions', async () => {
+		for (const [ingress, upstream, fields] of [
+			['chat', 'responses', { messages: [...requests.chat.messages, { role: 'assistant', content: null, tool_calls: [chatTool] }, { role: 'tool', tool_call_id: 'call_weather', content: 'sunny' }] }],
+			['responses', 'chat', { input: [{ role: 'user', content: 'Paris?' }, responseTool, { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' }] }],
+			['messages', 'chat', { messages: [...requests.messages.messages, { role: 'assistant', content: [messageTool] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_weather', content: 'sunny' }] }] }],
+		] as const) {
+			await reset();
+			const target = await resource([upstream], 1);
+			replies.set(target.path(upstream), (res) => json(res, upstream === 'chat'
+				? { ...chatCompletion, choices: [{ message: { role: 'assistant', content: 'It is sunny.' }, finish_reason: 'stop' }] }
+				: { ...responseCompletion, output: [{ type: 'message', content: [{ type: 'output_text', text: 'It is sunny.' }] }] }));
+			const result = await send(ingress, fields);
+			assert.equal(result.response.status, 200);
+			assert.match(await result.response.text(), /It is sunny/);
+			await result.accounted();
+			assert.equal(calls.length, 1);
+			const wireHistory = (calls[0].body.input ?? calls[0].body.messages) as Array<Record<string, unknown>>;
+			assert.deepEqual(wireHistory.at(-1), upstream === 'chat'
+				? { role: 'tool', tool_call_id: 'call_weather', content: 'sunny' }
+				: { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' });
+		}
+	});
+
+	await t.test('unconvertible Messages fields use a capable direct route or fail without calling upstream', async () => {
+		await reset(false, true);
+	await resource(['chat'], 100);
+		const direct = await resource(['messages'], 1);
+		replies.set(direct.path('messages'), (res) => json(res, nativeMessage));
+		const special = { thinking: { type: 'enabled', budget_tokens: 64 } };
+		const result = await send('messages', special);
+		assert.equal(result.response.status, 200);
+		await result.response.json();
+		await result.accounted();
+		assert.deepEqual(calls.map((call) => call.path), [direct.path('messages')]);
+		await reset();
+		await resource(['chat'], 1);
+		const rejected = await send('messages', special);
+		assert.equal(rejected.response.status, 400);
+		const error = await rejected.response.json();
+		assert.equal(error.type, 'error');
+		assert.match(error.error.message, /thinking/);
+		assert.equal(calls.length, 0);
+	});
+
+	await t.test('ignores initial SSE events before failover and never replays after business content', async () => {
+		for (const afterBusinessEvent of [false, true]) {
+			await reset();
+			const first = await resource(['responses'], 10);
+			const backup = await resource(['responses'], 1);
+			replies.set(first.path('responses'), (res) => {
+				res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+				res.write(`: heartbeat\n\n${responsesFrames[0]}`);
+				if (afterBusinessEvent) res.end(responsesFrames[1]);
+			});
+			replies.set(backup.path('responses'), (res) => sse(res, responsesFrames));
+			const result = await send('chat', { stream: true });
+			assert.equal(result.response.status, 200);
+			const events = await payloads(result.response);
+			await result.accounted();
+			assert.equal(events.filter((entry) => entry.choices?.[0]?.delta.content === 'Weather').length, 1);
+			assert.deepEqual(calls.map((call) => call.path), afterBusinessEvent ? [first.path('responses')] : [first.path('responses'), backup.path('responses')]);
+			assert.equal(Boolean(events.at(-1).error), afterBusinessEvent);
+			assert.equal((await loggedUsage()).status, afterBusinessEvent ? 'incomplete' : 'success');
+		}
+	});
+});
