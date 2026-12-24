@@ -83,6 +83,93 @@ const requests = {
 	messages: { max_tokens: 100, messages: [{ role: 'user', content: 'Paris?' }], tools: [{ name: 'weather', input_schema: parameters }] },
 };
 
+const timeArgs = '{"zone":"CET"}';
+const timeParameters = { type: 'object', properties: { zone: { type: 'string' } } };
+const chatTimeTool = { id: 'call_time', type: 'function', function: { name: 'time', arguments: timeArgs } };
+const responseTimeTool = { type: 'function_call', id: 'fc_time', call_id: 'call_time', name: 'time', arguments: timeArgs };
+const messageTimeTool = { type: 'tool_use', id: 'call_time', name: 'time', input: { zone: 'CET' } };
+const parallelRequests = {
+	chat: {
+		messages: [{ role: 'user', content: 'Paris and time?' }],
+		tools: [
+			{ type: 'function', function: { name: 'weather', parameters } },
+			{ type: 'function', function: { name: 'time', parameters: timeParameters } },
+		],
+	},
+	responses: {
+		input: 'Paris and time?',
+		tools: [
+			{ type: 'function', name: 'weather', parameters },
+			{ type: 'function', name: 'time', parameters: timeParameters },
+		],
+	},
+	messages: {
+		max_tokens: 100,
+		messages: [{ role: 'user', content: 'Paris and time?' }],
+		tools: [
+			{ name: 'weather', input_schema: parameters },
+			{ name: 'time', input_schema: timeParameters },
+		],
+	},
+};
+const chatParallelCompletion = {
+	id: 'chat_2', object: 'chat.completion', created: 123, model: 'upstream',
+	choices: [{ index: 0, message: { role: 'assistant', content: 'Checking', tool_calls: [chatTool, chatTimeTool] }, finish_reason: 'tool_calls' }],
+	usage: chatUsage,
+};
+const responsesParallelCompletion = {
+	id: 'resp_2', object: 'response', created_at: 123, model: 'upstream', status: 'completed',
+	output: [
+		{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking' }] },
+		responseTool,
+		responseTimeTool,
+	],
+	usage: responsesUsage,
+};
+const messagesParallelCompletion = {
+	id: 'msg_2', type: 'message', role: 'assistant', model: 'upstream',
+	content: [{ type: 'text', text: 'Checking' }, messageTool, messageTimeTool],
+	stop_reason: 'tool_use', stop_sequence: null, usage: messagesToolUsage,
+};
+const chatParallelFrames = [
+	chatChunk({ role: 'assistant' }),
+	chatChunk({ content: 'Checking' }),
+	chatChunk({ tool_calls: [{ index: 0, id: 'call_weather', type: 'function', function: { name: 'weather', arguments: args.slice(0, 7) } }] }),
+	chatChunk({ tool_calls: [{ index: 1, id: 'call_time', type: 'function', function: { name: 'time', arguments: timeArgs.slice(0, 5) } }] }),
+	chatChunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(7) } }] }),
+	chatChunk({ tool_calls: [{ index: 1, function: { arguments: timeArgs.slice(5) } }] }),
+	chatChunk({}, 'tool_calls'),
+	data({ id: 'chat_2', object: 'chat.completion.chunk', choices: [], usage: chatUsage }),
+	'data: [DONE]\n\n',
+];
+const responsesParallelFrames = [
+	event('response.created', { response: { id: 'resp_2' } }),
+	event('response.output_text.delta', { delta: 'Checking' }),
+	event('response.output_item.added', { item: { ...responseTool, arguments: '' } }),
+	event('response.output_item.added', { item: { ...responseTimeTool, arguments: '' } }),
+	event('response.function_call_arguments.delta', { item_id: 'fc_weather', delta: args.slice(0, 7) }),
+	event('response.function_call_arguments.delta', { item_id: 'fc_time', delta: timeArgs.slice(0, 5) }),
+	event('response.function_call_arguments.delta', { item_id: 'fc_weather', delta: args.slice(7) }),
+	event('response.function_call_arguments.delta', { item_id: 'fc_time', delta: timeArgs.slice(5) }),
+	event('response.completed', { response: responsesParallelCompletion }),
+].map((frame, index) => frame.replace(/}\n\n$/, `,"sequence_number":${index}}\n\n`));
+const messagesParallelFrames = [
+	event('message_start', { message: { id: 'msg_2', type: 'message', role: 'assistant', model: 'upstream', content: [], stop_reason: null, usage: { ...messagesToolUsage, output_tokens: 0 } } }),
+	event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+	event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Checking' } }),
+	event('content_block_stop', { index: 0 }),
+	event('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'call_weather', name: 'weather', input: {} } }),
+	event('content_block_start', { index: 2, content_block: { type: 'tool_use', id: 'call_time', name: 'time', input: {} } }),
+	event('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: args.slice(0, 7) } }),
+	event('content_block_delta', { index: 2, delta: { type: 'input_json_delta', partial_json: timeArgs.slice(0, 5) } }),
+	event('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: args.slice(7) } }),
+	event('content_block_delta', { index: 2, delta: { type: 'input_json_delta', partial_json: timeArgs.slice(5) } }),
+	event('content_block_stop', { index: 1 }),
+	event('content_block_stop', { index: 2 }),
+	event('message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 5 } }),
+	event('message_stop'),
+];
+
 async function payloads(response: Response) {
 	assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
 	const values = [];
@@ -252,6 +339,187 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 			if (upstream === 'chat') assert.deepEqual(calls[1].body.stream_options, { include_usage: true });
 		});
 	}
+
+	await t.test('A27: all six conversions preserve parallel tool calls, split SSE arguments and next-round tool results', async () => {
+		const parallelUpstream = {
+			chat: { completion: chatParallelCompletion, frames: chatParallelFrames },
+			responses: { completion: responsesParallelCompletion, frames: responsesParallelFrames },
+			messages: { completion: messagesParallelCompletion, frames: messagesParallelFrames },
+		};
+		const nextRound = {
+			chat: { ...chatCompletion, choices: [{ message: { role: 'assistant', content: 'It is sunny at CET.' }, finish_reason: 'stop' }] },
+			responses: { ...responseCompletion, output: [{ type: 'message', content: [{ type: 'output_text', text: 'It is sunny at CET.' }] }] },
+			messages: { ...nativeMessage, content: [{ type: 'text', text: 'It is sunny at CET.' }] },
+		};
+		const expectedTools = [['call_weather', 'weather', { city: 'Paris' }], ['call_time', 'time', { zone: 'CET' }]] as const;
+		for (const [ingress, upstream] of [
+			['chat', 'responses'], ['responses', 'chat'], ['messages', 'chat'],
+			['chat', 'messages'], ['responses', 'messages'], ['messages', 'responses'],
+		] as const) {
+			await reset();
+			const target = await resource([upstream], 1);
+			const fixture = parallelUpstream[upstream];
+			replies.set(target.path(upstream), (res) => json(res, fixture.completion));
+			const ordinary = await send(ingress, parallelRequests[ingress]);
+			assert.equal(ordinary.response.status, 200);
+			const answer = await ordinary.response.json();
+			if (ingress === 'chat') {
+				assert.deepEqual(
+					answer.choices[0].message.tool_calls.map((call: { id: string; function: { name: string; arguments: string } }) =>
+						[call.id, call.function.name, JSON.parse(call.function.arguments)]),
+					expectedTools
+				);
+			} else if (ingress === 'responses') {
+				assert.deepEqual(
+					answer.output.filter((item: { type: string }) => item.type === 'function_call')
+						.map((item: { call_id: string; name: string; arguments: string }) => [item.call_id, item.name, JSON.parse(item.arguments)]),
+					expectedTools
+				);
+			} else {
+				assert.deepEqual(
+					answer.content.filter((block: { type: string }) => block.type === 'tool_use')
+						.map((block: { id: string; name: string; input: unknown }) => [block.id, block.name, block.input]),
+					expectedTools
+				);
+			}
+			await ordinary.accounted();
+
+			replies.set(target.path(upstream), (res) => sse(res, fixture.frames));
+			const streamed = await send(ingress, {
+				...parallelRequests[ingress],
+				stream: true,
+				...(ingress === 'chat' ? { stream_options: { include_usage: true } } : {}),
+			});
+			assert.equal(streamed.response.status, 200);
+			const events = await payloads(streamed.response);
+			if (ingress === 'chat') {
+				const byIndex = new Map<number, { id: string; name: string; arguments: string }>();
+				for (const event of events) {
+					for (const call of event.choices?.[0]?.delta?.tool_calls ?? []) {
+						const entry = byIndex.get(call.index) ?? { id: '', name: '', arguments: '' };
+						if (call.id) entry.id = call.id;
+						if (call.function?.name) entry.name = call.function.name;
+						if (call.function?.arguments) entry.arguments += call.function.arguments;
+						byIndex.set(call.index, entry);
+					}
+				}
+				assert.deepEqual(
+					[...byIndex.values()].map((entry) => [entry.id, entry.name, JSON.parse(entry.arguments)]),
+					expectedTools
+				);
+				assert.equal(events.at(-1).usage.prompt_tokens, 13);
+			} else if (ingress === 'responses') {
+				const argsByItem = new Map<string, string>();
+				for (const event of events) {
+					if (event.type === 'response.function_call_arguments.delta') {
+						argsByItem.set(event.item_id, (argsByItem.get(event.item_id) ?? '') + event.delta);
+					}
+				}
+				assert.deepEqual([...argsByItem.values()].map((raw) => JSON.parse(raw)), [{ city: 'Paris' }, { zone: 'CET' }]);
+				const completed = events.at(-1);
+				assert.equal(completed.type, 'response.completed');
+				assert.deepEqual(
+					completed.response.output.filter((item: { type: string }) => item.type === 'function_call')
+						.map((item: { call_id: string; name: string; arguments: string }) => [item.call_id, item.name, JSON.parse(item.arguments)]),
+					expectedTools
+				);
+			} else {
+				const blocks = new Map<number, { id: string; name: string; arguments: string }>();
+				for (const event of events) {
+					if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
+						blocks.set(event.index, { id: event.content_block.id, name: event.content_block.name, arguments: '' });
+					}
+					if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta') {
+						const block = blocks.get(event.index);
+						assert.ok(block);
+						block.arguments += event.delta.partial_json;
+					}
+				}
+				assert.deepEqual(
+					[...blocks.values()].map((block) => [block.id, block.name, JSON.parse(block.arguments)]),
+					expectedTools
+				);
+				assert.equal(events.at(-1).type, 'message_stop');
+				assert.equal(events.at(-2).delta.stop_reason, 'tool_use');
+			}
+			await streamed.accounted();
+
+			const nextFields = ingress === 'chat'
+				? {
+						...parallelRequests.chat,
+						messages: [
+							...parallelRequests.chat.messages,
+							{ role: 'assistant', content: 'Checking', tool_calls: [chatTool, chatTimeTool] },
+							{ role: 'tool', tool_call_id: 'call_weather', content: 'sunny' },
+							{ role: 'tool', tool_call_id: 'call_time', content: 'CET' },
+						],
+					}
+				: ingress === 'responses'
+					? {
+							...parallelRequests.responses,
+							input: [
+								{ role: 'user', content: 'Paris and time?' },
+								responseTool,
+								responseTimeTool,
+								{ type: 'function_call_output', call_id: 'call_weather', output: 'sunny' },
+								{ type: 'function_call_output', call_id: 'call_time', output: 'CET' },
+							],
+						}
+					: {
+							...parallelRequests.messages,
+							messages: [
+								...parallelRequests.messages.messages,
+								{ role: 'assistant', content: [{ type: 'text', text: 'Checking' }, messageTool, messageTimeTool] },
+								{
+									role: 'user',
+									content: [
+										{ type: 'tool_result', tool_use_id: 'call_weather', content: 'sunny' },
+										{ type: 'tool_result', tool_use_id: 'call_time', content: 'CET' },
+									],
+								},
+							],
+						};
+			replies.set(target.path(upstream), (res) => json(res, nextRound[upstream]));
+			const second = await send(ingress, nextFields);
+			assert.equal(second.response.status, 200);
+			assert.match(await second.response.text(), /It is sunny at CET\./);
+			await second.accounted();
+			assert.equal(calls.length, 3);
+			assert.deepEqual(calls.map((call) => call.path), [target.path(upstream), target.path(upstream), target.path(upstream)]);
+			const wire = calls[2]!.body;
+			if (upstream === 'chat') {
+				const history = wire.messages as Array<Record<string, unknown>>;
+				const assistant = history.find((message) => Array.isArray(message.tool_calls))!;
+				assert.deepEqual((assistant.tool_calls as Array<{ id: string }>).map((call) => call.id), ['call_weather', 'call_time']);
+				assert.deepEqual(
+					history.filter((message) => message.role === 'tool').map((message) => [message.tool_call_id, message.content]),
+					[['call_weather', 'sunny'], ['call_time', 'CET']]
+				);
+			} else if (upstream === 'responses') {
+				const input = wire.input as Array<Record<string, unknown>>;
+				assert.deepEqual(
+					input.filter((item) => item.type === 'function_call').map((item) => item.call_id),
+					['call_weather', 'call_time']
+				);
+				assert.deepEqual(
+					input.filter((item) => item.type === 'function_call_output').map((item) => [item.call_id, item.output]),
+					[['call_weather', 'sunny'], ['call_time', 'CET']]
+				);
+			} else {
+				const history = wire.messages as Array<Record<string, unknown>>;
+				const assistant = history.at(-2)!;
+				const user = history.at(-1)!;
+				assert.deepEqual(
+					(assistant.content as Array<{ type: string; id?: string }>).filter((block) => block.type === 'tool_use').map((block) => block.id),
+					['call_weather', 'call_time']
+				);
+				assert.deepEqual(
+					(user.content as Array<{ tool_use_id: string; content: string }>).map((block) => [block.tool_use_id, block.content]),
+					[['call_weather', 'sunny'], ['call_time', 'CET']]
+				);
+			}
+		}
+	});
 
 	await t.test('protocol preference, conversion toggle and retryable HTTP failure', async () => {
 		for (const [prefer, allow, situation] of [[true, true, 'direct'], [false, true, 'conversion'], [true, false, 'blocked'], [false, false, 'blocked'], [true, true, 'failover']] as const) {

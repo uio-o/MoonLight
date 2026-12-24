@@ -7,7 +7,7 @@ import type { RouteResult } from "./model-router";
 import { dispatchOpenAiRoute } from "./egress/openai-driver";
 import { dispatchOpenAiResponsesRoute } from "./egress/openai-responses-driver";
 import { textConversionDispatchFor } from "./egress/openai-text-conversion-driver";
-import { dispatchGeminiToOpenAiImage } from "./egress/gemini-to-openai-image-driver";
+import { dispatchGeminiToOpenAiImage, dispatchGeminiToOpenAiImageEdit } from "./egress/gemini-to-openai-image-driver";
 import type { FirstEventTimeoutOptions } from "./stream-first-event-timeout";
 import type { StreamIdleClockOptions } from "./egress/stream-idle-timeout";
 import type { UpstreamHeadersTimeoutOptions } from "./egress/upstream-fetch-timeout";
@@ -324,7 +324,7 @@ export async function proxyImageEdits(
 	return failoverDispatch(
 		repos,
 		routes,
-		["openai", "minimax"],
+		["openai", "minimax", "gemini"],
 		(
 			route,
 			signal,
@@ -512,6 +512,16 @@ export async function proxyGeminiImagePassthrough(
 						attempt,
 						geminiImageOptions
 					)
+				: route.adapter === 'gemini-to-openai-image-edits'
+					? dispatchGeminiToOpenAiImageEdit(
+							route,
+							action,
+							body,
+							signal,
+							timing,
+							attempt,
+							geminiImageOptions
+						)
 				: dispatchGeminiImagePassthroughRoute(
 						route,
 						action,

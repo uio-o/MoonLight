@@ -64,6 +64,8 @@ describe('adapter registry', () => {
 			'volcengine-image',
 			'gemini-image',
 			'gemini-to-openai-images',
+			'gemini-image-edit',
+			'gemini-to-openai-image-edits',
 			'elevenlabs-tts',
 			'elevenlabs-asr-file',
 			'xai-image',
@@ -171,7 +173,19 @@ describe('adapter registry', () => {
 			upstreamProtocol: 'openai',
 			upstreamOperation: 'images.generations',
 		});
-		assert.equal(listConversionAdapters().length, 31);
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['gemini-image-edit'], {
+			requestProtocol: 'openai',
+			requestOperation: 'images.edits',
+			upstreamProtocol: 'gemini',
+			upstreamOperation: 'models.generate',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['gemini-to-openai-image-edits'], {
+			requestProtocol: 'gemini',
+			requestOperation: 'models.generate',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'images.edits',
+		});
+		assert.equal(listConversionAdapters().length, 33);
 		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['dashscope-tts-qwen-audio'], {
 			requestProtocol: 'openai',
 			requestOperation: 'audio.speech',

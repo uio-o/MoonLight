@@ -32,7 +32,11 @@ import type { LoadedProxyRoutes } from './proxy-pipeline';
 import type { RouteResult } from './model-router';
 import { convertedTextRequest, TEXT_CONVERSION_DISPATCH } from './egress/openai-text-conversion-driver';
 import { ConversionUnsupportedError } from './text-conversion-error';
-import { validateGeminiToOpenAiImageRequest } from './gemini-openai-image-conversion';
+import {
+	validateGeminiToOpenAiImageEditRequest,
+	validateGeminiToOpenAiImageRequest,
+	validateOpenAiImageEditToGemini,
+} from './gemini-openai-image-conversion';
 
 export type MoonlightResolution =
 	| { kind: 'not_moonlight' }
@@ -139,7 +143,12 @@ export function moonlightRequestProtocolOf(
 	return null;
 }
 
-const IMAGE_CONVERSION_ADAPTERS = new Set(['gemini-image', 'gemini-to-openai-images']);
+const IMAGE_CONVERSION_ADAPTERS = new Set([
+	'gemini-image',
+	'gemini-to-openai-images',
+	'gemini-image-edit',
+	'gemini-to-openai-image-edits',
+]);
 
 const DEFAULT_UPSTREAM_OPERATION: Record<string, string> = {
 	openai: 'chat',
@@ -316,6 +325,14 @@ function validateConversionRequest(adapter: string, body: Record<string, unknown
 	}
 	if (adapter === 'gemini-to-openai-images') {
 		validateGeminiToOpenAiImageRequest(body);
+		return;
+	}
+	if (adapter === 'gemini-image-edit') {
+		validateOpenAiImageEditToGemini(body);
+		return;
+	}
+	if (adapter === 'gemini-to-openai-image-edits') {
+		validateGeminiToOpenAiImageEditRequest(body);
 		return;
 	}
 	throw new ConversionUnsupportedError('adapter', 'no conversion implementation');

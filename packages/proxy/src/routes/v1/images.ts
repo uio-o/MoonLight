@@ -90,7 +90,7 @@ async function resolveOpenAiImageRoutes(
 	rawModelId: string,
 	requestOperation: 'images.generations' | 'images.edits',
 	apiKey: ApiKeyContext,
-	body?: Record<string, unknown>
+	body?: unknown
 ): Promise<
 	| {
 			ok: true;
@@ -1415,7 +1415,7 @@ imageRoutes.post('/edits', async (c) => {
 	const { model: rawModelId, edit, totalUploadBytes } = parsed;
 	const referenceCount = edit.payloadMode === 'json' ? (edit.referenceCount ?? 0) : edit.images.length;
 
-	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.edits', apiKey);
+	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.edits', apiKey, edit);
 	if (!routed.ok) {
 		return rejectImageRequest(c, routed.status, routed.error, {
 			operation: 'edits',

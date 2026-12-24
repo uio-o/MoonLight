@@ -6,7 +6,13 @@ import { createPostgresStorageContext } from '@octafuse/core';
 import { createProxyApp } from '../../app';
 
 const databaseUrl = process.env.MOONLIGHT_TEST_DATABASE_URL;
-type Call = { path: string; body: Record<string, unknown>; credential: string | undefined };
+type Call = {
+	path: string;
+	body: Record<string, unknown>;
+	multipart?: Record<string, unknown>;
+	contentType: string;
+	credential: string | undefined;
+};
 
 const openAiUsage = {
 	input_tokens: 10,
@@ -49,9 +55,34 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 	const replies = new Map<string, (res: ServerResponse, call: Call) => void>();
 	const server = createServer(async (req, res) => {
 		try {
-			let body = '';
-			for await (const chunk of req) body += chunk;
-			const call = { path: new URL(req.url!, 'http://127.0.0.1').pathname, body: JSON.parse(body) as Record<string, unknown>, credential: req.headers.authorization as string | undefined };
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+			const raw = Buffer.concat(chunks);
+			const contentType = String(req.headers['content-type'] ?? '');
+			let body: Record<string, unknown> = {};
+			let multipart: Record<string, unknown> | undefined;
+			if (contentType.startsWith('multipart/form-data')) {
+				const form = await new Response(raw, { headers: { 'content-type': contentType } }).formData();
+				const fields: Record<string, unknown> = {};
+				for (const [key, value] of form.entries()) {
+					if (typeof value === 'string') fields[key] = value;
+					else fields[key] = { name: value.name, type: value.type, size: value.size, text: await value.text() };
+				}
+				multipart = fields;
+			} else {
+				try {
+					body = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+				} catch {
+					body = {};
+				}
+			}
+			const call: Call = {
+				path: new URL(req.url!, 'http://127.0.0.1').pathname,
+				body,
+				multipart,
+				contentType,
+				credential: req.headers.authorization as string | undefined,
+			};
 			calls.push(call);
 			const reply = replies.get(call.path);
 			if (!reply) return json(res, { error: { message: 'Unexpected upstream path' } }, 500);
@@ -93,7 +124,7 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 	await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
 	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id) VALUES (${keyId}, ${keyId}, ${user}, true, ${group})`;
 
-	async function resource(upstream: 'gemini' | 'openai', upstreamModel: string) {
+	async function resource(upstream: 'gemini' | 'openai', upstreamModel: string, operation: 'generations' | 'edits' = 'generations') {
 		const id = `${prefix}-${++nextResource}`;
 		const resourcePath = `/${nextResource}`;
 		const endpoints = JSON.stringify(upstream === 'gemini'
@@ -104,11 +135,15 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref) VALUES (${id}, ${id}, ${id}, ${id}, ${id})`;
 		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id, priority) VALUES (${group}, ${id}, 10)`;
 		const protocol = upstream === 'gemini' ? 'gemini' : 'openai';
-		const operation = upstream === 'gemini' ? 'models.generate' : 'images.generations';
-		const capabilities = JSON.stringify({ upstream_operation: operation });
+		const upstreamOperation = upstream === 'gemini'
+			? 'models.generate'
+			: operation === 'edits' ? 'images.edits' : 'images.generations';
+		const capabilities = JSON.stringify({ upstream_operation: upstreamOperation });
 		await sql`INSERT INTO octafuse_gateway.moonlight_resource_model_mappings (id, resource_id, gateway_model_id, upstream_model_name, upstream_protocol, capabilities) VALUES (${id}, ${id}, ${modelId}, ${upstreamModel}, ${protocol}, ${capabilities}::text::jsonb)`;
 		return {
-			path: upstream === 'gemini' ? `${resourcePath}/v1beta/models/${upstreamModel}:generateContent` : `${resourcePath}/v1/images/generations`,
+			path: upstream === 'gemini'
+				? `${resourcePath}/v1beta/models/${upstreamModel}:generateContent`
+				: `${resourcePath}/v1/images/${operation}`,
 			streamPath: upstream === 'gemini' ? `${resourcePath}/v1beta/models/${upstreamModel}:streamGenerateContent` : '',
 		};
 	}
@@ -121,6 +156,15 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		const pending: Promise<unknown>[] = [];
 		const response = await app.request(path, {
 			method: 'POST', headers, body: JSON.stringify(body),
+		}, { IMAGE_TIMEOUT_MS: '1000' }, {
+			waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {},
+		});
+		return { response, accounted: () => Promise.all(pending) };
+	}
+	async function sendEditForm(form: FormData) {
+		const pending: Promise<unknown>[] = [];
+		const response = await app.request('/v1/images/edits', {
+			method: 'POST', headers: { Authorization: `Bearer ${keyId}` }, body: form,
 		}, { IMAGE_TIMEOUT_MS: '1000' }, {
 			waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {},
 		});
@@ -166,7 +210,64 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		});
 	});
 
-	await t.test('streaming, reference images and unsupported ratios are rejected before outbound', async () => {
+	await t.test('OpenAI Images edits → Gemini reference-image edit conversion', async () => {
+		await reset();
+		const target = await resource('gemini', 'gemini-image-model');
+		replies.set(target.path, (res) => json(res, geminiImage));
+		const form = new FormData();
+		form.set('model', model);
+		form.set('prompt', 'make it sunny');
+		form.set('size', '1024x1024');
+		form.set('image', new File([new Uint8Array([1, 2, 3])], 'ref.png', { type: 'image/png' }));
+		const result = await sendEditForm(form);
+		assert.equal(result.response.status, 200);
+		const answer = await result.response.json();
+		assert.deepEqual(answer.data, [{ b64_json: 'Z2VtaW5p' }]);
+		await result.accounted();
+		assert.deepEqual(calls.map((call) => call.path), [target.path]);
+		const parts = (calls[0].body.contents as Array<{ parts: Array<Record<string, unknown>> }>)[0].parts;
+		assert.deepEqual(parts[0], { text: 'make it sunny' });
+		assert.deepEqual(parts[1], { inlineData: { mimeType: 'image/png', data: Buffer.from([1, 2, 3]).toString('base64') } });
+		assert.deepEqual(calls[0].body.generationConfig, {
+			responseModalities: ['TEXT', 'IMAGE'],
+			imageConfig: { aspectRatio: '1:1', imageSize: '1K' },
+		});
+	});
+
+	await t.test('Gemini reference-image generateContent → OpenAI Images edits conversion', async () => {
+		await reset();
+		const target = await resource('openai', 'openai-edit-model', 'edits');
+		replies.set(target.path, (res) => json(res, openAiImage));
+		const result = await send(`/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+			contents: [{
+				role: 'user',
+				parts: [
+					{ text: 'make it blue' },
+					{ inlineData: { mimeType: 'image/png', data: 'cmVm' } },
+				],
+			}],
+			generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '3:2', imageSize: '1K' } },
+		});
+		assert.equal(result.response.status, 200);
+		const answer = await result.response.json();
+		assert.deepEqual(answer.candidates[0].content.parts, [{ inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }]);
+		assert.equal(answer.usageMetadata.promptTokenCount, 10);
+		await result.accounted();
+		assert.deepEqual(calls.map((call) => call.path), [target.path]);
+		assert.equal(calls[0].credential, 'Bearer mock-key');
+		assert.match(calls[0].contentType, /^multipart\/form-data/);
+		assert.equal(calls[0].multipart?.model, 'openai-edit-model');
+		assert.equal(calls[0].multipart?.prompt, 'make it blue');
+		assert.equal(calls[0].multipart?.n, '1');
+		assert.equal(calls[0].multipart?.response_format, 'b64_json');
+		assert.equal(calls[0].multipart?.size, '1536x1024');
+		const image = calls[0].multipart?.image as { type: string; text: string; size: number };
+		assert.equal(image.type, 'image/png');
+		assert.equal(image.text, 'ref');
+		assert.equal(image.size, 3);
+	});
+
+	await t.test('streaming, unsupported ratios and generation-only reference images are rejected before outbound', async () => {
 		await reset();
 		const target = await resource('openai', 'openai-image-model');
 		replies.set(target.path, (res) => json(res, openAiImage));
@@ -194,20 +295,70 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		await ratio.accounted();
 	});
 
-	await t.test('OpenAI Images edits are rejected when only Gemini resources exist', async () => {
+	await t.test('edit capability gaps are rejected before outbound in both directions', async () => {
 		await reset();
-		await resource('gemini', 'gemini-image-model');
-		const form = new FormData();
-		form.set('model', model);
-		form.set('prompt', 'make it sunny');
-		form.set('image', new File([new Uint8Array([1, 2, 3])], 'ref.png', { type: 'image/png' }));
-		const pending: Promise<unknown>[] = [];
-		const response = await app.request('/v1/images/edits', { method: 'POST', headers: { Authorization: `Bearer ${keyId}` }, body: form }, {}, {
-			waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {},
-		});
-		assert.equal(response.status, 400);
-		assert.match(await response.text(), /reference image editing|conversion/i);
+		const geminiTarget = await resource('gemini', 'gemini-image-model');
+		replies.set(geminiTarget.path, (res) => json(res, geminiImage));
+		const masked = new FormData();
+		masked.set('model', model);
+		masked.set('prompt', 'edit the mask');
+		masked.set('image', new File([new Uint8Array([1, 2, 3])], 'ref.png', { type: 'image/png' }));
+		masked.set('mask', new File([new Uint8Array([9, 9])], 'mask.png', { type: 'image/png' }));
+		const maskedResult = await sendEditForm(masked);
+		assert.equal(maskedResult.response.status, 400);
+		assert.match(await maskedResult.response.text(), /mask/);
+		await maskedResult.accounted();
+		const multi = new FormData();
+		multi.set('model', model);
+		multi.set('prompt', 'two outputs');
+		multi.set('n', '2');
+		multi.set('image', new File([new Uint8Array([1, 2, 3])], 'ref.png', { type: 'image/png' }));
+		const multiResult = await sendEditForm(multi);
+		assert.equal(multiResult.response.status, 400);
+		assert.match(await multiResult.response.text(), /one output image|n must be 1/);
+		await multiResult.accounted();
+		const transparent = new FormData();
+		transparent.set('model', model);
+		transparent.set('prompt', 'transparent');
+		transparent.set('background', 'transparent');
+		transparent.set('image', new File([new Uint8Array([1, 2, 3])], 'ref.png', { type: 'image/png' }));
+		const transparentResult = await sendEditForm(transparent);
+		assert.equal(transparentResult.response.status, 400);
+		assert.match(await transparentResult.response.text(), /background/);
+		await transparentResult.accounted();
 		assert.equal(calls.length, 0);
-		await Promise.all(pending);
+
+		await reset();
+		const openAiEdit = await resource('openai', 'openai-edit-model', 'edits');
+		replies.set(openAiEdit.path, (res) => json(res, openAiImage));
+		const twoRefs = await send(`/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+			contents: [{
+				role: 'user',
+				parts: [
+					{ text: 'merge' },
+					{ inlineData: { mimeType: 'image/png', data: 'cmVm' } },
+					{ inlineData: { mimeType: 'image/png', data: 'cmVm' } },
+				],
+			}],
+			generationConfig: { responseModalities: ['IMAGE'] },
+		});
+		assert.equal(twoRefs.response.status, 400);
+		assert.match(await twoRefs.response.text(), /multiple reference images/);
+		await twoRefs.accounted();
+		const twoOutputs = await send(`/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+			contents: [{ role: 'user', parts: [{ text: 'two' }, { inlineData: { mimeType: 'image/png', data: 'cmVm' } }] }],
+			generationConfig: { responseModalities: ['IMAGE'], candidateCount: 2 },
+		});
+		assert.equal(twoOutputs.response.status, 400);
+		assert.match(await twoOutputs.response.text(), /one output image/);
+		await twoOutputs.accounted();
+		const streamEdit = await send(`/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent`, {
+			contents: [{ role: 'user', parts: [{ text: 'stream edit' }, { inlineData: { mimeType: 'image/png', data: 'cmVm' } }] }],
+			generationConfig: { responseModalities: ['IMAGE'] },
+		});
+		assert.equal(streamEdit.response.status, 400);
+		assert.match(await streamEdit.response.text(), /Streaming image conversion/);
+		await streamEdit.accounted();
+		assert.equal(calls.length, 0);
 	});
 });

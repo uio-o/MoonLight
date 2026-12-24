@@ -58,7 +58,7 @@ import {
 	type NormalizedAudioSpeechRequest,
 } from './audio-speech-driver';
 import { dispatchDashScopeImageGenerations } from './dashscope-images-driver';
-import { dispatchGeminiOpenAiImage } from './gemini-openai-image-driver';
+import { dispatchGeminiOpenAiImage, dispatchGeminiOpenAiImageEdit } from './gemini-openai-image-driver';
 import { dispatchMiniMaxOpenAiImage, dispatchMiniMaxOpenAiSpeech } from './minimax-openai-driver';
 import {
 	dispatchElevenLabsAudioTranscriptions,
@@ -109,6 +109,8 @@ const IMAGE_GENERATION_ADAPTERS = [
 const IMAGE_EDIT_ADAPTERS = [
 	'xai-image-edit',
 	'minimax-image-edit',
+	'gemini-image-edit',
+	'gemini-to-openai-image-edits',
 ] as const satisfies readonly RouteAdapter[];
 
 export const IMPLEMENTED_CONVERSION_ADAPTERS: readonly RouteAdapter[] = [
@@ -241,6 +243,9 @@ export function dispatchImageEdits(
 	}
 	if (route.adapter === 'minimax-image-edit') {
 		return dispatchMiniMaxImageEditOpenAi(route, edit, signal, timing, attempt, timeoutOptions);
+	}
+	if (route.adapter === 'gemini-image-edit') {
+		return dispatchGeminiOpenAiImageEdit(route, edit, signal, timing, attempt, timeoutOptions);
 	}
 	throw new Error(`Unsupported image edit adapter: ${route.adapter}`);
 }

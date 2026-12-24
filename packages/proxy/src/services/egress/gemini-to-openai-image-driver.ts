@@ -18,6 +18,7 @@ import { withTimeoutSignal, type GeminiImagePassthroughOptions } from './gemini-
 import { ConversionUnsupportedError } from '../text-conversion-error';
 import {
 	geminiImageRequestToOpenAi,
+	geminiImageRequestToOpenAiEdit,
 	openAiImageResponseToGemini,
 	openAiImageUsageMetadata,
 } from '../gemini-openai-image-conversion';
@@ -97,6 +98,107 @@ export async function dispatchGeminiToOpenAiImage(
 		if (abort === 'gateway_timeout') return fail(504, `Image generation timed out after ${timeoutMs}ms`, meta, 'gateway_timeout');
 		if (abort === 'client_abort' || requestSignal?.aborted === true) {
 			return fail(499, 'Image generation was cancelled by the client', meta, 'client_abort');
+		}
+		throw error;
+	} finally {
+		timeout.clear();
+		timing?.markStreamComplete();
+	}
+	const upstreamRequestId = extractUpstreamRequestId(response.headers);
+	let parsed: Record<string, unknown> | null = null;
+	try {
+		const raw: unknown = text ? JSON.parse(text) : null;
+		parsed = asObject(raw);
+	} catch {
+		parsed = null;
+	}
+	if (!response.ok) {
+		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
+		return { ...failed, upstreamRequestId };
+	}
+	if (!parsed) {
+		const failed = fail(502, 'Invalid response from upstream', meta);
+		return { ...failed, upstreamRequestId };
+	}
+	let clientBody: Record<string, unknown>;
+	try {
+		clientBody = openAiImageResponseToGemini(parsed, route.providerModelName);
+	} catch (error) {
+		if (error instanceof ConversionUnsupportedError) {
+			const failed = fail(502, error.message, meta);
+			return { ...failed, upstreamRequestId };
+		}
+		throw error;
+	}
+	const usageMetadata = openAiImageUsageMetadata(parsed);
+	meta.parsedBody = clientBody;
+	meta.imageCount = Array.isArray(parsed.data) ? parsed.data.length : 0;
+	meta.imageUsage = usageMetadata ? parseGeminiImageUsage(usageMetadata) : null;
+	return {
+		response: new Response(JSON.stringify(clientBody), {
+			status: 200,
+			headers: { 'Content-Type': 'application/json' },
+		}),
+		usagePromise: Promise.resolve(EMPTY_USAGE),
+		upstreamRequestId,
+		meta,
+	};
+}
+
+/** Gemini generateContent 参考图编辑 → OpenAI Images edits（multipart）。 */
+export async function dispatchGeminiToOpenAiImageEdit(
+	route: RouteResult,
+	action: 'generateContent' | 'streamGenerateContent',
+	body: Record<string, unknown>,
+	requestSignal?: AbortSignal,
+	timing?: RequestTimingCollector | null,
+	attempt?: RequestTimingAttempt,
+	options: GeminiToOpenAiImageOptions = {},
+): Promise<ProxyDispatchResult> {
+	const meta: ProxyDispatchMeta = { imageUsage: null, parsedBody: null, imageBillingSize: null, imageCount: null };
+	if (action === 'streamGenerateContent') {
+		return fail(400, 'Streaming image conversion to OpenAI Images is not supported', meta);
+	}
+	let spec: ReturnType<typeof geminiImageRequestToOpenAiEdit>;
+	try {
+		spec = geminiImageRequestToOpenAiEdit(body);
+	} catch (error) {
+		if (error instanceof ConversionUnsupportedError) return fail(400, error.message, meta);
+		throw error;
+	}
+	const url = resolveUpstreamEndpoint('openai', 'images.edits', route.providerEndpoints, {
+		providerId: route.providerId,
+	});
+	const { secret } = await resolveProviderUpstreamSecret(route.providerApiKey);
+	const form = new FormData();
+	form.set('model', route.providerModelName);
+	form.set('prompt', spec.prompt);
+	form.set('n', '1');
+	form.set('response_format', 'b64_json');
+	if (spec.size) form.set('size', spec.size);
+	form.append(
+		'image',
+		new Blob([Buffer.from(spec.image.data, 'base64')], { type: spec.image.mimeType }),
+		'reference.png'
+	);
+	const timeoutMs = options.timeoutMs ?? resolveImageTimeoutMs();
+	const timeout = withTimeoutSignal(requestSignal, timeoutMs);
+	let response: Response;
+	let text: string;
+	try {
+		response = await (options.fetchImpl ?? fetch)(url, {
+			method: 'POST',
+			headers: applyRouteExtraHeaders({ Authorization: `Bearer ${secret}` }, route.customParams),
+			body: form,
+			signal: timeout.signal,
+		});
+		timing?.markAttemptHeaders(attempt, response.status);
+		text = await response.text();
+	} catch (error) {
+		const abort = timeout.getAbortReason();
+		if (abort === 'gateway_timeout') return fail(504, `Image edit timed out after ${timeoutMs}ms`, meta, 'gateway_timeout');
+		if (abort === 'client_abort' || requestSignal?.aborted === true) {
+			return fail(499, 'Image edit was cancelled by the client', meta, 'client_abort');
 		}
 		throw error;
 	} finally {
