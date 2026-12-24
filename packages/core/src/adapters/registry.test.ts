@@ -69,6 +69,9 @@ describe('adapter registry', () => {
 			'xai-image-edit',
 			'minimax-image-generation',
 			'minimax-image-edit',
+			'openai-chat-to-responses',
+			'openai-responses-to-chat',
+			'messages-chat-bridge',
 		]);
 	});
 
@@ -122,7 +125,25 @@ describe('adapter registry', () => {
 			upstreamProtocol: 'minimax',
 			upstreamOperation: 'audio.transcriptions',
 		});
-		assert.equal(listConversionAdapters().length, 24);
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['openai-chat-to-responses'], {
+			requestProtocol: 'openai',
+			requestOperation: 'chat',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'responses',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['openai-responses-to-chat'], {
+			requestProtocol: 'openai',
+			requestOperation: 'responses',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'chat',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['messages-chat-bridge'], {
+			requestProtocol: 'anthropic',
+			requestOperation: 'messages',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'chat',
+		});
+		assert.equal(listConversionAdapters().length, 27);
 		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['dashscope-tts-qwen-audio'], {
 			requestProtocol: 'openai',
 			requestOperation: 'audio.speech',
