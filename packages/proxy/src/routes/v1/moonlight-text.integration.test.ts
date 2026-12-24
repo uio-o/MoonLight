@@ -58,6 +58,24 @@ const responsesFrames = [event('response.created', { response: { id: 'resp_1' } 
 const messagesFrames = [event('message_start', { message: { ...nativeMessage, content: [], stop_reason: null } }),
 	event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Weather' } }),
 	event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } }), event('message_stop')];
+const messagesToolUsage = { input_tokens: 10, cache_read_input_tokens: 3, output_tokens: 5 };
+const messagesToolCompletion = {
+	id: 'msg_1', type: 'message', role: 'assistant', model: 'upstream',
+	content: [{ type: 'text', text: 'Weather' }, messageTool],
+	stop_reason: 'tool_use', stop_sequence: null, usage: messagesToolUsage,
+};
+const messagesToolFrames = [
+	event('message_start', { message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'upstream', content: [], stop_reason: null, usage: { ...messagesToolUsage, output_tokens: 0 } } }),
+	event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+	event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Weather' } }),
+	event('content_block_stop', { index: 0 }),
+	event('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'call_weather', name: 'weather', input: {} } }),
+	event('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: args.slice(0, 7) } }),
+	event('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: args.slice(7) } }),
+	event('content_block_stop', { index: 1 }),
+	event('message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 5 } }),
+	event('message_stop'),
+];
 
 const requests = {
 	chat: { messages: [{ role: 'user', content: 'Paris?' }], tools: [{ type: 'function', function: { name: 'weather', parameters } }] },
@@ -121,7 +139,7 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		}
 	});
 	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${user}, ${`${prefix}@example.test`}, 100)`;
-	const [policy] = await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${group}, ${group}) RETURNING prefer_request_protocol, allow_protocol_conversion`;
+	const [policy] = await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name, prefer_request_protocol, allow_protocol_conversion) VALUES (${group}, ${group}, true, true) RETURNING prefer_request_protocol, allow_protocol_conversion`;
 	assert.deepEqual({ ...policy }, { prefer_request_protocol: true, allow_protocol_conversion: true });
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_models (id, name) VALUES (${modelId}, ${model})`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
@@ -189,11 +207,17 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		});
 	}
 
-	for (const [ingress, upstream] of [['chat', 'responses'], ['responses', 'chat'], ['messages', 'chat']] as const) {
+	for (const [ingress, upstream] of [
+		['chat', 'responses'], ['responses', 'chat'], ['messages', 'chat'],
+		['chat', 'messages'], ['responses', 'messages'], ['messages', 'responses'],
+	] as const) {
 		await t.test(`${ingress} → ${upstream}: JSON, SSE, tools and persisted usage`, async () => {
 			await reset();
 			const target = await resource([upstream], 1);
-			replies.set(target.path(upstream), (res, call) => call.body.stream ? sse(res, native[upstream].frames) : json(res, native[upstream].completion));
+			const upstreamNative = upstream === 'messages'
+				? { completion: messagesToolCompletion, frames: messagesToolFrames }
+				: native[upstream];
+			replies.set(target.path(upstream), (res, call) => call.body.stream ? sse(res, upstreamNative.frames) : json(res, upstreamNative.completion));
 			const ordinary = await send(ingress);
 			assert.equal(ordinary.response.status, 200);
 			const answer = await ordinary.response.json();
@@ -222,8 +246,9 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 			assert.deepEqual(await loggedUsage(), { input_tokens: 13, output_tokens: 5, cache_read_tokens: 3, status: 'success' });
 			assert.deepEqual(calls.map((call) => call.path), [target.path(upstream), target.path(upstream)]);
 			assert.equal(calls[0].body.model, target.model(upstream));
-			assert.equal('messages' in calls[0].body, upstream === 'chat');
+			assert.equal('messages' in calls[0].body, upstream === 'chat' || upstream === 'messages');
 			assert.equal('input' in calls[0].body, upstream === 'responses');
+			assert.equal(calls[0].credential, upstream === 'messages' ? 'mock-key' : 'Bearer mock-key');
 			if (upstream === 'chat') assert.deepEqual(calls[1].body.stream_options, { include_usage: true });
 		});
 	}
@@ -250,12 +275,17 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 			['chat', 'responses', { messages: [...requests.chat.messages, { role: 'assistant', content: null, tool_calls: [chatTool] }, { role: 'tool', tool_call_id: 'call_weather', content: 'sunny' }] }],
 			['responses', 'chat', { input: [{ role: 'user', content: 'Paris?' }, responseTool, { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' }] }],
 			['messages', 'chat', { messages: [...requests.messages.messages, { role: 'assistant', content: [messageTool] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_weather', content: 'sunny' }] }] }],
+			['chat', 'messages', { messages: [...requests.chat.messages, { role: 'assistant', content: null, tool_calls: [chatTool] }, { role: 'tool', tool_call_id: 'call_weather', content: 'sunny' }] }],
+			['responses', 'messages', { input: [{ role: 'user', content: 'Paris?' }, responseTool, { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' }] }],
+			['messages', 'responses', { messages: [...requests.messages.messages, { role: 'assistant', content: [messageTool] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_weather', content: 'sunny' }] }] }],
 		] as const) {
 			await reset();
 			const target = await resource([upstream], 1);
 			replies.set(target.path(upstream), (res) => json(res, upstream === 'chat'
 				? { ...chatCompletion, choices: [{ message: { role: 'assistant', content: 'It is sunny.' }, finish_reason: 'stop' }] }
-				: { ...responseCompletion, output: [{ type: 'message', content: [{ type: 'output_text', text: 'It is sunny.' }] }] }));
+				: upstream === 'messages'
+					? { ...nativeMessage, content: [{ type: 'text', text: 'It is sunny.' }] }
+					: { ...responseCompletion, output: [{ type: 'message', content: [{ type: 'output_text', text: 'It is sunny.' }] }] }));
 			const result = await send(ingress, fields);
 			assert.equal(result.response.status, 200);
 			assert.match(await result.response.text(), /It is sunny/);
@@ -264,8 +294,25 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 			const wireHistory = (calls[0].body.input ?? calls[0].body.messages) as Array<Record<string, unknown>>;
 			assert.deepEqual(wireHistory.at(-1), upstream === 'chat'
 				? { role: 'tool', tool_call_id: 'call_weather', content: 'sunny' }
-				: { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' });
+				: upstream === 'messages'
+					? { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_weather', content: 'sunny' }] }
+					: { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' });
 		}
+	});
+
+	await t.test('stateful and unconvertible requests are rejected before any upstream call', async () => {
+		await reset();
+		const target = await resource(['messages'], 1);
+		replies.set(target.path('messages'), (res) => json(res, messagesToolCompletion));
+		const stateful = await send('responses', { previous_response_id: 'resp_previous' });
+		assert.equal(stateful.response.status, 400);
+		assert.match(await stateful.response.text(), /previous_response_id/);
+		const structured = await send('chat', { response_format: { type: 'json_object' } });
+		assert.equal(structured.response.status, 400);
+		assert.match(await structured.response.text(), /response_format/);
+		assert.equal(calls.length, 0);
+		await stateful.accounted();
+		await structured.accounted();
 	});
 
 	await t.test('unconvertible Messages fields use a capable direct route or fail without calling upstream', async () => {

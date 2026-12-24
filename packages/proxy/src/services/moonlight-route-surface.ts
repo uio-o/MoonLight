@@ -25,12 +25,14 @@ import {
 	type UpstreamProtocol,
 } from '@octafuse/core';
 import { resolveCustomParamsLayers } from '@octafuse/core/provider-custom-params';
+import { GeminiOpenAiImageClientError, buildGeminiImageBodyFromOpenAi } from '@octafuse/core/gemini-image-openai';
 import type { ApiKeyContext } from '../middleware/auth';
 import { GatewayErrorCode, NO_AVAILABLE_ROUTE_MESSAGE, type GatewayErrorCodeValue } from './gateway-error-codes';
 import type { LoadedProxyRoutes } from './proxy-pipeline';
 import type { RouteResult } from './model-router';
 import { convertedTextRequest, TEXT_CONVERSION_DISPATCH } from './egress/openai-text-conversion-driver';
 import { ConversionUnsupportedError } from './text-conversion-error';
+import { validateGeminiToOpenAiImageRequest } from './gemini-openai-image-conversion';
 
 export type MoonlightResolution =
 	| { kind: 'not_moonlight' }
@@ -121,6 +123,23 @@ export function moonlightTextProtocolOf(
 	if (protocol === 'anthropic' && operation === 'messages') return 'anthropic-messages';
 	return null;
 }
+
+/** 客户端入口协议/操作 → MoonLight 请求协议（文本或图片）。 */
+export function moonlightRequestProtocolOf(
+	protocol: UpstreamProtocol,
+	operation: string,
+	imageRequest = false
+): MoonlightRequestProtocol | null {
+	const text = moonlightTextProtocolOf(protocol, operation);
+	if (text) return text;
+	if (protocol === 'openai' && (operation === 'images.generations' || operation === 'images.edits')) {
+		return 'openai-images';
+	}
+	if (imageRequest && protocol === 'gemini' && operation === 'models.generate') return 'gemini-images';
+	return null;
+}
+
+const IMAGE_CONVERSION_ADAPTERS = new Set(['gemini-image', 'gemini-to-openai-images']);
 
 const DEFAULT_UPSTREAM_OPERATION: Record<string, string> = {
 	openai: 'chat',
@@ -230,21 +249,76 @@ function directIngressOf(endpoint: MoonlightEndpoint): MoonlightRequestProtocol 
 	) {
 		return 'anthropic-messages';
 	}
+	if (
+		isRouteAdapterCompatible({
+			adapter: endpoint.adapter,
+			requestProtocol: 'openai',
+			requestOperation: 'images.generations',
+			upstreamProtocol: endpoint.protocol,
+			upstreamOperation: endpoint.operation,
+		})
+	) {
+		return 'openai-images';
+	}
+	if (
+		isRouteAdapterCompatible({
+			adapter: endpoint.adapter,
+			requestProtocol: 'openai',
+			requestOperation: 'images.edits',
+			upstreamProtocol: endpoint.protocol,
+			upstreamOperation: endpoint.operation,
+		})
+	) {
+		return 'openai-images';
+	}
+	if (
+		isRouteAdapterCompatible({
+			adapter: endpoint.adapter,
+			requestProtocol: 'gemini',
+			requestOperation: 'models.generate',
+			upstreamProtocol: endpoint.protocol,
+			upstreamOperation: endpoint.operation,
+		})
+	) {
+		return 'gemini-images';
+	}
 	return null;
 }
 
 /** 通过已注册转换适配器，该端点可以承接的客户端入口。 */
-function convertibleIngressOf(endpoint: MoonlightEndpoint): Array<{ protocol: MoonlightRequestProtocol; adapter: string }> {
+function convertibleIngressOf(endpoint: MoonlightEndpoint): Array<{ protocol: MoonlightRequestProtocol; adapter: string; requestOperation: string }> {
 	if (endpoint.adapter !== 'passthrough') return [];
-	const out: Array<{ protocol: MoonlightRequestProtocol; adapter: string }> = [];
+	const out: Array<{ protocol: MoonlightRequestProtocol; adapter: string; requestOperation: string }> = [];
 	for (const adapter of listConversionAdapters()) {
-		if (!Object.hasOwn(TEXT_CONVERSION_DISPATCH, adapter.id)) continue;
+		if (!Object.hasOwn(TEXT_CONVERSION_DISPATCH, adapter.id) && !IMAGE_CONVERSION_ADAPTERS.has(adapter.id)) continue;
 		if (adapter.upstream.protocol !== endpoint.protocol) continue;
 		if (!adapter.upstream.operations.includes(endpoint.operation)) continue;
-		const protocol = moonlightTextProtocolOf(adapter.request.protocol, adapter.request.operation);
-		if (protocol) out.push({ protocol, adapter: adapter.id });
+		const protocol = moonlightRequestProtocolOf(adapter.request.protocol, adapter.request.operation, true);
+		if (protocol) out.push({ protocol, adapter: adapter.id, requestOperation: adapter.request.operation });
 	}
 	return out;
+}
+
+/** 出站前校验转换请求；不可表达的字段抛 ConversionUnsupportedError。 */
+function validateConversionRequest(adapter: string, body: Record<string, unknown>): void {
+	if (Object.hasOwn(TEXT_CONVERSION_DISPATCH, adapter)) {
+		convertedTextRequest(adapter, body);
+		return;
+	}
+	if (adapter === 'gemini-image') {
+		try {
+			buildGeminiImageBodyFromOpenAi(body);
+		} catch (error) {
+			if (error instanceof GeminiOpenAiImageClientError) throw new ConversionUnsupportedError('body', error.message);
+			throw error;
+		}
+		return;
+	}
+	if (adapter === 'gemini-to-openai-images') {
+		validateGeminiToOpenAiImageRequest(body);
+		return;
+	}
+	throw new ConversionUnsupportedError('adapter', 'no conversion implementation');
 }
 
 function strategyForGroup(selectionStrategy: string | null): RouteStrategyName {
@@ -253,7 +327,8 @@ function strategyForGroup(selectionStrategy: string | null): RouteStrategyName {
 	return 'weight_priority';
 }
 
-function syntheticModelRow(model: MoonlightGatewayModelRow): ModelRow {
+function syntheticModelRow(model: MoonlightGatewayModelRow, requestProtocol: MoonlightRequestProtocol): ModelRow {
+	const isImage = requestProtocol === 'openai-images' || requestProtocol === 'gemini-images';
 	return {
 		id: model.id,
 		display_name: model.name,
@@ -264,8 +339,8 @@ function syntheticModelRow(model: MoonlightGatewayModelRow): ModelRow {
 		tags: '[]',
 		note: null,
 		metadata: null,
-		input_modalities: '["text"]',
-		output_modalities: '["text"]',
+		input_modalities: isImage ? '["text","image"]' : '["text"]',
+		output_modalities: isImage ? '["image"]' : '["text"]',
 		released_at: null,
 		route_policy: null,
 		created_at: new Date().toISOString(),
@@ -288,7 +363,16 @@ async function buildRouteResult(
 	if (!provider || provider.status === 'disabled' || !provider.api_key) return null;
 	const providerEndpoints = parseProviderEndpoints(provider);
 	try {
-		resolveUpstreamEndpoint(input.endpoint.protocol, input.endpoint.operation as ProviderEndpointCapability, providerEndpoints);
+		resolveUpstreamEndpoint(
+			input.endpoint.protocol,
+			input.endpoint.operation as ProviderEndpointCapability,
+			providerEndpoints,
+			{
+				providerId: provider.id,
+				model: input.row.upstream_model_name,
+				...(input.endpoint.protocol === 'gemini' ? { action: 'generateContent' } : {}),
+			}
+		);
 	} catch {
 		return null;
 	}
@@ -336,6 +420,8 @@ export async function resolveMoonlightRouteSurface(
 		requestProtocol: UpstreamProtocol;
 		requestOperation: string;
 		body?: unknown;
+		/** Gemini 的 models.generate 同时用于文本与图片，由调用方声明是否为图片入口。 */
+		requestKind?: 'text' | 'image';
 	}
 ): Promise<MoonlightResolution> {
 	if (repos.client.driver !== 'postgres') return { kind: 'not_moonlight' };
@@ -390,9 +476,9 @@ export async function resolveMoonlightRouteSurface(
 		return deny(403, GatewayErrorCode.scopeDenied, 'Model not allowed for this key');
 	}
 
-	const requestProtocol = moonlightTextProtocolOf(input.requestProtocol, input.requestOperation);
+	const requestProtocol = moonlightRequestProtocolOf(input.requestProtocol, input.requestOperation, input.requestKind === 'image');
 	if (!requestProtocol) {
-		// MoonLight 首期只接管三种文本入口；其余入口明确拒绝，避免半通不通。
+		// MoonLight 只接管三种文本入口与图片入口；其余入口明确拒绝，避免半通不通。
 		return deny(404, GatewayErrorCode.noRoute, NO_AVAILABLE_ROUTE_MESSAGE);
 	}
 
@@ -431,7 +517,7 @@ export async function resolveMoonlightRouteSurface(
 		enabled: boolean;
 		healthy: boolean;
 		endpoints: MoonlightEndpoint[];
-		convertible: Array<{ protocol: MoonlightRequestProtocol; adapter: string }>;
+		convertible: Array<{ protocol: MoonlightRequestProtocol; adapter: string; requestOperation: string }>;
 		route?: RouteResult;
 	}
 	const prepared = new Map<string, Prepared>();
@@ -454,13 +540,14 @@ export async function resolveMoonlightRouteSurface(
 	}
 
 	for (const entry of prepared.values()) {
-		const seenConvertible = new Map<MoonlightRequestProtocol, string>();
+		const seenConvertible = new Map<string, { protocol: MoonlightRequestProtocol; adapter: string; requestOperation: string }>();
 		for (const endpoint of entry.endpoints) {
 			for (const option of convertibleIngressOf(endpoint)) {
-				if (!seenConvertible.has(option.protocol)) seenConvertible.set(option.protocol, option.adapter);
+				const key = `${option.protocol}:${option.requestOperation}`;
+				if (!seenConvertible.has(key)) seenConvertible.set(key, option);
 			}
 		}
-		entry.convertible = [...seenConvertible.entries()].map(([protocol, adapter]) => ({ protocol, adapter }));
+		entry.convertible = [...seenConvertible.values()];
 	}
 
 	const candidates: MoonlightResourceCandidate[] = [];
@@ -471,10 +558,13 @@ export async function resolveMoonlightRouteSurface(
 			continue;
 		}
 		if (!entry.enabled || !entry.healthy) continue;
-		const direct = entry.endpoints.filter((endpoint) => directIngressOf(endpoint) === requestProtocol)
+		const isImageRequest = requestProtocol === 'openai-images' || requestProtocol === 'gemini-images';
+		const direct = entry.endpoints.filter((endpoint) => directIngressOf(endpoint) === requestProtocol
+			&& (!isImageRequest || endpoint.operation === input.requestOperation))
 			.map((endpoint) => ({ endpoint, adapter: endpoint.adapter }));
 		const convertible = allowProtocolConversion ? entry.endpoints.flatMap((endpoint) =>
-			convertibleIngressOf(endpoint).filter((option) => option.protocol === requestProtocol)
+			convertibleIngressOf(endpoint).filter((option) =>
+				option.protocol === requestProtocol && option.requestOperation === input.requestOperation)
 				.map(({ adapter }) => ({ endpoint, adapter }))) : [];
 		for (const { endpoint, adapter } of [...direct, ...convertible]) {
 			const route = await buildRouteResult(repos, {
@@ -484,7 +574,7 @@ export async function resolveMoonlightRouteSurface(
 			if (!route) continue;
 			if (adapter !== 'passthrough' && input.body && typeof input.body === 'object') {
 				try {
-					convertedTextRequest(adapter, input.body as Record<string, unknown>);
+					validateConversionRequest(adapter, input.body as Record<string, unknown>);
 				} catch (error) {
 					if (!(error instanceof ConversionUnsupportedError)) throw error;
 					unsupported ??= error;
@@ -545,7 +635,8 @@ export async function resolveMoonlightRouteSurface(
 			? 'resource_disabled'
 			: !entry.healthy
 				? 'resource_unhealthy'
-				: !allowProtocolConversion && entry.convertible.some((option) => option.protocol === requestProtocol)
+				: !allowProtocolConversion && entry.convertible.some((option) =>
+					option.protocol === requestProtocol && option.requestOperation === input.requestOperation)
 					? 'protocol_conversion_disabled'
 					: 'no_usable_endpoint';
 		trace.skipped.push({ resourceId: entry.row.resource_id, reason });
@@ -553,7 +644,7 @@ export async function resolveMoonlightRouteSurface(
 
 	return {
 		kind: 'resolved',
-		model: syntheticModelRow(gatewayModel),
+		model: syntheticModelRow(gatewayModel, requestProtocol),
 		baseModelId: gatewayModel.id,
 		effectiveRouteGroup: access.group_name,
 		loaded: {

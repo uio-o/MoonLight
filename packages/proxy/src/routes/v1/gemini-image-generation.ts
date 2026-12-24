@@ -11,6 +11,7 @@ import {
 	isImageGenerationModel,
 	type GatewayRepositories,
 	type ModelKindFields,
+	type ResolvedModelSurfaceRow,
 } from '@octafuse/core';
 import {
 	countGeminiReferenceImages,
@@ -21,7 +22,7 @@ import type { Context } from 'hono';
 import type { ApiKeyContext } from '../../middleware/auth';
 import { canAffordImageCost, estimateImageBudgetPrecheck, recordImageUsage } from '../../services/image-usage-charge';
 import { apiKeyHasBalance } from '../../services/tool-usage-charge';
-import { resolveRoutesForSurface } from '../../services/model-router';
+import { resolveRoutesForSurface, type RouteResult } from '../../services/model-router';
 import type { ResolvedModelRouting } from '../../services/resolve-model-route-group';
 import {
 	buildAffinityKey,
@@ -45,6 +46,7 @@ import { scheduleBackgroundWork } from '../../runtime/schedule-background-work';
 import { stickyConfigFromSurface } from '../../services/provider-sticky-routing';
 import type { AuthedEnv } from '../../services/proxy-pipeline';
 import { geminiBodyRedactedForLog, type GeminiAction } from './gemini';
+import { resolveMoonlightRouteSurface, type MoonlightResolution } from '../../services/moonlight-route-surface';
 
 /** 图片模型走原生生图透传；文本模型继续走原来的 Gemini 管线。 */
 export function geminiPathUsesImagePassthrough(model: ModelKindFields): boolean {
@@ -55,6 +57,8 @@ export async function forwardGeminiImageGeneration(
 	c: Context<AuthedEnv>,
 	preview: ResolvedModelRouting,
 	action: GeminiAction,
+	rawModelId: string,
+	moonlight?: Extract<MoonlightResolution, { kind: 'resolved' }>,
 ): Promise<Response> {
 	const repos = c.get('repositories');
 	const apiKey = c.get('apiKey');
@@ -73,7 +77,7 @@ export async function forwardGeminiImageGeneration(
 			message: 'JSON body must be an object',
 		});
 	}
-	return forwardGeminiImage(c, repos, apiKey, preview, action, body as Record<string, unknown>, start, timing);
+	return forwardGeminiImage(c, repos, apiKey, preview, action, body as Record<string, unknown>, start, timing, rawModelId, moonlight);
 }
 
 async function forwardGeminiImage(
@@ -85,28 +89,72 @@ async function forwardGeminiImage(
 	requestBody: Record<string, unknown>,
 	start: number,
 	timing: RequestTimingCollector,
+	rawModelId: string,
+	moonlight?: Extract<MoonlightResolution, { kind: 'resolved' }>,
 ): Promise<Response> {
-	const { model, baseModelId, explicitGroup } = preview;
-	const effectiveRouteGroup = explicitGroup?.trim() || 'default';
-	let resolvedSurface;
-	try {
-		resolvedSurface = await resolveRoutesForSurface(repos, {
-			modelId: baseModelId,
-			routeGroup: effectiveRouteGroup,
+	let model = preview.model;
+	let baseModelId = preview.baseModelId;
+	let effectiveRouteGroup = preview.explicitGroup?.trim() || 'default';
+	let routes: RouteResult[];
+	let poolStrategy: string | null = null;
+	let poolTierStrategies: string | null = null;
+	let stickySurface: ResolvedModelSurfaceRow | null = null;
+	if (moonlight) {
+		const validated = await resolveMoonlightRouteSurface(repos, {
+			apiKey,
+			rawModelId,
 			requestProtocol: 'gemini',
 			requestOperation: GEMINI_GENERATE_OPERATION,
+			requestKind: 'image',
+			body: requestBody,
 		});
-	} catch (err) {
-		return gatewayErrorJson(c, {
-			status: 502,
-			code: GatewayErrorCode.routeResolutionFailed,
-			message: err instanceof Error ? err.message : 'Model route resolution failed',
-		});
+		if (validated.kind === 'denied') {
+			return gatewayErrorJson(c, { status: validated.status, code: validated.code, message: validated.message });
+		}
+		if (validated.kind === 'resolved') moonlight = validated;
 	}
-	if (resolvedSurface.routes.length === 0) {
-		return gatewayErrorJson(c, { status: 404, code: GatewayErrorCode.noRoute, message: NO_AVAILABLE_ROUTE_MESSAGE });
+	if (moonlight) {
+		model = moonlight.model;
+		baseModelId = moonlight.baseModelId;
+		effectiveRouteGroup = moonlight.effectiveRouteGroup;
+		routes = moonlight.loaded.routes;
+		poolStrategy = moonlight.loaded.poolStrategy;
+		poolTierStrategies = moonlight.loaded.poolTierStrategies;
+		stickySurface = moonlight.loaded.stickySurface;
+		if (action === 'streamGenerateContent') {
+			routes = routes.filter((route) => route.adapter === 'passthrough');
+			if (routes.length === 0) {
+				return gatewayErrorJson(c, {
+					status: 400,
+					code: GatewayErrorCode.invalidRequest,
+					message: 'Streaming image conversion is not supported; use a native Gemini endpoint',
+				});
+			}
+		}
+	} else {
+		let resolvedSurface;
+		try {
+			resolvedSurface = await resolveRoutesForSurface(repos, {
+				modelId: baseModelId,
+				routeGroup: effectiveRouteGroup,
+				requestProtocol: 'gemini',
+				requestOperation: GEMINI_GENERATE_OPERATION,
+			});
+		} catch (err) {
+			return gatewayErrorJson(c, {
+				status: 502,
+				code: GatewayErrorCode.routeResolutionFailed,
+				message: err instanceof Error ? err.message : 'Model route resolution failed',
+			});
+		}
+		if (resolvedSurface.routes.length === 0) {
+			return gatewayErrorJson(c, { status: 404, code: GatewayErrorCode.noRoute, message: NO_AVAILABLE_ROUTE_MESSAGE });
+		}
+		routes = resolvedSurface.routes;
+		poolStrategy = resolvedSurface.surface?.pool_strategy ?? null;
+		poolTierStrategies = resolvedSurface.surface?.pool_tier_strategies ?? null;
+		stickySurface = resolvedSurface.surface ?? null;
 	}
-	const routes = resolvedSurface.routes;
 	const modelNameForLog =
 		model.display_name != null && String(model.display_name).trim() !== ''
 			? String(model.display_name).trim()
@@ -169,8 +217,8 @@ async function forwardGeminiImage(
 	if (circuitBlocked) return circuitBlocked;
 	const strategyPlan = await resolveRouteStrategyPlan({
 		routePolicyRaw: model.route_policy ?? null,
-		poolStrategy: resolvedSurface.surface?.pool_strategy ?? null,
-		poolTierStrategies: resolvedSurface.surface?.pool_tier_strategies ?? null,
+		poolStrategy,
+		poolTierStrategies,
 		protocol: 'gemini',
 		capability: GEMINI_GENERATE_OPERATION,
 		routeGroup: effectiveRouteGroup,
@@ -184,7 +232,7 @@ async function forwardGeminiImage(
 		strategy: strategyPlan.base,
 		tierStrategies: strategyPlan.tierOverrides,
 		timing,
-		sticky: stickyConfigFromSurface(resolvedSurface.surface),
+		sticky: stickyConfigFromSurface(stickySurface),
 		inboundHeaders: c.req.raw.headers,
 		upstreamTimeoutMs: resolveImageTimeoutMs(c.env),
 	});

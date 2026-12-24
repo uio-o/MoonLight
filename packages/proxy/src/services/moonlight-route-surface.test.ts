@@ -203,15 +203,13 @@ describe('moonlight route surface — 接管边界', () => {
 		assert.equal(result.kind, 'denied');
 	});
 
-	it('rejects non-text ingress with 404 no_route instead of half-serving it', async () => {
+	it('maps OpenAI Images ingress to the image protocol instead of rejecting it as text-only', async () => {
 		const { repos } = makeRepos();
 		const result = await resolve(repos, { operation: 'images.generations' });
-		assert.deepEqual(result, {
-			kind: 'denied',
-			status: 404,
-			code: 'gateway.no_route',
-			message: 'No available route',
-		});
+		assert.equal(result.kind, 'resolved');
+		if (result.kind !== 'resolved') return;
+		assert.equal(result.trace.requestProtocol, 'openai-images');
+		assert.equal(result.model.output_modalities, '["image"]');
 	});
 });
 

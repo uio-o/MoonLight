@@ -22,6 +22,7 @@ import { requireApiKey, type ApiKeyContext } from '../../middleware/auth';
 import type { RouteResult } from '../../services/model-router';
 import { resolveModelRouting } from '../../services/resolve-model-route-group';
 import { buildProxyFailoverOptions, loadProxyRouteSurface } from '../../services/proxy-pipeline';
+import { resolveMoonlightRouteSurface } from '../../services/moonlight-route-surface';
 import { proxyImageEdits, proxyImageGenerations, type ProxyResult } from '../../services/proxy';
 import { resolveImageTimeoutMs } from '../../services/upstream-timeout-env';
 import { annotateRequestLogWithExtraFields, finalizeRequestLogJson } from '../../services/request-log-shared';
@@ -87,7 +88,9 @@ imageRoutes.use('*', requireApiKey);
 async function resolveOpenAiImageRoutes(
 	repos: GatewayRepositories,
 	rawModelId: string,
-	requestOperation: 'images.generations' | 'images.edits'
+	requestOperation: 'images.generations' | 'images.edits',
+	apiKey: ApiKeyContext,
+	body?: Record<string, unknown>
 ): Promise<
 	| {
 			ok: true;
@@ -99,8 +102,37 @@ async function resolveOpenAiImageRoutes(
 			poolTierStrategies: string | null;
 			stickySurface: ResolvedModelSurfaceRow | null;
 	  }
-	| { ok: false; status: 400 | 404 | 502; code: GatewayErrorCodeValue; error: string }
+	| { ok: false; status: 400 | 403 | 404 | 502; code: GatewayErrorCodeValue; error: string }
 > {
+	const moonlight = await resolveMoonlightRouteSurface(repos, {
+		apiKey,
+		rawModelId,
+		requestProtocol: 'openai',
+		requestOperation,
+		body,
+	});
+	if (moonlight.kind === 'denied') {
+		return { ok: false, status: moonlight.status, code: moonlight.code, error: moonlight.message };
+	}
+	if (moonlight.kind === 'resolved') {
+		if (moonlight.loaded.routes.length === 0) {
+			return {
+				ok: false,
+				status: 400,
+				code: GatewayErrorCode.invalidRequest,
+				error: requestOperation === 'images.edits'
+					? 'OpenAI Images edits conversion to Gemini is not supported; configure an OpenAI-compatible edits endpoint'
+					: NO_AVAILABLE_ROUTE_MESSAGE,
+			};
+		}
+		return {
+			ok: true,
+			model: moonlight.model,
+			baseModelId: moonlight.baseModelId,
+			effectiveRouteGroup: moonlight.effectiveRouteGroup,
+			...moonlight.loaded,
+		};
+	}
 	const resolved = await resolveModelRouting(repos, rawModelId);
 	if (!resolved) {
 		const modelForLog = truncateModelIdForLog(rawModelId);
@@ -1121,7 +1153,7 @@ imageRoutes.post('/generations', async (c) => {
 		});
 	}
 
-	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.generations');
+	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.generations', apiKey, body);
 	if (!routed.ok) {
 		return rejectImageRequest(c, routed.status, routed.error, {
 			operation: 'generations',
@@ -1383,7 +1415,7 @@ imageRoutes.post('/edits', async (c) => {
 	const { model: rawModelId, edit, totalUploadBytes } = parsed;
 	const referenceCount = edit.payloadMode === 'json' ? (edit.referenceCount ?? 0) : edit.images.length;
 
-	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.edits');
+	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.edits', apiKey);
 	if (!routed.ok) {
 		return rejectImageRequest(c, routed.status, routed.error, {
 			operation: 'edits',

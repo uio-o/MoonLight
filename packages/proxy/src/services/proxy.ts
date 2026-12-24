@@ -6,7 +6,8 @@ import type { GatewayRepositories } from "@octafuse/core";
 import type { RouteResult } from "./model-router";
 import { dispatchOpenAiRoute } from "./egress/openai-driver";
 import { dispatchOpenAiResponsesRoute } from "./egress/openai-responses-driver";
-import { TEXT_CONVERSION_DISPATCH } from "./egress/openai-text-conversion-driver";
+import { textConversionDispatchFor } from "./egress/openai-text-conversion-driver";
+import { dispatchGeminiToOpenAiImage } from "./egress/gemini-to-openai-image-driver";
 import type { FirstEventTimeoutOptions } from "./stream-first-event-timeout";
 import type { StreamIdleClockOptions } from "./egress/stream-idle-timeout";
 import type { UpstreamHeadersTimeoutOptions } from "./egress/upstream-fetch-timeout";
@@ -202,24 +203,19 @@ export async function proxyChatCompletions(
 	const result = await failoverDispatch(
 		repos,
 		routes,
-		"openai",
+		["openai", "anthropic"],
 		(
 			route,
 			signal,
 			timing?: RequestTimingCollector | null,
 			attempt?: RequestTimingAttempt,
 			context?: DispatchAttemptContext
-		) =>
-			route.adapter === 'openai-chat-to-responses'
-				? TEXT_CONVERSION_DISPATCH[route.adapter](
-						route,
-						body,
-						signal,
-						timing,
-						attempt,
-						textStreamDispatchOptions(options, context)
-					)
-				: dispatchOpenAiRoute(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context)),
+		) => {
+			const convert = textConversionDispatchFor(route.adapter);
+			return convert
+				? convert(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context))
+				: dispatchOpenAiRoute(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context));
+		},
 		requestSignal,
 		options
 	);
@@ -239,31 +235,19 @@ export async function proxyResponses(
 	return failoverDispatch(
 		repos,
 		routes,
-		"openai",
+		["openai", "anthropic"],
 		(
 			route,
 			signal,
 			timing?: RequestTimingCollector | null,
 			attempt?: RequestTimingAttempt,
 			context?: DispatchAttemptContext
-		) =>
-			route.adapter === 'openai-responses-to-chat'
-				? TEXT_CONVERSION_DISPATCH[route.adapter](
-						route,
-						body,
-						signal,
-						timing,
-						attempt,
-						textStreamDispatchOptions(options, context)
-					)
-				: dispatchOpenAiResponsesRoute(
-						route,
-						body,
-						signal,
-						timing,
-						attempt,
-						textStreamDispatchOptions(options, context)
-					),
+		) => {
+			const convert = textConversionDispatchFor(route.adapter);
+			return convert
+				? convert(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context))
+				: dispatchOpenAiResponsesRoute(route, body, signal, timing, attempt, textStreamDispatchOptions(options, context));
+		},
 		requestSignal,
 		options
 	);
@@ -281,7 +265,7 @@ export async function proxyAnthropicMessages(
 ): Promise<ProxyResult> {
 	return failoverDispatch(
 		repos,
-		routes.filter((route) => route.upstreamProtocol === 'anthropic' || route.adapter === 'messages-chat-bridge'),
+		routes.filter((route) => route.upstreamProtocol === 'anthropic' || textConversionDispatchFor(route.adapter) !== undefined),
 		['anthropic', 'openai'],
 		(
 			route,
@@ -290,7 +274,7 @@ export async function proxyAnthropicMessages(
 			attempt?: RequestTimingAttempt,
 			context?: DispatchAttemptContext
 		) =>
-			(route.adapter === 'messages-chat-bridge' ? TEXT_CONVERSION_DISPATCH[route.adapter] : dispatchAnthropicRoute)(
+			(textConversionDispatchFor(route.adapter) ?? dispatchAnthropicRoute)(
 				route, body, signal, timing, attempt, textStreamDispatchOptions(options, context)
 			),
 		requestSignal,
@@ -511,23 +495,33 @@ export async function proxyGeminiImagePassthrough(
 	return failoverDispatch(
 		repos,
 		routes,
-		"gemini",
+		["gemini", "openai"],
 		(
 			route,
 			signal,
 			timing?: RequestTimingCollector | null,
 			attempt?: RequestTimingAttempt
 		) =>
-			dispatchGeminiImagePassthroughRoute(
-				route,
-				action,
-				body,
-				search,
-				signal,
-				timing,
-				attempt,
-				geminiImageOptions
-			),
+			route.adapter === 'gemini-to-openai-images'
+				? dispatchGeminiToOpenAiImage(
+						route,
+						action,
+						body,
+						signal,
+						timing,
+						attempt,
+						geminiImageOptions
+					)
+				: dispatchGeminiImagePassthroughRoute(
+						route,
+						action,
+						body,
+						search,
+						signal,
+						timing,
+						attempt,
+						geminiImageOptions
+					),
 		requestSignal,
 		options
 	);

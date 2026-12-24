@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- MoonLight 分组资源接入 Chat、Responses、Messages 代理，支持同协议优先、Chat 与 Responses 双向转换，以及 Messages 到 Chat 的文本和函数工具转换。
+- MoonLight 分组资源接入 Chat、Responses、Messages 代理，支持同协议优先与六向文本协议转换（含工具调用与 SSE）；图片入口支持 OpenAI Images 与 Gemini 之间的非流式文生图双向转换，参考图编辑与流式转换在出站前明确拒绝。
 - MoonLight 2.0 基于 OctaFuse v2.23.0 建立本地开发基线，新增项目导航、选型决策、开发复验、上游同步及回滚说明。当前范围为工程初始化与文档。
 
 ## 2.23.0

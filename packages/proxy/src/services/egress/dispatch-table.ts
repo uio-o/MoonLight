@@ -101,6 +101,7 @@ const IMAGE_GENERATION_ADAPTERS = [
 	'minimax-image',
 	'volcengine-image',
 	'gemini-image',
+	'gemini-to-openai-images',
 	'xai-image',
 	'minimax-image-generation',
 ] as const satisfies readonly RouteAdapter[];
