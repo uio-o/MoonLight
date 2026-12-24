@@ -226,8 +226,13 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		}
 	});
 	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${user}, ${`${prefix}@example.test`}, 100)`;
-	const [policy] = await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name, prefer_request_protocol, allow_protocol_conversion) VALUES (${group}, ${group}, true, true) RETURNING prefer_request_protocol, allow_protocol_conversion`;
+	const [policy] = await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${group}, ${group}) RETURNING prefer_request_protocol, allow_protocol_conversion`;
 	assert.deepEqual({ ...policy }, { prefer_request_protocol: true, allow_protocol_conversion: true });
+	const falseGroup = `${prefix}-false-group`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name, allow_protocol_conversion) VALUES (${falseGroup}, ${falseGroup}, false)`;
+	const [explicitFalse] = await sql`SELECT prefer_request_protocol, allow_protocol_conversion FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${falseGroup}`;
+	assert.deepEqual({ ...explicitFalse }, { prefer_request_protocol: true, allow_protocol_conversion: false });
+	await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${falseGroup}`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_models (id, name) VALUES (${modelId}, ${model})`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
 	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id) VALUES (${keyId}, ${keyId}, ${user}, true, ${group})`;
