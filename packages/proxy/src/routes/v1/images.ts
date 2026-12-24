@@ -70,11 +70,13 @@ import {
 	markUserModelSuccess,
 } from '../../services/user-model-circuit-route';
 import {
+	GATEWAY_ERROR_CODE_HEADER,
 	GatewayErrorCode,
 	NO_AVAILABLE_ROUTE_MESSAGE,
 	type GatewayErrorCodeValue,
 } from '../../services/gateway-error-codes';
-import { gatewayErrorJson } from '../../services/gateway-error-response';
+import { sanitizeRewrappedHeaders } from '../../services/egress/response-headers';
+import { gatewayErrorJson, gatewayNestedErrorResponse } from '../../services/gateway-error-response';
 import { RequestTimingCollector } from '../../services/request-timing';
 import { scheduleBackgroundWork } from '../../runtime/schedule-background-work';
 
@@ -90,10 +92,12 @@ async function resolveOpenAiImageRoutes(
 	rawModelId: string,
 	requestOperation: 'images.generations' | 'images.edits',
 	apiKey: ApiKeyContext,
-	body?: unknown
+	body: Record<string, unknown>,
+	imageEditFields?: Record<string, unknown>
 ): Promise<
 	| {
 			ok: true;
+			moonlight?: boolean;
 			model: ModelRow;
 			baseModelId: string;
 			effectiveRouteGroup: string;
@@ -102,7 +106,7 @@ async function resolveOpenAiImageRoutes(
 			poolTierStrategies: string | null;
 			stickySurface: ResolvedModelSurfaceRow | null;
 	  }
-	| { ok: false; status: 400 | 403 | 404 | 502; code: GatewayErrorCodeValue; error: string }
+	| { ok: false; status: 400 | 403 | 404 | 502; code: GatewayErrorCodeValue; error: string; response?: Response }
 > {
 	const moonlight = await resolveMoonlightRouteSurface(repos, {
 		apiKey,
@@ -110,23 +114,19 @@ async function resolveOpenAiImageRoutes(
 		requestProtocol: 'openai',
 		requestOperation,
 		body,
+		imageEditFields,
 	});
 	if (moonlight.kind === 'denied') {
-		return { ok: false, status: moonlight.status, code: moonlight.code, error: moonlight.message };
+		const { status, code, message } = moonlight;
+		return {
+			ok: false, status, code, error: message,
+			response: gatewayNestedErrorResponse({ status, code, error: { type: 'invalid_request_error', message } }),
+		};
 	}
 	if (moonlight.kind === 'resolved') {
-		if (moonlight.loaded.routes.length === 0) {
-			return {
-				ok: false,
-				status: 400,
-				code: GatewayErrorCode.invalidRequest,
-				error: requestOperation === 'images.edits'
-					? 'OpenAI Images edits conversion to Gemini is not supported; configure an OpenAI-compatible edits endpoint'
-					: NO_AVAILABLE_ROUTE_MESSAGE,
-			};
-		}
 		return {
 			ok: true,
+			moonlight: true,
 			model: moonlight.model,
 			baseModelId: moonlight.baseModelId,
 			effectiveRouteGroup: moonlight.effectiveRouteGroup,
@@ -360,7 +360,7 @@ function rejectImageRequest(
 }
 
 type MultipartEditsParseResult =
-	| { ok: true; model: string; edit: NormalizedImageEditRequest; totalUploadBytes: number }
+	| { ok: true; model: string; fields: Record<string, unknown>; edit: NormalizedImageEditRequest; totalUploadBytes: number }
 	| {
 			ok: false;
 			error: string;
@@ -706,6 +706,7 @@ async function parseMultipartEdits(c: ImagesContext): Promise<MultipartEditsPars
 	return {
 		ok: true,
 		model,
+		fields: body,
 		edit: {
 			payloadMode: 'multipart',
 			prompt: common.prompt,
@@ -876,6 +877,7 @@ async function parseJsonEdits(c: ImagesContext): Promise<MultipartEditsParseResu
 	return {
 		ok: true,
 		model,
+		fields: body,
 		edit: {
 			payloadMode: 'json',
 			jsonBody,
@@ -894,6 +896,7 @@ async function parseJsonEdits(c: ImagesContext): Promise<MultipartEditsParseResu
 }
 
 type FinalizeImageParams = {
+	moonlight?: boolean;
 	c: ImagesContext;
 	proxyResult: ProxyResult;
 	apiKey: ApiKeyContext;
@@ -1111,6 +1114,18 @@ async function finalizeImageResponse(params: FinalizeImageParams): Promise<Respo
 			headers: { 'Content-Type': 'application/json' },
 		});
 	}
+	if (!response.ok && params.moonlight) {
+		if (chosenRoute.adapter === 'passthrough') return response;
+		const payload = await response.json<{ error?: string | { message?: string; type?: string } }>().catch(() => null);
+		const error = payload?.error;
+		const message = typeof error === 'string' ? error : error?.message;
+		const type = response.status === 429 ? 'rate_limit_error' : response.status < 500 ? 'invalid_request_error' : 'server_error';
+		return Response.json({ error: {
+			message: message ?? 'Upstream request failed',
+			type: typeof error === 'object' && error?.type ? error.type : type,
+			code: response.headers.get(GATEWAY_ERROR_CODE_HEADER),
+		} }, { status: response.status, headers: sanitizeRewrappedHeaders(response.headers) });
+	}
 	if (response.ok && validImages === 0) {
 		return c.json({ error: 'Upstream returned no image data' }, 502);
 	}
@@ -1155,6 +1170,7 @@ imageRoutes.post('/generations', async (c) => {
 
 	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.generations', apiKey, body);
 	if (!routed.ok) {
+		if (routed.response) return routed.response;
 		return rejectImageRequest(c, routed.status, routed.error, {
 			operation: 'generations',
 			contentType,
@@ -1364,6 +1380,7 @@ imageRoutes.post('/generations', async (c) => {
 	);
 
 	return finalizeImageResponse({
+		moonlight: routed.moonlight,
 		c,
 		proxyResult,
 		apiKey,
@@ -1415,8 +1432,9 @@ imageRoutes.post('/edits', async (c) => {
 	const { model: rawModelId, edit, totalUploadBytes } = parsed;
 	const referenceCount = edit.payloadMode === 'json' ? (edit.referenceCount ?? 0) : edit.images.length;
 
-	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.edits', apiKey, edit);
+	const routed = await resolveOpenAiImageRoutes(repos, rawModelId, 'images.edits', apiKey, edit, parsed.fields);
 	if (!routed.ok) {
+		if (routed.response) return routed.response;
 		return rejectImageRequest(c, routed.status, routed.error, {
 			operation: 'edits',
 			contentType: c.req.header('content-type') ?? null,
@@ -1429,6 +1447,9 @@ imageRoutes.post('/edits', async (c) => {
 		}, routed.code);
 	}
 	const { model, baseModelId, effectiveRouteGroup, routes } = routed;
+	if (routed.moonlight && edit.jsonBody && parsed.fields.mask !== undefined) {
+		edit.jsonBody.mask = parsed.fields.mask;
+	}
 	const routeMaxN = maxNForImageRoutes(routes);
 	if (edit.n > routeMaxN) {
 		return rejectImageRequest(
@@ -1550,6 +1571,7 @@ imageRoutes.post('/edits', async (c) => {
 	});
 
 	return finalizeImageResponse({
+		moonlight: routed.moonlight,
 		c,
 		proxyResult,
 		apiKey,

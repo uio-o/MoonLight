@@ -1,7 +1,4 @@
-/**
- * Gemini 图片入口 → OpenAI Images generations 转换驱动（PRD 1.2 C2 反向文生图）。
- * 只支持非流式文生图；参考图编辑与不兼容尺寸在出站前拒绝。
- */
+/** Gemini 图片入口 → OpenAI Images 单图生成或单参考图编辑。 */
 import {
 	applyRouteExtraHeaders,
 	parseGeminiImageUsage,
@@ -17,6 +14,7 @@ import { resolveImageTimeoutMs } from '../upstream-timeout-env';
 import { withTimeoutSignal, type GeminiImagePassthroughOptions } from './gemini-image-passthrough';
 import { ConversionUnsupportedError } from '../text-conversion-error';
 import {
+	geminiImageError,
 	geminiImageRequestToOpenAi,
 	geminiImageRequestToOpenAiEdit,
 	openAiImageResponseToGemini,
@@ -26,7 +24,7 @@ import {
 export type GeminiToOpenAiImageOptions = GeminiImagePassthroughOptions;
 
 function fail(status: number, message: string, meta: ProxyDispatchMeta, abort?: 'client_abort' | 'gateway_timeout'): ProxyDispatchResult {
-	const payload = { error: { message } };
+	const payload = geminiImageError(status, message);
 	meta.parsedBody = payload;
 	meta.imageCount = 0;
 	meta.imageUsage = null;

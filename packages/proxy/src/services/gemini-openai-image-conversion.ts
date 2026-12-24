@@ -1,10 +1,4 @@
-/**
- * Gemini generateContent 图片请求 → OpenAI Images generations 的兼容转换（PRD 1.2 C2）。
- *
- * 首期只覆盖非流式文生图：Gemini 客户端提交 contents 文本与 generationConfig，
- * 网关转成 OpenAI Images JSON 发往已映射的上游；响应中的 b64_json 再还原成 Gemini candidates。
- * 参考图编辑、Mask、流式与无法映射的尺寸/比例在出站前明确拒绝。
- */
+/** MoonLight C2：非流式单图生成和单参考图编辑的双向转换。 */
 import { ConversionUnsupportedError } from './text-conversion-error';
 import type { NormalizedImageEditRequest } from './egress/openai-images-driver';
 
@@ -17,116 +11,102 @@ function isRecord(value: unknown): value is Json {
 function checkFields(value: Json, allowed: readonly string[], path: string): void {
 	for (const field of Object.keys(value)) {
 		if (!allowed.includes(field)) {
-			throw new ConversionUnsupportedError(`${path}${field}`, 'not supported by Gemini to OpenAI Images conversion');
+			throw new ConversionUnsupportedError(`${path}${field}`, 'unsupported field for image conversion');
 		}
 	}
 }
 
-const OPENAI_SIZES: Record<string, string> = {
-	'1:1': '1024x1024',
-	'3:2': '1536x1024',
-	'2:3': '1024x1536',
-};
+// 仅接受两种协议都能表达的尺寸组合，避免按最近比例或长边近似换算。
+const OPENAI_SIZES = new Map([
+	['1:1', '1024x1024'],
+	['3:2', '1536x1024'],
+	['2:3', '1024x1536'],
+]);
+const GEMINI_RATIOS = new Map(Array.from(OPENAI_SIZES, ([ratio, size]) => [size, ratio]));
 
-function promptFromContents(contents: unknown): string {
-	if (!Array.isArray(contents) || contents.length === 0) {
-		throw new ConversionUnsupportedError('contents', 'expected at least one content entry');
-	}
-	const texts: string[] = [];
-	for (const rawContent of contents) {
-		const content = rawContent as Json;
-		if (!isRecord(content)) throw new ConversionUnsupportedError('contents', 'expected content objects');
-		checkFields(content, ['role', 'parts'], 'contents.');
-		if (!Array.isArray(content.parts)) throw new ConversionUnsupportedError('contents.parts', 'expected parts');
-		for (const rawPart of content.parts) {
-			if (!isRecord(rawPart)) throw new ConversionUnsupportedError('contents.parts', 'expected part objects');
-			if (typeof rawPart.text === 'string') {
-				texts.push(rawPart.text);
-				continue;
-			}
-			if (rawPart.inlineData !== undefined || rawPart.inline_data !== undefined) {
-				throw new ConversionUnsupportedError(
-					'contents.parts.inlineData',
-					'reference image editing is not supported by Gemini to OpenAI Images conversion'
-				);
-			}
-			if (rawPart.fileData !== undefined || rawPart.file_data !== undefined) {
-				throw new ConversionUnsupportedError(
-					'contents.parts.fileData',
-					'file reference images are not supported by Gemini to OpenAI Images conversion'
-				);
-			}
-			throw new ConversionUnsupportedError('contents.parts', 'unsupported Gemini content part');
-		}
-	}
-	const prompt = texts.join('\n').trim();
-	if (!prompt) throw new ConversionUnsupportedError('contents', 'prompt is required');
-	return prompt;
-}
-
-function imageConfigFromGenerationConfig(value: unknown): { size?: string; n: number } {
-	if (value === undefined) return { n: 1 };
-	const config = value as Json;
+function imageConfigFromGenerationConfig(config: unknown): string | undefined {
+	if (config === undefined) return;
 	if (!isRecord(config)) throw new ConversionUnsupportedError('generationConfig', 'expected an object');
 	checkFields(config, ['responseModalities', 'candidateCount', 'imageConfig'], 'generationConfig.');
-	if (config.responseModalities !== undefined) {
-		if (!Array.isArray(config.responseModalities) || !config.responseModalities.includes('IMAGE')) {
-			throw new ConversionUnsupportedError('generationConfig.responseModalities', 'IMAGE output is required');
-		}
+	const modalities = config.responseModalities;
+	if (modalities !== undefined && (!Array.isArray(modalities) || modalities.length !== 1 || modalities[0] !== 'IMAGE')) {
+		throw new ConversionUnsupportedError('generationConfig.responseModalities', 'only IMAGE output is supported');
 	}
-	let n = 1;
-	if (config.candidateCount !== undefined) {
-		if (typeof config.candidateCount !== 'number' || !Number.isInteger(config.candidateCount) || config.candidateCount < 1) {
-			throw new ConversionUnsupportedError('generationConfig.candidateCount', 'expected a positive integer');
-		}
-		n = config.candidateCount;
+	if (config.candidateCount !== undefined && config.candidateCount !== 1) {
+		throw new ConversionUnsupportedError('generationConfig.candidateCount', 'OpenAI Images conversion supports only one output image');
 	}
-	let size: string | undefined;
-	if (config.imageConfig !== undefined) {
-		const imageConfig = config.imageConfig as Json;
-		if (!isRecord(imageConfig)) throw new ConversionUnsupportedError('generationConfig.imageConfig', 'expected an object');
-		checkFields(imageConfig, ['aspectRatio', 'imageSize'], 'generationConfig.imageConfig.');
-		if (imageConfig.imageSize !== undefined) {
-			const tier = typeof imageConfig.imageSize === 'string' ? imageConfig.imageSize.toUpperCase() : '';
-			if (tier !== '1K' && tier !== '2K') {
-				throw new ConversionUnsupportedError(
-					'generationConfig.imageConfig.imageSize',
-					'OpenAI Images conversion supports only 1K or 2K output'
-				);
-			}
-		}
-		if (imageConfig.aspectRatio !== undefined) {
-			const ratio = typeof imageConfig.aspectRatio === 'string' ? imageConfig.aspectRatio : '';
-			size = OPENAI_SIZES[ratio];
-			if (!size) {
-				throw new ConversionUnsupportedError(
-					'generationConfig.imageConfig.aspectRatio',
-					'OpenAI Images conversion supports only 1:1, 3:2, or 2:3'
-				);
-			}
-		} else if (imageConfig.imageSize !== undefined) {
-			size = '1024x1024';
-		}
+	const image = config.imageConfig;
+	if (image === undefined) return;
+	if (!isRecord(image)) throw new ConversionUnsupportedError('generationConfig.imageConfig', 'expected an object');
+	checkFields(image, ['aspectRatio', 'imageSize'], 'generationConfig.imageConfig.');
+	if (image.imageSize !== undefined && image.imageSize !== '1K') {
+		throw new ConversionUnsupportedError('generationConfig.imageConfig.imageSize', 'OpenAI Images conversion supports only 1K output');
 	}
-	return { size, n };
+	if (image.aspectRatio === undefined) return image.imageSize ? '1024x1024' : undefined;
+	const size = typeof image.aspectRatio === 'string' && OPENAI_SIZES.get(image.aspectRatio);
+	if (!size) {
+		throw new ConversionUnsupportedError('generationConfig.imageConfig.aspectRatio', 'OpenAI Images conversion supports only 1:1, 3:2, or 2:3');
+	}
+	return size;
 }
 
-/** Gemini generateContent 请求体 → OpenAI Images generations 请求体（不含 model）。 */
-export function geminiImageRequestToOpenAi(body: Json): Json {
+function geminiImageInput(body: Json) {
 	checkFields(body, ['contents', 'generationConfig', 'model'], '');
 	if (body.model !== undefined && typeof body.model !== 'string') {
 		throw new ConversionUnsupportedError('model', 'expected a string');
 	}
-	const prompt = promptFromContents(body.contents);
-	const { size, n } = imageConfigFromGenerationConfig(body.generationConfig);
-	const out: Json = { prompt, n, response_format: 'b64_json' };
-	if (size) out.size = size;
-	return out;
+	if (!Array.isArray(body.contents) || body.contents.length !== 1 || !isRecord(body.contents[0])) {
+		throw new ConversionUnsupportedError('contents', 'OpenAI Images requires a single user turn');
+	}
+	const content = body.contents[0];
+	checkFields(content, ['role', 'parts'], 'contents.');
+	if (content.role !== undefined && content.role !== 'user') {
+		throw new ConversionUnsupportedError('contents.role', 'only a user turn can be represented by OpenAI Images');
+	}
+	if (!Array.isArray(content.parts)) throw new ConversionUnsupportedError('contents.parts', 'expected parts');
+	const texts: string[] = [];
+	let image: OpenAiImageEditSpec['image'] | undefined;
+	for (const part of content.parts) {
+		if (!isRecord(part)) throw new ConversionUnsupportedError('contents.parts', 'expected part objects');
+		if (typeof part.text === 'string') {
+			checkFields(part, ['text'], 'contents.parts.');
+			texts.push(part.text);
+			continue;
+		}
+		const field = 'inlineData' in part ? 'inlineData' : 'inline_data';
+		checkFields(part, [field], 'contents.parts.');
+		const inline = part[field];
+		if (!isRecord(inline)) throw new ConversionUnsupportedError('contents.parts.inlineData', 'expected inline data');
+		const mimeField = 'mimeType' in inline ? 'mimeType' : 'mime_type';
+		checkFields(inline, [mimeField, 'data'], 'contents.parts.inlineData.');
+		const mimeType = inline[mimeField];
+		if (typeof mimeType !== 'string' || !/^image\/(png|jpe?g|webp)$/i.test(mimeType) || typeof inline.data !== 'string' || !inline.data.trim()) {
+			throw new ConversionUnsupportedError('contents.parts.inlineData', 'expected base64 PNG, JPEG or WebP image data');
+		}
+		if (image) throw new ConversionUnsupportedError('contents.parts.inlineData', 'multiple reference images are not supported');
+		image = { mimeType, data: inline.data.trim() };
+	}
+	const prompt = texts.join('\n').trim();
+	if (!prompt) throw new ConversionUnsupportedError('contents', 'prompt is required');
+	return { prompt, image, size: imageConfigFromGenerationConfig(body.generationConfig) };
 }
 
-/** 转换前校验：错误统一为 ConversionUnsupportedError，便于选路阶段跳过不兼容资源。 */
-export function validateGeminiToOpenAiImageRequest(body: Json): void {
-	geminiImageRequestToOpenAi(body);
+export function geminiImageRequestToOpenAi(body: Json): Json {
+	const { prompt, image, size } = geminiImageInput(body);
+	if (image) throw new ConversionUnsupportedError('contents.parts.inlineData', 'reference image editing requires an edits endpoint');
+	return { prompt, n: 1, response_format: 'b64_json', ...(size ? { size } : {}) };
+}
+
+export interface OpenAiImageEditSpec {
+	prompt: string;
+	image: { mimeType: string; data: string };
+	size?: string;
+}
+
+export function geminiImageRequestToOpenAiEdit(body: Json): OpenAiImageEditSpec {
+	const { prompt, image, size } = geminiImageInput(body);
+	if (!image) throw new ConversionUnsupportedError('contents.parts.inlineData', 'a reference image is required for image edit conversion');
+	return { prompt, image, ...(size ? { size } : {}) };
 }
 
 function usageMetadataFromOpenAi(usage: unknown): Json | null {
@@ -156,21 +136,29 @@ function usageMetadataFromOpenAi(usage: unknown): Json | null {
 	return out;
 }
 
+const GEMINI_ERROR_STATUS: Record<number, string> = {
+	400: 'INVALID_ARGUMENT', 401: 'UNAUTHENTICATED', 403: 'PERMISSION_DENIED', 404: 'NOT_FOUND',
+	408: 'DEADLINE_EXCEEDED', 409: 'ABORTED', 422: 'INVALID_ARGUMENT', 429: 'RESOURCE_EXHAUSTED',
+	499: 'CANCELLED', 500: 'INTERNAL', 502: 'UNAVAILABLE', 503: 'UNAVAILABLE', 504: 'DEADLINE_EXCEEDED',
+};
+
+export function geminiImageError(code: number, message: string) {
+	return { error: { code, message, status: GEMINI_ERROR_STATUS[code] ?? 'UNKNOWN' } };
+}
+
 /** OpenAI Images 非流式响应 → Gemini generateContent 响应。 */
 export function openAiImageResponseToGemini(payload: Json, model?: string | null): Json {
 	const data = Array.isArray(payload.data) ? payload.data : [];
-	const parts: Json[] = [];
-	for (const raw of data) {
-		const item = isRecord(raw) ? raw : {};
-		const b64 = item.b64_json;
-		if (typeof b64 !== 'string' || b64.trim() === '') {
-			throw new ConversionUnsupportedError('data', 'OpenAI Images response did not include base64 image data');
-		}
-		parts.push({ inlineData: { mimeType: 'image/png', data: b64.trim() } });
+	if (data.length !== 1) throw new ConversionUnsupportedError('data', 'expected exactly one OpenAI output image');
+	const b64 = isRecord(data[0]) && data[0].b64_json;
+	if (typeof b64 !== 'string' || b64.trim() === '') {
+		throw new ConversionUnsupportedError('data', 'OpenAI Images response did not include base64 image data');
 	}
-	if (parts.length === 0) {
-		throw new ConversionUnsupportedError('data', 'OpenAI Images response did not include any image');
+	const format = payload.output_format ?? 'png';
+	if (format !== 'png' && format !== 'jpeg' && format !== 'webp') {
+		throw new ConversionUnsupportedError('output_format', 'unknown OpenAI image format');
 	}
+	const parts = [{ inlineData: { mimeType: 'image/' + format, data: b64.trim() } }];
 	const usageMetadata = usageMetadataFromOpenAi(payload.usage);
 	const out: Json = {
 		candidates: [{
@@ -189,73 +177,77 @@ export function openAiImageUsageMetadata(payload: Json): Json | null {
 	return usageMetadataFromOpenAi(payload.usage);
 }
 
-/* ------------------------------------------------------------------ *
- * 参考图编辑：OpenAI Images edits ↔ Gemini generateContent
- * ------------------------------------------------------------------ */
+const OPENAI_IMAGE_FIELDS = ['model', 'prompt', 'n', 'size', 'quality', 'background', 'output_format', 'response_format', 'stream', 'image'];
 
-const OPENAI_EDIT_SIZE_TO_GEMINI: Record<string, { aspectRatio: string; imageSize: string }> = {
-	'1024x1024': { aspectRatio: '1:1', imageSize: '1K' },
-	'1536x1024': { aspectRatio: '3:2', imageSize: '1K' },
-	'1024x1536': { aspectRatio: '2:3', imageSize: '1K' },
-};
+function geminiOutputOptions(body: Json) {
+	if (body.n !== undefined && body.n !== 1 && body.n !== '1') {
+		throw new ConversionUnsupportedError('n', 'Gemini image conversion supports only one output image');
+	}
+	for (const field of ['quality', 'background']) {
+		if (body[field] !== undefined && body[field] !== 'auto') {
+			throw new ConversionUnsupportedError(field, 'Gemini image conversion does not support this selection');
+		}
+	}
+	if (body.response_format !== undefined && body.response_format !== 'b64_json') {
+		throw new ConversionUnsupportedError('response_format', 'Gemini image conversion returns base64 image data only');
+	}
+	if (body.output_format !== undefined && body.output_format !== 'png') {
+		throw new ConversionUnsupportedError('output_format', 'Gemini image conversion supports only png output');
+	}
+	if (body.size === undefined || body.size === 'auto') return;
+	const aspectRatio = typeof body.size === 'string' && GEMINI_RATIOS.get(body.size.toLowerCase());
+	if (!aspectRatio) {
+		throw new ConversionUnsupportedError('size', 'Gemini image conversion supports only 1024x1024, 1536x1024, or 1024x1536');
+	}
+	return { aspectRatio, imageSize: '1K' };
+}
 
-const GEMINI_EDIT_RATIO_TO_OPENAI_SIZE: Record<string, string> = {
-	'1:1': '1024x1024',
-	'3:2': '1536x1024',
-	'2:3': '1024x1536',
-};
+/** 只在 MoonLight 候选预检中约束原版生成适配器，原版仍可使用扩展参数。 */
+export function validateOpenAiImageGenerationToGemini(body: Json): void {
+	checkFields(body, OPENAI_IMAGE_FIELDS, '');
+	if (typeof body.prompt !== 'string' || !body.prompt.trim()) throw new ConversionUnsupportedError('prompt', 'prompt is required');
+	geminiOutputOptions(body);
+	if (body.image !== undefined) singleDataUrl(body.image);
+}
 
 function dataUrlToInlineData(value: string): { mimeType: string; data: string } {
 	const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(value);
 	if (!match) {
 		throw new ConversionUnsupportedError(
 			'image',
-			'reference image must be a base64 data URL for Gemini image edit conversion'
+			'reference image must be a base64 data URL for Gemini image conversion'
 		);
 	}
 	const mimeType = match[1]!.trim().toLowerCase();
-	if (!mimeType.startsWith('image/')) {
+	if (!/^image\/(png|jpe?g|webp)$/.test(mimeType) || !match[2]!.trim()) {
 		throw new ConversionUnsupportedError('image', 'reference image must be an image data URL');
 	}
 	return { mimeType, data: match[2]!.trim() };
 }
 
-function referenceImagesFromOpenAiEdit(edit: NormalizedImageEditRequest): Array<{ mimeType: string; data: string }> {
+function singleDataUrl(raw: unknown) {
+	const items = Array.isArray(raw) ? raw : [raw];
+	if (items.length !== 1 || typeof items[0] !== 'string') {
+		throw new ConversionUnsupportedError('image', 'Gemini image conversion requires exactly one reference image data URL');
+	}
+	return dataUrlToInlineData(items[0].trim());
+}
+
+function referenceImageFromOpenAiEdit(edit: NormalizedImageEditRequest) {
 	if (edit.payloadMode === 'json') {
-		const raw = edit.jsonBody?.images ?? edit.jsonBody?.image;
-		if (raw == null) throw new ConversionUnsupportedError('images', 'a reference image is required');
-		const items = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : null;
-		if (!items) throw new ConversionUnsupportedError('images', 'expected a data URL or an array of data URLs');
-		if (items.length !== 1) {
-			throw new ConversionUnsupportedError('images', 'Gemini image edit conversion supports exactly one reference image');
-		}
-		const url = items[0];
-		if (typeof url !== 'string') throw new ConversionUnsupportedError('images', 'expected a data URL string');
-		return [dataUrlToInlineData(url.trim())];
+		return singleDataUrl(edit.jsonBody?.images ?? edit.jsonBody?.image);
 	}
 	if (edit.images.length !== 1) {
 		throw new ConversionUnsupportedError('images', 'Gemini image edit conversion supports exactly one reference image');
 	}
 	const image = edit.images[0]!;
-	return [{ mimeType: image.mimeType, data: Buffer.from(image.bytes).toString('base64') }];
+	return { mimeType: image.mimeType, data: Buffer.from(image.bytes).toString('base64') };
 }
 
 /** 校验 OpenAI Images edits 请求能否等价转换为 Gemini generateContent 参考图编辑。 */
 export function openAiImageEditToGeminiBody(edit: NormalizedImageEditRequest): Json {
 	if (edit.mask) throw new ConversionUnsupportedError('mask', 'mask is not supported by Gemini image edit conversion');
-	if (edit.n !== 1) throw new ConversionUnsupportedError('n', 'Gemini image edit conversion supports only one output image');
-	if (edit.background !== undefined && edit.background !== 'auto') {
-		throw new ConversionUnsupportedError('background', 'Gemini image edit conversion does not support background selection');
-	}
-	if (edit.quality !== undefined && edit.quality !== 'auto') {
-		throw new ConversionUnsupportedError('quality', 'Gemini image edit conversion does not support quality selection');
-	}
-	if (edit.response_format !== undefined && edit.response_format !== 'b64_json') {
-		throw new ConversionUnsupportedError('response_format', 'Gemini image edit conversion returns base64 image data only');
-	}
-	if (edit.output_format !== undefined && edit.output_format !== 'png') {
-		throw new ConversionUnsupportedError('output_format', 'Gemini image edit conversion supports only png output');
-	}
+	const imageConfig = geminiOutputOptions(edit);
 	if (edit.output_compression !== undefined) {
 		throw new ConversionUnsupportedError('output_compression', 'Gemini image edit conversion does not support output compression');
 	}
@@ -267,23 +259,13 @@ export function openAiImageEditToGeminiBody(edit: NormalizedImageEditRequest): J
 	}
 	const prompt = edit.prompt.trim();
 	if (!prompt) throw new ConversionUnsupportedError('prompt', 'prompt is required');
-	const images = referenceImagesFromOpenAiEdit(edit);
-	let imageConfig: Json | undefined;
-	if (edit.size !== undefined && edit.size !== '' && edit.size.toLowerCase() !== 'auto') {
-		imageConfig = OPENAI_EDIT_SIZE_TO_GEMINI[edit.size.trim().toLowerCase()];
-		if (!imageConfig) {
-			throw new ConversionUnsupportedError(
-				'size',
-				'Gemini image edit conversion supports only 1024x1024, 1536x1024, or 1024x1536'
-			);
-		}
-	}
+	const image = referenceImageFromOpenAiEdit(edit);
 	return {
 		contents: [{
 			role: 'user',
 			parts: [
 				{ text: prompt },
-				...images.map((image) => ({ inlineData: { mimeType: image.mimeType, data: image.data } })),
+				{ inlineData: image },
 			],
 		}],
 		generationConfig: {
@@ -293,102 +275,20 @@ export function openAiImageEditToGeminiBody(edit: NormalizedImageEditRequest): J
 	};
 }
 
-export function validateOpenAiImageEditToGemini(edit: unknown): void {
+export function validateOpenAiImageEditToGemini(edit: unknown, fields?: Json): void {
+	// 归一化可能合并多种图片字段，或跳过 JSON 遮罩等参数，须先检查原始输入。
+	if (fields) {
+		checkFields(fields, [...OPENAI_IMAGE_FIELDS, 'images', 'image[]'], '');
+		geminiOutputOptions(fields);
+		const references = ['image', 'images', 'image[]'].filter((key) => key in fields);
+		if (references.length !== 1) throw new ConversionUnsupportedError('image', 'expected one reference image field');
+		const raw = fields[references[0]!];
+		if (Array.isArray(raw) && raw.length !== 1) {
+			throw new ConversionUnsupportedError('image', 'expected one reference image');
+		}
+	}
 	if (edit == null || typeof edit !== 'object' || Array.isArray(edit)) {
 		throw new ConversionUnsupportedError('edit', 'expected an image edit request');
 	}
 	openAiImageEditToGeminiBody(edit as NormalizedImageEditRequest);
-}
-
-export interface OpenAiImageEditSpec {
-	prompt: string;
-	image: { mimeType: string; data: string };
-	size?: string;
-}
-
-/** Gemini generateContent 参考图编辑请求 → OpenAI Images edits 规格。 */
-export function geminiImageRequestToOpenAiEdit(body: Json): OpenAiImageEditSpec {
-	checkFields(body, ['contents', 'generationConfig', 'model'], '');
-	if (!Array.isArray(body.contents) || body.contents.length === 0) {
-		throw new ConversionUnsupportedError('contents', 'expected at least one content entry');
-	}
-	const texts: string[] = [];
-	const images: Array<{ mimeType: string; data: string }> = [];
-	for (const rawContent of body.contents) {
-		if (!isRecord(rawContent)) throw new ConversionUnsupportedError('contents', 'expected content objects');
-		checkFields(rawContent, ['role', 'parts'], 'contents.');
-		if (!Array.isArray(rawContent.parts)) throw new ConversionUnsupportedError('contents.parts', 'expected parts');
-		for (const rawPart of rawContent.parts) {
-			if (!isRecord(rawPart)) throw new ConversionUnsupportedError('contents.parts', 'expected part objects');
-			if (typeof rawPart.text === 'string') {
-				texts.push(rawPart.text);
-				continue;
-			}
-			const inline = rawPart.inlineData ?? rawPart.inline_data;
-			if (inline !== undefined) {
-				if (!isRecord(inline)) throw new ConversionUnsupportedError('contents.parts.inlineData', 'expected inline data');
-				const mimeType = inline.mimeType ?? inline.mime_type;
-				const data = inline.data;
-				if (typeof mimeType !== 'string' || typeof data !== 'string' || !mimeType.startsWith('image/') || data.trim() === '') {
-					throw new ConversionUnsupportedError('contents.parts.inlineData', 'expected base64 image inline data');
-				}
-				images.push({ mimeType, data: data.trim() });
-				continue;
-			}
-			if (rawPart.fileData !== undefined || rawPart.file_data !== undefined) {
-				throw new ConversionUnsupportedError('contents.parts.fileData', 'file reference images are not supported');
-			}
-			throw new ConversionUnsupportedError('contents.parts', 'unsupported Gemini content part');
-		}
-	}
-	if (images.length === 0) {
-		throw new ConversionUnsupportedError('contents.parts.inlineData', 'a reference image is required for image edit conversion');
-	}
-	if (images.length > 1) {
-		throw new ConversionUnsupportedError('contents.parts.inlineData', 'multiple reference images are not supported by OpenAI Images edit conversion');
-	}
-	const prompt = texts.join('\n').trim();
-	if (!prompt) throw new ConversionUnsupportedError('contents', 'prompt is required');
-	let size: string | undefined;
-	if (body.generationConfig !== undefined) {
-		const config = body.generationConfig as Json;
-		if (!isRecord(config)) throw new ConversionUnsupportedError('generationConfig', 'expected an object');
-		checkFields(config, ['responseModalities', 'candidateCount', 'imageConfig'], 'generationConfig.');
-		if (config.responseModalities !== undefined) {
-			if (!Array.isArray(config.responseModalities) || !config.responseModalities.includes('IMAGE')) {
-				throw new ConversionUnsupportedError('generationConfig.responseModalities', 'IMAGE output is required');
-			}
-		}
-		if (config.candidateCount !== undefined && config.candidateCount !== 1) {
-			throw new ConversionUnsupportedError('generationConfig.candidateCount', 'OpenAI Images edit conversion supports only one output image');
-		}
-		if (config.imageConfig !== undefined) {
-			const imageConfig = config.imageConfig as Json;
-			if (!isRecord(imageConfig)) throw new ConversionUnsupportedError('generationConfig.imageConfig', 'expected an object');
-			checkFields(imageConfig, ['aspectRatio', 'imageSize'], 'generationConfig.imageConfig.');
-			if (imageConfig.imageSize !== undefined) {
-				const tier = typeof imageConfig.imageSize === 'string' ? imageConfig.imageSize.toUpperCase() : '';
-				if (tier !== '1K') {
-					throw new ConversionUnsupportedError('generationConfig.imageConfig.imageSize', 'OpenAI Images edit conversion supports only 1K output');
-				}
-			}
-			if (imageConfig.aspectRatio !== undefined) {
-				const ratio = typeof imageConfig.aspectRatio === 'string' ? imageConfig.aspectRatio : '';
-				size = GEMINI_EDIT_RATIO_TO_OPENAI_SIZE[ratio];
-				if (!size) {
-					throw new ConversionUnsupportedError(
-						'generationConfig.imageConfig.aspectRatio',
-						'OpenAI Images edit conversion supports only 1:1, 3:2, or 2:3'
-					);
-				}
-			} else if (imageConfig.imageSize !== undefined) {
-				size = '1024x1024';
-			}
-		}
-	}
-	return { prompt, image: images[0]!, ...(size ? { size } : {}) };
-}
-
-export function validateGeminiToOpenAiImageEditRequest(body: Json): void {
-	geminiImageRequestToOpenAiEdit(body);
 }

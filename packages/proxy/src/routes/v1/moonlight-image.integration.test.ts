@@ -124,30 +124,47 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 	await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
 	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id) VALUES (${keyId}, ${keyId}, ${user}, true, ${group})`;
 
-	async function resource(upstream: 'gemini' | 'openai', upstreamModel: string, operation: 'generations' | 'edits' = 'generations') {
+	async function resource(
+		upstream: 'gemini' | 'openai' | 'both',
+		upstreamModel: string,
+		operation: 'generations' | 'edits' = 'generations',
+		priority = 10,
+	) {
 		const id = `${prefix}-${++nextResource}`;
 		const resourcePath = `/${nextResource}`;
-		const endpoints = JSON.stringify(upstream === 'gemini'
-			? { gemini: { base: `${base}${resourcePath}/v1beta/models` } }
-			: { openai: { base: `${base}${resourcePath}/v1` } });
+		const endpoints = JSON.stringify({
+			...(upstream !== 'openai' ? { gemini: { base: base + resourcePath + '/v1beta/models' } } : {}),
+			...(upstream !== 'gemini' ? { openai: { base: base + resourcePath + '/v1' } } : {}),
+		});
 		await sql`INSERT INTO octafuse_gateway.providers (id, name, api_key, endpoints) VALUES (${id}, ${id}, 'mock-key', ${endpoints})`;
 		await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind, base_url) VALUES (${id}, ${id}, ${id}, 'custom', ${base})`;
 		await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref) VALUES (${id}, ${id}, ${id}, ${id}, ${id})`;
-		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id, priority) VALUES (${group}, ${id}, 10)`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id, priority) VALUES (${group}, ${id}, ${priority})`;
 		const protocol = upstream === 'gemini' ? 'gemini' : 'openai';
 		const upstreamOperation = upstream === 'gemini'
 			? 'models.generate'
 			: operation === 'edits' ? 'images.edits' : 'images.generations';
-		const capabilities = JSON.stringify({ upstream_operation: upstreamOperation });
+		const capabilities = JSON.stringify(upstream === 'both' ? { endpoints: [
+			{ protocol: 'openai', operation: 'images.generations' },
+			{ protocol: 'gemini', operation: 'models.generate' },
+			{ protocol: 'openai', operation: 'images.edits' },
+		] } : { upstream_operation: upstreamOperation });
 		await sql`INSERT INTO octafuse_gateway.moonlight_resource_model_mappings (id, resource_id, gateway_model_id, upstream_model_name, upstream_protocol, capabilities) VALUES (${id}, ${id}, ${modelId}, ${upstreamModel}, ${protocol}, ${capabilities}::text::jsonb)`;
 		return {
-			path: upstream === 'gemini'
+			generations: resourcePath + '/v1/images/generations',
+			edits: resourcePath + '/v1/images/edits',
+			path: upstream !== 'openai'
 				? `${resourcePath}/v1beta/models/${upstreamModel}:generateContent`
 				: `${resourcePath}/v1/images/${operation}`,
 			streamPath: upstream === 'gemini' ? `${resourcePath}/v1beta/models/${upstreamModel}:streamGenerateContent` : '',
 		};
 	}
+	async function policy(prefer: boolean, allow: boolean) {
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups
+			SET prefer_request_protocol = ${prefer}, allow_protocol_conversion = ${allow} WHERE id = ${group}`;
+	}
 	async function reset() {
+		await policy(true, true);
 		await sql`DELETE FROM octafuse_gateway.moonlight_gateway_group_resources WHERE gateway_group_id = ${group}`;
 		calls.length = 0;
 		replies.clear();
@@ -169,6 +186,45 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 			waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {},
 		});
 		return { response, accounted: () => Promise.all(pending) };
+	}
+
+	const generationPath = '/v1/images/generations';
+	const editPath = '/v1/images/edits';
+	const geminiPath = '/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+	const streamPath = '/v1beta/models/' + encodeURIComponent(model) + ':streamGenerateContent';
+	const text = { text: 'a whale' };
+	const reference = { inlineData: { mimeType: 'image/png', data: 'cmVm' } };
+	const turn = { role: 'user', parts: [text] };
+	const generate = { contents: [turn], generationConfig: { responseModalities: ['IMAGE'] } };
+	const openai = { model, prompt: text.text };
+	const edit = { ...openai, image: 'data:image/png;base64,cmVm' };
+
+	async function rejected(path: string, body: Record<string, unknown> | FormData, reason: RegExp) {
+		const result = body instanceof FormData ? await sendEditForm(body) : await send(path, body);
+		const answer = await result.response.json();
+		await result.accounted();
+		assert.equal(result.response.status, 400, JSON.stringify(answer));
+		assert.match(answer.error.message, reason);
+		if (path === geminiPath || path === streamPath) {
+			assert.equal(answer.error.code, 400);
+			assert.equal(answer.error.status, 'INVALID_ARGUMENT');
+		} else {
+			assert.equal(answer.error.type, 'invalid_request_error');
+		}
+		assert.equal(calls.length, 0);
+		const [account] = await sql`SELECT budget_spent, wallet_spent FROM octafuse_gateway.users WHERE id = ${user}`;
+		assert.equal(Number(account.budget_spent), 0);
+		assert.equal(Number(account.wallet_spent), 0);
+	}
+
+	async function success(path: string, body: Record<string, unknown>, expectedPath: string) {
+		calls.length = 0;
+		const result = await send(path, body);
+		const answer = await result.response.json();
+		await result.accounted();
+		assert.equal(result.response.status, 200, JSON.stringify(answer));
+		assert.deepEqual(calls.map((call) => call.path), [expectedPath]);
+		return answer;
 	}
 
 	await t.test('OpenAI Images generations → Gemini real conversion and response restore', async () => {
@@ -195,7 +251,7 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		replies.set(target.path, (res) => json(res, openAiImage));
 		const result = await send(`/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
 			contents: [{ role: 'user', parts: [{ text: 'a blue whale' }] }],
-			generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '3:2', imageSize: '2K' } },
+			generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '3:2', imageSize: '1K' } },
 		});
 		assert.equal(result.response.status, 200);
 		const answer = await result.response.json();
@@ -267,6 +323,253 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		assert.equal(image.size, 3);
 	});
 
+	for (const operation of ['generations', 'edits'] as const) {
+		await t.test('Gemini ' + operation + ' rejects resolution, count and state loss before dispatch', async () => {
+			await reset();
+			await resource('openai', 'image-only', operation);
+			const parts = operation === 'edits' ? [text, reference] : [text];
+			const content = { role: 'user', parts };
+			const contents = [content];
+			for (const imageConfig of [{ imageSize: '2K' }, { imageSize: '2K', aspectRatio: '3:2' }, { imageSize: '4K' }]) {
+				await rejected(geminiPath, { contents, generationConfig: { imageConfig } }, /imageSize/);
+			}
+			await rejected(geminiPath, { contents, generationConfig: { candidateCount: 2 } }, /candidateCount/);
+			await rejected(geminiPath, { contents, generationConfig: { responseModalities: ['IMAGE', 'TEXT'] } }, /responseModalities/);
+			await rejected(geminiPath, { contents: [turn, { ...turn, role: 'model' }, content] }, /single user turn/);
+			await rejected(geminiPath, { contents: [{ ...content, role: 'model' }] }, /role/);
+			await rejected(geminiPath, { contents: [{ parts: [{ ...text, thoughtSignature: 'sig' }, ...parts.slice(1)] }] }, /thoughtSignature/);
+			await rejected(geminiPath, { contents: [{ parts: [{ ...text, ...reference }] }] }, /inlineData/);
+			if (operation === 'edits') {
+				await rejected(geminiPath, { contents: [{ parts: [text, { ...reference, thought: true }] }] }, /thought/);
+				await rejected(geminiPath, { contents: [{ parts: [text, { inlineData: { ...reference.inlineData, state: 1 } }] }] }, /state/);
+			}
+		});
+	}
+
+	await t.test('MoonLight inspects OpenAI fields before normalization or extras can discard them', async () => {
+		await reset();
+		const target = await resource('gemini', 'gemini-image');
+		for (const [key, value] of Object.entries({
+			prompt: ' ', background: 'transparent', quality: 'high', style: 'vivid', output_format: 'webp',
+			output_compression: 50, response_format: 'url', moderation: 'low', user: 'u', n: 2, size: '1200x1040',
+			stream: true, partial_images: 1, watermark: true, mask: edit.image, image: [edit.image, edit.image],
+			generationConfig: { candidateCount: 2 }, extra_body: { generationConfig: { imageConfig: { imageSize: '2K' } } },
+		})) {
+			await rejected(generationPath, { ...openai, [key]: value }, new RegExp(key));
+		}
+		await rejected(generationPath, { model }, /prompt/);
+		await rejected(generationPath, { ...openai, size: '2048x2048' }, /size/);
+		await rejected(editPath, { ...edit, mask: edit.image }, /mask/);
+		await rejected(editPath, { ...edit, images: [edit.image] }, /image/);
+		await rejected(editPath, { ...edit, stream: true }, /stream/);
+		await rejected(editPath, { ...edit, output_format: 'jpeg' }, /output_format/);
+		await rejected(editPath, { ...edit, size: '1200x1040' }, /size/);
+		const form = new FormData();
+		form.set('model', model);
+		form.set('prompt', 'edit');
+		form.set('image', new File(['ref'], 'ref.png', { type: 'image/png' }));
+		form.set('stream', 'true');
+		await rejected(editPath, form, /stream/);
+		replies.set(target.path, (res) => json(res, geminiImage));
+		await success(generationPath, { ...edit, stream: false, output_format: 'png', background: 'auto' }, target.path);
+		assert.deepEqual(calls[0].body.contents, [{ role: 'user', parts: [text, reference] }]);
+		await success(editPath, { ...edit, stream: false, size: '1024x1536' }, target.path);
+		assert.deepEqual(calls[0].body.contents, [{ role: 'user', parts: [text, reference] }]);
+		assert.deepEqual(calls[0].body.generationConfig, {
+			responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '2:3', imageSize: '1K' },
+		});
+	});
+
+	await t.test('disabled conversion blocks both directions without dispatch for either protocol preference', async () => {
+		for (const prefer of [true, false]) {
+			await reset();
+			await policy(prefer, false);
+			await resource('gemini', 'gemini-only');
+			await rejected(generationPath, openai, /disabled/);
+			await rejected(editPath, edit, /disabled/);
+			await reset();
+			await policy(prefer, false);
+			await resource('openai', 'openai-only');
+			await rejected(geminiPath, generate, /disabled/);
+		}
+	});
+
+	await t.test('preference orders native above higher priority converters in both directions', async () => {
+		for (const native of ['gemini', 'openai'] as const) {
+			await reset();
+			const direct = await resource(native, 'native', 'generations', 10);
+			const converter = await resource(native === 'gemini' ? 'openai' : 'gemini', 'converter', 'generations', 20);
+			replies.set(direct.path, (res) => json(res, native === 'gemini' ? geminiImage : openAiImage));
+			replies.set(converter.path, (res) => json(res, native === 'gemini' ? openAiImage : geminiImage));
+			const path = native === 'gemini' ? geminiPath : generationPath;
+			const body = native === 'gemini' ? generate : openai;
+			await success(path, body, direct.path);
+			await policy(false, true);
+			await success(path, body, converter.path);
+			await policy(false, false);
+			await success(path, body, direct.path);
+		}
+	});
+
+	await t.test('one dual-protocol resource always uses the original operation for all switch combinations', async () => {
+		await reset();
+		const dual = await resource('both', 'dual');
+		replies.set(dual.path, (res) => json(res, geminiImage));
+		replies.set(dual.generations, (res) => json(res, openAiImage));
+		replies.set(dual.edits, (res) => json(res, openAiImage));
+		for (const prefer of [false, true]) {
+			for (const allow of [false, true]) {
+				await policy(prefer, allow);
+				assert.deepEqual(await success(geminiPath, generate, dual.path), geminiImage);
+				assert.deepEqual(calls[0].body, generate);
+				assert.deepEqual(await success(generationPath, openai, dual.generations), openAiImage);
+				assert.equal(calls[0].body.model, 'dual');
+				assert.deepEqual(await success(editPath, edit, dual.edits), openAiImage);
+				assert.deepEqual(calls[0].body, { ...edit, n: 1, model: 'dual' });
+			}
+		}
+	});
+
+	await t.test('native Gemini keeps conversation state, 2K, candidate count and ordered streaming events', async () => {
+		await reset();
+		await policy(false, true);
+		await resource('openai', 'primary', 'generations', 30);
+		const direct = await resource('gemini', 'native-gemini');
+		const body = {
+			contents: [turn, { role: 'model', parts: [{ ...reference, thoughtSignature: 'sig' }] }, turn],
+			generationConfig: { candidateCount: 2, imageConfig: { imageSize: '2K', aspectRatio: '16:9' } },
+		};
+		replies.set(direct.path, (res) => json(res, geminiImage));
+		assert.deepEqual(await success(geminiPath, body, direct.path), geminiImage);
+		assert.deepEqual(calls[0].body, body);
+		const first = 'data: ' + JSON.stringify({ candidates: [{ content: { parts: [text] } }] }) + '\n\n';
+		const last = 'data: ' + JSON.stringify(geminiImage) + '\n\n';
+		replies.set(direct.streamPath, (res) => {
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.write(first);
+			res.end(last);
+		});
+		calls.length = 0;
+		const stream = await send(streamPath + '?alt=sse', generate);
+		assert.equal(stream.response.status, 200);
+		assert.match(stream.response.headers.get('content-type') ?? '', /text\/event-stream/);
+		assert.equal(await stream.response.text(), first + last);
+		await stream.accounted();
+		assert.deepEqual(calls.map((call) => call.path), [direct.streamPath]);
+		assert.deepEqual(calls[0].body, generate);
+	});
+
+	await t.test('OpenAI direct fallback preserves generation options, JSON and multipart edit masks', async () => {
+		await reset();
+		await policy(false, true);
+		await resource('gemini', 'primary', 'generations', 30);
+		const direct = await resource('openai', 'native-openai');
+		const edits = await resource('openai', 'native-edit', 'edits');
+		const pair = { ...openAiImage, data: [...openAiImage.data, ...openAiImage.data], output_format: 'webp' };
+		replies.set(direct.path, (res) => json(res, pair));
+		replies.set(edits.path, (res) => json(res, openAiImage));
+		await rejected(generationPath, { ...openai, stream: true }, /stream/);
+		await rejected(editPath, { ...edit, partial_images: 2 }, /partial_images/);
+		const options = { ...openai, n: 2, size: '2048x2048', background: 'transparent', output_format: 'webp', quality: 'high' };
+		assert.deepEqual(await success(generationPath, options, direct.path), pair);
+		assert.deepEqual(calls[0].body, { ...options, model: 'native-openai' });
+		await success(editPath, { ...edit, mask: edit.image }, edits.path);
+		assert.deepEqual(calls[0].body, { ...edit, model: 'native-edit', mask: edit.image, n: 1 });
+		calls.length = 0;
+		const form = new FormData();
+		form.set('model', model);
+		form.set('prompt', 'edit');
+		form.set('image', new File(['ref'], 'ref.png', { type: 'image/png' }));
+		form.set('mask', new File(['mask'], 'mask.png', { type: 'image/png' }));
+		const result = await sendEditForm(form);
+		assert.deepEqual(await result.response.json(), openAiImage);
+		await result.accounted();
+		assert.deepEqual(calls.map((call) => call.path), [edits.path]);
+		assert.equal(calls[0].multipart?.model, 'native-edit');
+		assert.deepEqual(calls[0].multipart?.mask, { name: 'mask.png', type: 'image/png', size: 4, text: 'mask' });
+	});
+
+	await t.test('a generation-only resource is skipped for an eligible reference conversion', async () => {
+		await reset();
+		await resource('openai', 'wrong-operation', 'generations', 20);
+		const target = await resource('openai', 'right-operation', 'edits');
+		replies.set(target.path, (res) => json(res, { ...openAiImage, output_format: 'webp' }));
+		const answer = await success(geminiPath, { contents: [{ parts: [text, reference] }] }, target.path);
+		assert.equal(answer.candidates[0].content.parts[0].inlineData.mimeType, 'image/webp');
+		assert.equal(calls[0].multipart?.model, 'right-operation');
+	});
+
+	await t.test('A/B/C failover tries both native paths before crossing protocols', async () => {
+		for (const path of [geminiPath, generationPath]) {
+			await reset();
+			const a = await resource('openai', 'a', 'generations', 30);
+			const b = await resource('gemini', 'b', 'generations', 20);
+			const c = await resource('both', 'c', 'generations', 10);
+			const gemini = path === geminiPath;
+			const order = gemini ? [b.path, c.path, a.path] : [a.path, c.generations, b.path];
+			for (const native of order.slice(0, 2)) {
+				replies.set(native, (res) => json(res, { error: { message: 'Temporarily unavailable' } }, 503));
+			}
+			replies.set(order[2], (res) => json(res, gemini ? openAiImage : geminiImage));
+			const result = await send(path, gemini ? generate : openai);
+			const answer = await result.response.json();
+			await result.accounted();
+			assert.deepEqual(calls.map((call) => call.path), order);
+			assert.equal(result.response.status, 200);
+			if (gemini) assert.equal(answer.candidates[0].content.parts[0].inlineData.data, 'aW1hZ2U=');
+			else assert.deepEqual(answer.data, [{ b64_json: 'Z2VtaW5p' }]);
+		}
+	});
+
+	await t.test('converted responses reject unexpected counts or image formats', async () => {
+		await reset();
+		const a = await resource('openai', 'a');
+		replies.set(a.path, (res) => json(res, { ...openAiImage, data: [...openAiImage.data, ...openAiImage.data] }));
+		const wrongCount = await send(geminiPath, generate);
+		assert.equal(wrongCount.response.status, 502);
+		assert.equal((await wrongCount.response.json()).error.code, 502);
+		await wrongCount.accounted();
+		await reset();
+		const b = await resource('gemini', 'b');
+		replies.set(b.path, (res) => json(res, { candidates: [...geminiImage.candidates, ...geminiImage.candidates] }));
+		const multiple = await send(generationPath, openai);
+		assert.equal(multiple.response.status, 502);
+		assert.match((await multiple.response.json()).error.message, /one Gemini output/);
+		await multiple.accounted();
+		await reset();
+		const c = await resource('gemini', 'c');
+		const parts = [{ inlineData: { mimeType: 'image/jpeg', data: 'cmVm' } }];
+		replies.set(c.path, (res) => json(res, { candidates: [{ content: { parts } }] }));
+		const wrongFormat = await send(editPath, { ...edit, output_format: 'png' });
+		assert.equal(wrongFormat.response.status, 502);
+		assert.match((await wrongFormat.response.json()).error.message, /output_format/);
+		await wrongFormat.accounted();
+	});
+
+	await t.test('upstream failures use the client protocol and native errors retain details', async () => {
+		const googleError = { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'bad image', details: [] } };
+		const openAiError = { error: { type: 'invalid_request_error', message: 'bad image', param: 'image' } };
+		for (const upstream of ['gemini', 'openai'] as const) {
+			await reset();
+			const target = await resource(upstream, 'error-model');
+			const failure = upstream === 'gemini' ? googleError : openAiError;
+			replies.set(target.path, (res) => json(res, failure, 400));
+			for (const path of [geminiPath, generationPath]) {
+				const result = await send(path, path === geminiPath ? generate : openai);
+				const answer = await result.response.json();
+				await result.accounted();
+				assert.equal(result.response.status, 400);
+				assert.equal(answer.error.message, 'bad image');
+				if ((path === geminiPath) === (upstream === 'gemini')) assert.deepEqual(answer, failure);
+				else if (path === geminiPath) {
+					assert.equal(answer.error.status, 'INVALID_ARGUMENT');
+					assert.equal(answer.error.code, 400);
+				} else assert.equal(answer.error.type, 'invalid_request_error');
+			}
+			assert.deepEqual(calls.map((call) => call.path), [target.path, target.path]);
+		}
+	});
+
 	await t.test('streaming, unsupported ratios and generation-only reference images are rejected before outbound', async () => {
 		await reset();
 		const target = await resource('openai', 'openai-image-model');
@@ -285,7 +588,7 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		assert.match(await reference.response.text(), /reference image editing/);
 		const ratio = await send(`/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
 			contents: [{ role: 'user', parts: [{ text: 'wide' }] }],
-			generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '16:9', imageSize: '2K' } },
+			generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '16:9', imageSize: '1K' } },
 		});
 		assert.equal(ratio.response.status, 400);
 		assert.match(await ratio.response.text(), /1:1, 3:2, or 2:3/);

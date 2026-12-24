@@ -25,7 +25,6 @@ import {
 	type UpstreamProtocol,
 } from '@octafuse/core';
 import { resolveCustomParamsLayers } from '@octafuse/core/provider-custom-params';
-import { GeminiOpenAiImageClientError, buildGeminiImageBodyFromOpenAi } from '@octafuse/core/gemini-image-openai';
 import type { ApiKeyContext } from '../middleware/auth';
 import { GatewayErrorCode, NO_AVAILABLE_ROUTE_MESSAGE, type GatewayErrorCodeValue } from './gateway-error-codes';
 import type { LoadedProxyRoutes } from './proxy-pipeline';
@@ -33,8 +32,9 @@ import type { RouteResult } from './model-router';
 import { convertedTextRequest, TEXT_CONVERSION_DISPATCH } from './egress/openai-text-conversion-driver';
 import { ConversionUnsupportedError } from './text-conversion-error';
 import {
-	validateGeminiToOpenAiImageEditRequest,
-	validateGeminiToOpenAiImageRequest,
+	geminiImageRequestToOpenAiEdit,
+	geminiImageRequestToOpenAi,
+	validateOpenAiImageGenerationToGemini,
 	validateOpenAiImageEditToGemini,
 } from './gemini-openai-image-conversion';
 
@@ -309,30 +309,29 @@ function convertibleIngressOf(endpoint: MoonlightEndpoint): Array<{ protocol: Mo
 }
 
 /** 出站前校验转换请求；不可表达的字段抛 ConversionUnsupportedError。 */
-function validateConversionRequest(adapter: string, body: Record<string, unknown>): void {
+function validateConversionRequest(
+	adapter: string,
+	body: Record<string, unknown>,
+	editFields?: Record<string, unknown>,
+): void {
 	if (Object.hasOwn(TEXT_CONVERSION_DISPATCH, adapter)) {
 		convertedTextRequest(adapter, body);
 		return;
 	}
 	if (adapter === 'gemini-image') {
-		try {
-			buildGeminiImageBodyFromOpenAi(body);
-		} catch (error) {
-			if (error instanceof GeminiOpenAiImageClientError) throw new ConversionUnsupportedError('body', error.message);
-			throw error;
-		}
+		validateOpenAiImageGenerationToGemini(body);
 		return;
 	}
 	if (adapter === 'gemini-to-openai-images') {
-		validateGeminiToOpenAiImageRequest(body);
+		geminiImageRequestToOpenAi(body);
 		return;
 	}
 	if (adapter === 'gemini-image-edit') {
-		validateOpenAiImageEditToGemini(body);
+		validateOpenAiImageEditToGemini(body, editFields);
 		return;
 	}
 	if (adapter === 'gemini-to-openai-image-edits') {
-		validateGeminiToOpenAiImageEditRequest(body);
+		geminiImageRequestToOpenAiEdit(body);
 		return;
 	}
 	throw new ConversionUnsupportedError('adapter', 'no conversion implementation');
@@ -437,6 +436,8 @@ export async function resolveMoonlightRouteSurface(
 		requestProtocol: UpstreamProtocol;
 		requestOperation: string;
 		body?: unknown;
+		imageEditFields?: Record<string, unknown>;
+		geminiStreaming?: boolean;
 		/** Gemini 的 models.generate 同时用于文本与图片，由调用方声明是否为图片入口。 */
 		requestKind?: 'text' | 'image';
 	}
@@ -497,6 +498,15 @@ export async function resolveMoonlightRouteSurface(
 	if (!requestProtocol) {
 		// MoonLight 只接管三种文本入口与图片入口；其余入口明确拒绝，避免半通不通。
 		return deny(404, GatewayErrorCode.noRoute, NO_AVAILABLE_ROUTE_MESSAGE);
+	}
+
+	// OpenAI Images 驱动仅能返回 JSON，不能将流式请求降级后出站。
+	if (requestProtocol === 'openai-images') {
+		const fields = input.imageEditFields ?? (input.body as Record<string, unknown> | undefined);
+		const stream = fields?.stream;
+		if ((stream !== undefined && stream !== false && stream !== 'false') || fields?.partial_images !== undefined) {
+			return deny(400, GatewayErrorCode.invalidRequest, 'OpenAI Images stream and partial_images require streaming support');
+		}
 	}
 
 	const routeRows = (await client.raw`
@@ -591,7 +601,10 @@ export async function resolveMoonlightRouteSurface(
 			if (!route) continue;
 			if (adapter !== 'passthrough' && input.body && typeof input.body === 'object') {
 				try {
-					validateConversionRequest(adapter, input.body as Record<string, unknown>);
+					if (input.geminiStreaming) {
+						throw new ConversionUnsupportedError('streamGenerateContent', 'Streaming image conversion requires a native Gemini endpoint');
+					}
+					validateConversionRequest(adapter, input.body as Record<string, unknown>, input.imageEditFields);
 				} catch (error) {
 					if (!(error instanceof ConversionUnsupportedError)) throw error;
 					unsupported ??= error;
@@ -643,6 +656,11 @@ export async function resolveMoonlightRouteSurface(
 		});
 	}
 	if (!routes.length && unsupported) return deny(400, GatewayErrorCode.invalidRequest, unsupported.message);
+
+	if (!routes.length && input.body && (requestProtocol === 'gemini-images' || requestProtocol === 'openai-images')) {
+		const reason = allowProtocolConversion ? 'No compatible image endpoint' : 'No native image endpoint and protocol conversion is disabled';
+		return deny(400, GatewayErrorCode.invalidRequest, reason);
+	}
 
 	const plannedIds = new Set(plan.map((candidate) => candidate.resourceId));
 	for (const entry of prepared.values()) {

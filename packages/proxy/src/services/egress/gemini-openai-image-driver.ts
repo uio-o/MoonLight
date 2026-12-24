@@ -70,6 +70,40 @@ function upstreamErrorMessage(payload: unknown, status: number): string {
 	return `HTTP ${status}`;
 }
 
+function convertedResponse(
+	route: RouteResult,
+	parsed: unknown,
+	requestedFormat: unknown,
+	upstreamRequestId: string | null,
+	meta: ProxyDispatchMeta,
+): ProxyDispatchResult {
+	const clientBody = geminiImageResponseToOpenAi(parsed);
+	if (clientBody.data.length === 0) {
+		const failed = fail(502, geminiImageFailureMessage(parsed), meta);
+		return { ...failed, upstreamRequestId };
+	}
+	if (route.targetId.startsWith('moonlight:')) {
+		if (clientBody.data.length !== 1) {
+			return { ...fail(502, 'Expected one Gemini output image', meta), upstreamRequestId };
+		}
+		if (requestedFormat && clientBody.output_format !== requestedFormat) {
+			return { ...fail(502, 'Gemini returned a different output_format', meta), upstreamRequestId };
+		}
+	}
+	meta.parsedBody = clientBody;
+	meta.imageCount = clientBody.data.length;
+	meta.imageUsage = geminiImageUsageFromResponse(parsed);
+	return {
+		response: new Response(JSON.stringify(clientBody), {
+			status: 200,
+			headers: { 'Content-Type': 'application/json' },
+		}),
+		usagePromise: Promise.resolve(EMPTY_USAGE),
+		upstreamRequestId,
+		meta,
+	};
+}
+
 export async function dispatchGeminiOpenAiImage(
 	route: RouteResult,
 	body: Record<string, unknown>,
@@ -155,23 +189,7 @@ export async function dispatchGeminiOpenAiImage(
 		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
 	}
-	const clientBody = geminiImageResponseToOpenAi(parsed);
-	if (clientBody.data.length === 0) {
-		const failed = fail(502, geminiImageFailureMessage(parsed), meta);
-		return { ...failed, upstreamRequestId };
-	}
-	meta.parsedBody = clientBody;
-	meta.imageCount = clientBody.data.length;
-	meta.imageUsage = geminiImageUsageFromResponse(parsed);
-	return {
-		response: new Response(JSON.stringify(clientBody), {
-			status: 200,
-			headers: { 'Content-Type': 'application/json' },
-		}),
-		usagePromise: Promise.resolve(EMPTY_USAGE),
-		upstreamRequestId,
-		meta,
-	};
+	return convertedResponse(route, parsed, body.output_format, upstreamRequestId, meta);
 }
 
 /** OpenAI Images edits → Gemini generateContent 参考图编辑。 */
@@ -244,21 +262,5 @@ export async function dispatchGeminiOpenAiImageEdit(
 		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
 	}
-	const clientBody = geminiImageResponseToOpenAi(parsed);
-	if (clientBody.data.length === 0) {
-		const failed = fail(502, geminiImageFailureMessage(parsed), meta);
-		return { ...failed, upstreamRequestId };
-	}
-	meta.parsedBody = clientBody;
-	meta.imageCount = clientBody.data.length;
-	meta.imageUsage = geminiImageUsageFromResponse(parsed);
-	return {
-		response: new Response(JSON.stringify(clientBody), {
-			status: 200,
-			headers: { 'Content-Type': 'application/json' },
-		}),
-		usagePromise: Promise.resolve(EMPTY_USAGE),
-		upstreamRequestId,
-		meta,
-	};
+	return convertedResponse(route, parsed, edit.output_format, upstreamRequestId, meta);
 }

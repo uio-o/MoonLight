@@ -39,7 +39,8 @@ import {
 	maybeTriggerUserModelCircuitFromUpstream,
 	markUserModelSuccess,
 } from '../../services/user-model-circuit-route';
-import { GatewayErrorCode, NO_AVAILABLE_ROUTE_MESSAGE } from '../../services/gateway-error-codes';
+import { GATEWAY_ERROR_CODE_HEADER, GatewayErrorCode, NO_AVAILABLE_ROUTE_MESSAGE } from '../../services/gateway-error-codes';
+import { geminiImageError } from '../../services/gemini-openai-image-conversion';
 import { gatewayErrorJson } from '../../services/gateway-error-response';
 import { RequestTimingCollector } from '../../services/request-timing';
 import { scheduleBackgroundWork } from '../../runtime/schedule-background-work';
@@ -107,13 +108,17 @@ async function forwardGeminiImage(
 			requestOperation: GEMINI_GENERATE_OPERATION,
 			requestKind: 'image',
 			body: requestBody,
+			geminiStreaming: action === 'streamGenerateContent',
 		});
-		if (validated.kind === 'denied') {
-			return gatewayErrorJson(c, { status: validated.status, code: validated.code, message: validated.message });
+		if (validated.kind !== 'resolved') {
+			const denied = validated.kind === 'denied' ? validated : {
+				status: 403, code: GatewayErrorCode.scopeDenied, message: 'Model access changed during routing',
+			};
+			return Response.json(geminiImageError(denied.status, denied.message), {
+				status: denied.status, headers: { [GATEWAY_ERROR_CODE_HEADER]: denied.code },
+			});
 		}
-		if (validated.kind === 'resolved') moonlight = validated;
-	}
-	if (moonlight) {
+		moonlight = validated;
 		model = moonlight.model;
 		baseModelId = moonlight.baseModelId;
 		effectiveRouteGroup = moonlight.effectiveRouteGroup;
@@ -121,16 +126,6 @@ async function forwardGeminiImage(
 		poolStrategy = moonlight.loaded.poolStrategy;
 		poolTierStrategies = moonlight.loaded.poolTierStrategies;
 		stickySurface = moonlight.loaded.stickySurface;
-		if (action === 'streamGenerateContent') {
-			routes = routes.filter((route) => route.adapter === 'passthrough');
-			if (routes.length === 0) {
-				return gatewayErrorJson(c, {
-					status: 400,
-					code: GatewayErrorCode.invalidRequest,
-					message: 'Streaming image conversion is not supported; use a native Gemini endpoint',
-				});
-			}
-		}
 	} else {
 		let resolvedSurface;
 		try {
