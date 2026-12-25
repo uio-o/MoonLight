@@ -7,14 +7,18 @@ import {
 	createSseProgressScanner,
 	readWithIdleTimeout,
 } from './egress/stream-idle-timeout';
+import type { MoonlightAttempt } from './moonlight-settlement';
 import { UpstreamClientAbortError } from './egress/upstream-fetch-timeout';
 
 export type TextSseProtocol = 'chat' | 'responses' | 'messages';
+type BusinessProtocol = TextSseProtocol | 'gemini-images';
 
-function businessEventScanner(protocol: TextSseProtocol) {
+function businessEventScanner(protocol: BusinessProtocol, attempt?: MoonlightAttempt) {
 	const decoder = new TextDecoder();
 	let pending = '';
+	let failureStatus: number | undefined;
 	return {
+		get failureStatus() { return failureStatus; },
 		feed(chunk: Uint8Array): boolean {
 			pending += decoder.decode(chunk, { stream: true });
 			const frames = pending.split(/\r?\n\r?\n/);
@@ -26,9 +30,29 @@ function businessEventScanner(protocol: TextSseProtocol) {
 				if (!data) continue;
 				try {
 					const event = JSON.parse(data);
-					if (event.error) return true;
+					if (attempt) {
+						const usage = event.message?.usage ?? event.response?.usage ?? event.usage;
+						if (usage) attempt.initialUsage = usage;
+						if (event.usageMetadata) attempt.initialUsage = event.usageMetadata;
+					}
+					const error = event.error ?? event.response?.error;
+					if (error) {
+						// Before any content, expose retryable failures to the existing HTTP failover policy.
+						if (attempt) {
+							const code = Number(error.status ?? error.code ?? event.status);
+							if (Number.isInteger(code) && code >= 400 && code <= 599) failureStatus = code;
+							else if (error.type === 'overloaded_error') failureStatus = 529;
+							else if (error.type === 'rate_limit_error') failureStatus = 429;
+						}
+						return true;
+					}
+					if (protocol === 'gemini-images') {
+						if (event.candidates?.some((candidate: { content?: { parts?: unknown[] }; finishReason?: string }) =>
+							candidate.content?.parts?.length || candidate.finishReason)) return true;
+						continue;
+					}
 					if (protocol === 'chat') {
-						if (event.usage || event.choices?.some((choice: { delta?: Record<string, unknown>; finish_reason?: string }) =>
+						if (event.choices?.some((choice: { delta?: Record<string, unknown>; finish_reason?: string }) =>
 							choice.finish_reason || Object.entries(choice.delta ?? {}).some(([key, value]) => key !== 'role' && Boolean(value)))) return true;
 					} else if (protocol === 'responses') {
 						if (event.type?.endsWith('.delta') || event.item?.type === 'function_call' ||
@@ -71,12 +95,18 @@ export async function peekResponseFirstEvent(
 	timeoutMs: number,
 	logLabel: string,
 	requestSignal?: AbortSignal,
-	protocol?: TextSseProtocol
+	protocol?: BusinessProtocol,
+	attempt?: MoonlightAttempt
 ): Promise<{ timedOut: boolean; response: Response }> {
 	if (timeoutMs <= 0 || !response.body) {
 		return { timedOut: false, response };
 	}
-	const peeked = await peekFirstStreamChunk(response.body, timeoutMs, requestSignal, protocol);
+	const peeked = await peekFirstStreamChunk(response.body, timeoutMs, requestSignal, protocol, attempt);
+	if (peeked.timedOut && peeked.failureStatus) {
+		return { timedOut: true, response: Response.json({ error: { message: 'Upstream stream failed before content' } }, {
+			status: peeked.failureStatus,
+		}) };
+	}
 	if (peeked.timedOut) {
 		console.warn(`[Gateway Proxy] first SSE event timeout ${logLabel} timeoutMs=${timeoutMs}`);
 		return { timedOut: true, response: firstEventTimeoutErrorResponse(timeoutMs) };
@@ -102,13 +132,15 @@ export async function peekFirstStreamChunk(
 	body: ReadableStream<Uint8Array>,
 	timeoutMs: number,
 	requestSignal?: AbortSignal,
-	protocol?: TextSseProtocol
+	protocol?: BusinessProtocol,
+	attempt?: MoonlightAttempt
 ): Promise<
-	| { timedOut: true }
+	| { timedOut: true; failureStatus?: number }
 	| { timedOut: false; body: ReadableStream<Uint8Array> }
 > {
 	const reader = body.getReader();
-	const scanner = protocol ? businessEventScanner(protocol) : createSseProgressScanner();
+	const business = protocol ? businessEventScanner(protocol, attempt) : undefined;
+	const scanner = business ?? createSseProgressScanner();
 	const buffered: Uint8Array[] = [];
 	const deadline = Date.now() + timeoutMs;
 	let streamDone = false;
@@ -151,7 +183,13 @@ export async function peekFirstStreamChunk(
 			const value = next.value;
 			if (value && value.byteLength > 0) {
 				buffered.push(value);
-				if (scanner.feed(value)) break;
+				if (scanner.feed(value)) {
+					if (business?.failureStatus) {
+						await cancelReader();
+						return { timedOut: true, failureStatus: business.failureStatus };
+					}
+					break;
+				}
 			}
 		}
 	} catch (error) {

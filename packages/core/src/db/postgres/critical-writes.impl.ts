@@ -20,6 +20,10 @@ import {
 	userBudgetAuditToInsertRowForUsageCharge,
 } from '../user-budget-audit-mapper';
 import { toUserAuditLogDrizzleInsert } from '../user-audit-drizzle-insert';
+import { splitChargeFromBudgetSnapshot } from '../../services/wallet-balance';
+import {
+	changedFieldsToJson, computeChangedFields, snapshotToJson, snapshotWithOverrides, userRowToSnapshot,
+} from '../user-audit-snapshot';
 import { roundGatewayMoney } from '../../lib/money-precision';
 import type { PostgresDatabaseClient } from '../../storage/database-client';
 import { nowIso, parseMoney } from '../../storage/critical-write-paths-utils';
@@ -195,12 +199,36 @@ export async function insertRequestUsageAndChargeTxPg(
 	}
 ): Promise<void> {
 	const charged = roundGatewayMoney(params.chargedCost);
-	const fromWallet = roundGatewayMoney(params.chargedFromWallet ?? params.requestLog.chargedWalletCost ?? 0);
-	const fromBudget = roundGatewayMoney(charged - fromWallet);
-	const afterSpent = roundGatewayMoney(params.beforeSpent + fromBudget);
+	const settlement = params.requestLog.moonlightSettlement;
 	const now = nowIso();
 	await client.drizzle.transaction(async (tx) => {
-		await tx.insert(pgRequestLogsTable).values({
+		let fromWallet = roundGatewayMoney(params.chargedFromWallet ?? params.requestLog.chargedWalletCost ?? 0);
+		let audit = params.audit;
+		if (settlement && params.shouldChargeBudget) {
+			// Serialize different requests for one user before deciding which pool pays.
+			const [user] = await tx.select().from(pgUsersTable).where(eq(pgUsersTable.id, params.userId)).for('update');
+			if (!user) throw new Error('Missing settlement user');
+			const before = userRowToSnapshot(mapStorageUserToRow(user));
+			const split = splitChargeFromBudgetSnapshot({
+				budgetMax: before.budget_max, budgetSpent: before.budget_spent,
+			}, charged);
+			fromWallet = split.fromWallet;
+			const after = snapshotWithOverrides(before, {
+				budget_spent: split.afterPeriodSpent,
+				wallet_spent: roundGatewayMoney(before.wallet_spent + fromWallet),
+			});
+			audit = {
+				...audit, beforeSpent: before.budget_spent,
+				beforeBudgetMax: before.budget_max, afterBudgetMax: after.budget_max,
+				beforeBudgetPeriod: user.budgetPeriod, afterBudgetPeriod: user.budgetPeriod,
+				beforeBudgetResetAt: before.budget_reset_at, afterBudgetResetAt: after.budget_reset_at,
+				beforeUserSnapshot: snapshotToJson(before), afterUserSnapshot: snapshotToJson(after),
+				changedFields: changedFieldsToJson(computeChangedFields(before, after)),
+			};
+		}
+		const fromBudget = roundGatewayMoney(charged - fromWallet);
+		const afterSpent = roundGatewayMoney((settlement ? audit.beforeSpent : params.beforeSpent) + fromBudget);
+		const insert = tx.insert(pgRequestLogsTable).values({
 			id: params.requestLog.id,
 			userId: params.requestLog.userId,
 			apiKeyId: params.requestLog.apiKeyId,
@@ -261,6 +289,17 @@ export async function insertRequestUsageAndChargeTxPg(
 			oauthAccessTokenId: params.requestLog.oauthAccessTokenId ?? null,
 			createdAt: now,
 		});
+		if (settlement) {
+			const inserted = await insert.onConflictDoNothing({ target: pgRequestLogsTable.id }).returning({ id: pgRequestLogsTable.id });
+			if (!inserted.length) return;
+			const snapshot = JSON.stringify({ ...settlement.snapshot, fromBudget, fromWallet });
+			await tx.execute(sql`INSERT INTO octafuse_gateway.moonlight_settlements
+				(request_id, user_id, api_key_id, gateway_group_id, upstream_cost, user_charge, currency, calculation_snapshot)
+				VALUES (${params.requestLog.id}, ${params.userId}, ${params.requestLog.apiKeyId}, ${settlement.groupId},
+					${settlement.upstreamCost}, ${charged}, ${settlement.currency}, ${snapshot}::jsonb)`);
+		} else {
+			await insert;
+		}
 		if (params.requestLog.apiKeyId) {
 			await tx
 				.update(pgApiKeysTable)
@@ -279,7 +318,7 @@ export async function insertRequestUsageAndChargeTxPg(
 			})
 			.where(eq(pgUsersTable.id, params.userId));
 
-		const auditRow = userBudgetAuditToInsertRowForUsageCharge(params.userId, afterSpent, charged, params.audit);
+		const auditRow = userBudgetAuditToInsertRowForUsageCharge(params.userId, afterSpent, charged, audit);
 		await tx.insert(pgUserAuditLogsTable).values(toUserAuditLogDrizzleInsert(auditRow, now));
 	});
 }

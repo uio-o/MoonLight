@@ -5,6 +5,7 @@
  */
 import type { GatewayRepositories, UpstreamProtocol } from '@octafuse/core';
 import {
+	EMPTY_IMAGE_TOKEN_USAGE,
 	buildImagePrecheckUsage,
 	changedFieldsToJson,
 	computeChangedFields,
@@ -39,6 +40,8 @@ import {
 	type PriceResolutionAuditSide,
 	type UserChargedCostFactorMode,
 } from '@octafuse/core';
+import { priceAttempt, pricingUnit, settleMoonlight, type MoonlightPricing } from './moonlight-settlement';
+import type { RouteResult } from './model-router';
 import { canAffordToolCost } from './tool-usage-charge';
 import type { GatewayCircuitAlertEvent } from './circuit-alert-types';
 import type { GatewayErrorCodeValue } from './gateway-error-codes';
@@ -46,6 +49,7 @@ import { fireGatewayErrorWebhooks } from './alert-webhook';
 import type { RequestTimingSnapshot } from './request-timing';
 
 export type ImageBillingParams = {
+	moonlight?: MoonlightPricing;
 	modelPricingProfileJson?: string | null;
 	routePriceOverrideJson?: string | null;
 	quality?: string | null;
@@ -105,6 +109,7 @@ async function resolveImageBillingParams(
 	repos: GatewayRepositories,
 	params: ImageBillingParams
 ): Promise<ImageBillingParams> {
+	if (params.moonlight) return { ...params, userChargedCostFactorMode: params.moonlight.discountMode };
 	if (params.userChargedCostFactorMode) {
 		return params;
 	}
@@ -153,7 +158,8 @@ async function resolveRouteFactors(
 	repos: GatewayRepositories,
 	routePriceOverrideJson: string | null | undefined,
 	requestStartedAtMs?: number,
-	modelPricingProfileJson?: string | null
+	modelPricingProfileJson?: string | null,
+	timezone?: string
 ): Promise<{
 	meteredFactor: number;
 	chargedFactor: number;
@@ -169,7 +175,7 @@ async function resolveRouteFactors(
 	>;
 }> {
 	const pricingAtUtc = pricingAtUtcFromParams(requestStartedAtMs);
-	const businessTimezone = await getBusinessTimezone(repos);
+	const businessTimezone = timezone ?? await getBusinessTimezone(repos);
 	const routeFactors = resolveRouteEffectiveFactors({
 		priceOverrideJson: routePriceOverrideJson ?? null,
 		nowUtc: pricingAtUtc,
@@ -420,7 +426,8 @@ export async function estimateImageCosts(
 		repos,
 		billing.routePriceOverrideJson,
 		billing.requestStartedAtMs,
-		billing.modelPricingProfileJson
+		billing.modelPricingProfileJson,
+		billing.moonlight?.timezone
 	);
 	const mode = resolveImageBillingMode(profile);
 
@@ -432,7 +439,9 @@ export async function estimateImageCosts(
 		});
 	}
 
-	if (mode === 'token' && profile && profileHasImageTokenPricing(profile)) {
+	if (profile && (billing.moonlight
+		? pricingUnit(billing.modelPricingProfileJson ?? null, true, billing.isEdit) === 'million_image_tokens'
+		: mode === 'token' && profileHasImageTokenPricing(profile))) {
 		const usage =
 			options?.usage ??
 			buildImagePrecheckUsage({
@@ -458,20 +467,33 @@ export async function estimateImageBudgetPrecheck(
 	repos: GatewayRepositories,
 	params: Omit<ImageBillingParams, 'routePriceOverrideJson'>,
 	routePriceOverrideJsons: Array<string | null | undefined>,
-	options?: { usage?: ImageTokenUsage | null }
+	options?: { usage?: ImageTokenUsage | null; routes?: RouteResult[] }
 ): Promise<ImageCostBreakdown> {
 	const overrides =
 		routePriceOverrideJsons.length > 0 ? routePriceOverrideJsons : [null];
 	let best: ImageCostBreakdown | null = null;
-	for (const override of overrides) {
+	for (const [index, override] of overrides.entries()) {
+		const candidate = options?.routes?.[index]?.moonlight;
 		const costs = await estimateImageCosts(
 			repos,
 			{
 				...params,
 				routePriceOverrideJson: override ?? null,
+				moonlight: candidate?.pricing,
 			},
 			options?.usage ? { usage: options.usage } : undefined
 		);
+		if (candidate && (candidate.pricing.breakEven || candidate.pricing.billingMode === 'upstream_cost')) {
+			const attempt = {
+				...candidate.target, imageCount: params.imageCount,
+				imageUsage: options?.usage ?? buildImagePrecheckUsage(params),
+			};
+			const estimate = priceAttempt(attempt, pricingAtUtcFromParams(params.requestStartedAtMs), candidate.pricing.timezone, {
+				count: params.imageCount, referenceCount: params.referenceCount ?? 0, quality: params.quality, size: params.size,
+			});
+			costs.chargedCost = candidate.pricing.billingMode === 'upstream_cost'
+				? estimate.cost ?? 0 : Math.max(costs.chargedCost, estimate.cost ?? 0);
+		}
 		if (!best || costs.chargedCost > best.chargedCost) {
 			best = costs;
 		}
@@ -532,6 +554,8 @@ function resolveUncertainUsageSource(
 }
 
 export type RecordImageUsageParams = {
+	requestLogId?: string;
+	streamInterrupted?: boolean;
 	repos: GatewayRepositories;
 	apiKeyId: string;
 	userId: string;
@@ -624,7 +648,8 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 			params.repos,
 			billing.routePriceOverrideJson,
 			billing.requestStartedAtMs,
-			billing.modelPricingProfileJson
+			billing.modelPricingProfileJson,
+			billing.moonlight?.timezone
 		);
 		const billingKind =
 			mode === 'per_image' && profile && profileHasImagePerImagePricing(profile)
@@ -640,7 +665,8 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 			params.repos,
 			billing.routePriceOverrideJson,
 			billing.requestStartedAtMs,
-			billing.modelPricingProfileJson
+			billing.modelPricingProfileJson,
+			billing.moonlight?.timezone
 		);
 		costs = zeroImageCostBreakdown(billing, factors, 'image_tokens', {
 			error: 'request_failed',
@@ -650,7 +676,8 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 			params.repos,
 			billing.routePriceOverrideJson,
 			billing.requestStartedAtMs,
-			billing.modelPricingProfileJson
+			billing.modelPricingProfileJson,
+			billing.moonlight?.timezone
 		);
 		const auditExtra: Record<string, unknown> = { result_confirmed: params.resultConfirmed ?? true };
 		if (params.upstreamSupplierCostUsdTicks != null) {
@@ -661,13 +688,20 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 			referenceCount: billing.referenceCount,
 			auditExtra,
 		});
-	} else if (mode === 'token' && profile && profileHasImageTokenPricing(profile)) {
+	} else if (profile && (billing.moonlight
+		? pricingUnit(billing.modelPricingProfileJson ?? null, true, billing.isEdit) === 'million_image_tokens'
+		: mode === 'token' && profileHasImageTokenPricing(profile))) {
 		if (params.imageUsage) {
 			costs = await estimateImageCosts(
 				params.repos,
 				{ ...billing, imageCount: outputImageCountForLog },
 				{ usage: params.imageUsage }
 			);
+		} else if (billing.moonlight) {
+			// The conservative precheck is not evidence of delivered tokens.
+			costs = await estimateImageCosts(params.repos, billing, {
+				usage: EMPTY_IMAGE_TOKEN_USAGE, auditExtra: { error: 'missing_upstream_usage' },
+			});
 		} else {
 			const fallbackUsage = buildImagePrecheckUsage({
 				quality: billing.quality,
@@ -693,17 +727,27 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 	}
 
 	const errorWithoutCharge = params.status === 'error' && !chargeUncertain;
-	const chargedCost = errorWithoutCharge ? 0 : costs.chargedCost;
-	const meteredCost = errorWithoutCharge ? 0 : costs.meteredCost;
+	const status = billing.moonlight && imageAbortReason === 'client_abort' ? 'cancelled'
+		: params.streamInterrupted && billing.moonlight ? 'incomplete' : params.status;
+	const result = billing.moonlight && settleMoonlight(billing.moonlight, {
+		status, startedAt: billing.requestStartedAtMs ?? Date.now(), standard: costs.standardCost,
+		discounted: costs.chargedCost, pricingAudit: costs.pricingAuditJson,
+		image: {
+			count: outputImageCountForLog, referenceCount: billing.referenceCount ?? 0,
+			size: billing.size, quality: billing.quality, usage: params.imageUsage,
+		},
+	});
+	const chargedCost = result?.chargedCost ?? (errorWithoutCharge ? 0 : costs.chargedCost);
+	const meteredCost = result?.meteredCost ?? (errorWithoutCharge ? 0 : costs.meteredCost);
 	const standardCost = errorWithoutCharge ? 0 : costs.standardCost;
-	const shouldChargeBudget = !errorWithoutCharge && chargedCost > 0;
-	const id = crypto.randomUUID();
-	const userSnapshot = shouldChargeBudget
+	const shouldChargeBudget = chargedCost > 0;
+	const id = params.requestLogId ?? crypto.randomUUID();
+	const userSnapshot = shouldChargeBudget && !result
 		? await getUserBudgetSnapshot(params.repos, params.userId)
 		: null;
 	const beforeSpent = userSnapshot?.budgetSpent ?? 0;
 	const split = splitChargeFromBudgetSnapshot(userSnapshot, chargedCost);
-	const userRow = shouldChargeBudget ? await params.repos.users.getById(params.userId) : null;
+	const userRow = shouldChargeBudget && !result ? await params.repos.users.getById(params.userId) : null;
 	const afterSpentVal = split.afterPeriodSpent;
 	let usageSnaps: { before: string; after: string; changed: string | null } | null = null;
 	if (userRow) {
@@ -719,9 +763,8 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 		};
 	}
 
-	const logInputImages = costs.logImageCounts?.inputImageCount ?? 0;
-	const logOutputImages =
-		costs.logImageCounts?.outputImageCount ?? outputImageCountForLog;
+	const logInputImages = billing.moonlight ? billing.referenceCount ?? 0 : costs.logImageCounts?.inputImageCount ?? 0;
+	const logOutputImages = billing.moonlight ? outputImageCountForLog : costs.logImageCounts?.outputImageCount ?? outputImageCountForLog;
 
 	const rawUsage =
 		params.imageUsage?.raw_usage ??
@@ -774,6 +817,7 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 			routeTargetId: params.routeTargetId ?? null,
 			adapter: params.adapter ?? null,
 			routeTrace: JSON.stringify({
+				...(billing.moonlight ? { moonlight: billing.moonlight.trace } : {}),
 				surface: params.modelSurfaceId ?? null,
 				pool: params.routePoolId ?? null,
 				target: params.routeTargetId ?? null,
@@ -785,12 +829,13 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 			cacheWriteTokens: costs.logTokens.cacheWriteTokens,
 			reasoningTokens: 0,
 			totalTokens: costs.logTokens.totalTokens,
+			moonlightSettlement: result?.settlement,
 			meteredCost,
 			standardCost,
 			chargedCost,
 			chargedWalletCost: split.fromWallet,
 			routeGroup: params.routeGroup,
-			status: params.status,
+			status,
 			latencyMs: params.latencyMs,
 			gatewayOverheadMs: params.timing?.gatewayOverheadMs ?? null,
 			upstreamResponseMs: params.timing?.upstreamResponseMs ?? null,
@@ -798,12 +843,12 @@ export async function recordImageUsage(params: RecordImageUsageParams): Promise<
 			firstReasoningTokenMs: params.timing?.firstReasoningTokenMs ?? null,
 			firstTokenMs: params.timing?.firstTokenMs ?? null,
 			streamDurationMs: params.timing?.streamDurationMs ?? null,
-			upstreamAttemptCount: params.timing?.upstreamAttemptCount ?? null,
+			upstreamAttemptCount: billing.moonlight?.attempts.length ?? params.timing?.upstreamAttemptCount ?? null,
 			upstreamFailoverCount: params.timing?.upstreamFailoverCount ?? null,
 			timingMetadata: params.timing?.timingMetadata ?? null,
 			errorMessage: params.errorMessage ?? null,
 			rawUsage,
-			pricingAudit: costs.pricingAuditJson,
+			pricingAudit: result?.pricingAudit ?? costs.pricingAuditJson,
 			billingKind: costs.billingKind,
 			inputImageCount: logInputImages,
 			outputImageCount: logOutputImages,

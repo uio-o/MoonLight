@@ -196,6 +196,8 @@ export function responsesSseToChatSse(
 						continue;
 					}
 					const type = text(event.type, frame.event ?? '');
+					const upstreamUsage = isRecord(event.response) ? event.response.usage : event.usage;
+					if (isRecord(upstreamUsage)) usage = usageFromProvider(responsesUsageToChatUsage(upstreamUsage));
 					if (type === 'response.created' || type === 'response.in_progress') {
 						const response = isRecord(event.response) ? event.response : {};
 						if (typeof response.id === 'string') id = response.id;
@@ -251,7 +253,6 @@ export function responsesSseToChatSse(
 						if (typeof response.id === 'string') id = response.id;
 						if (typeof response.model === 'string') model = response.model;
 						const chatUsage = responsesUsageToChatUsage(response.usage);
-						usage = usageFromProvider(chatUsage);
 						const finishReason = responsesTerminalReason(response);
 						chunk({}, finishReason);
 						if (ctx.includeUsage !== false && response.usage != null) {
@@ -264,7 +265,7 @@ export function responsesSseToChatSse(
 					if (type === 'response.failed' || type === 'error') {
 						const error = isRecord(event.error) ? event.error : isRecord(event.response) ? event.response : {};
 						const message = text(error.message, text(event.message, 'Upstream error'));
-						usage = { ...EMPTY_USAGE, stream_error: message };
+						usage = { ...(usage ?? EMPTY_USAGE), stream_error: message };
 						send(dataFrame({ error: { message, type: 'server_error', code: null } }));
 						send('data: [DONE]\n\n');
 						close();
@@ -286,6 +287,8 @@ export function responsesSseToChatSse(
 			}
 		},
 		cancel() {
+			// A downstream converter may discard buffered terminal frames after an upstream error.
+			if (usageSettled) return;
 			cancelled = true;
 			ctx.control?.disconnect();
 		},
@@ -455,6 +458,7 @@ export function chatSseToResponsesSse(
 						continue;
 					}
 					if (isRecord(event.error)) {
+						if (isRecord(event.usage)) usage = usageFromProvider(event.usage);
 						usage = { ...(usage ?? EMPTY_USAGE), stream_error: text(event.error.message, 'Upstream error') };
 						ensureStarted();
 						send(
@@ -596,6 +600,8 @@ export function chatSseToResponsesSse(
 			}
 		},
 		cancel() {
+			// A downstream converter may discard buffered terminal frames after an upstream error.
+			if (usageSettled) return;
 			cancelled = true;
 			ctx.control?.disconnect();
 		},

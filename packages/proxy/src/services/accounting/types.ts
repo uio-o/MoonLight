@@ -13,6 +13,7 @@ export function allocateRequestLogId(): string {
  * `requestLogId` 是请求日志主键，扣费时也用于关联用户审计。
  */
 export type RecordUsageParams = {
+	moonlight?: import('../moonlight-settlement').MoonlightPricing;
 	requestLogId: string;
 	api_key_id: string;
 	user_id: string;

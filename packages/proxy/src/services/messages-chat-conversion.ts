@@ -149,8 +149,8 @@ export function chatSseToMessagesSse(source: ReadableStream<Uint8Array>, ctx: Te
 				for await (const frame of readSseFrames(source, ctx, () => { cancelled = true; })) {
 					if (frame.data === '[DONE]') break;
 					const event = JSON.parse(frame.data);
-					if (event.error) throw new Error('Upstream stream failed');
 					if (event.usage) usage = usageFromProvider(event.usage);
+					if (event.error) throw new Error('Upstream stream failed');
 					const choice = event.choices?.[0];
 					if (!choice) continue;
 					if (!started) {
@@ -188,7 +188,7 @@ export function chatSseToMessagesSse(source: ReadableStream<Uint8Array>, ctx: Te
 				send('error', { error: { type: 'api_error', message: 'Upstream stream failed' } });
 			} finally {
 				settle(cancelled ? { ...usage, cancelled: true } : usage);
-				if (!cancelled) controller.close();
+				try { controller.close(); } catch { /* The reader already cancelled. */ }
 			}
 		},
 		cancel() { cancelled = true; ctx.control?.disconnect(); },

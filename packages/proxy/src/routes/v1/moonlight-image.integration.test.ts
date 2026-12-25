@@ -109,6 +109,7 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 		try {
+			await sql`DELETE FROM octafuse_gateway.user_audit_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${group}`;
@@ -151,6 +152,7 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		] } : { upstream_operation: upstreamOperation });
 		await sql`INSERT INTO octafuse_gateway.moonlight_resource_model_mappings (id, resource_id, gateway_model_id, upstream_model_name, upstream_protocol, capabilities) VALUES (${id}, ${id}, ${modelId}, ${upstreamModel}, ${protocol}, ${capabilities}::text::jsonb)`;
 		return {
+			id,
 			generations: resourcePath + '/v1/images/generations',
 			edits: resourcePath + '/v1/images/edits',
 			path: upstream !== 'openai'
@@ -663,5 +665,93 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		assert.match(await streamEdit.response.text(), /Streaming image conversion/);
 		await streamEdit.accounted();
 		assert.equal(calls.length, 0);
+	});
+	const perImage = JSON.stringify({ image_billing_mode: 'per_image', image: { default: 1 } });
+	const perToken = JSON.stringify({ image_billing_mode: 'token', tiers: [
+		{ upto: null, input_price: 0, output_price: 0, image_input_price: 0, image_output_price: 10000 },
+	] });
+	async function price(id: string, local: string, upstream: string | null) {
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_models SET pricing_profile = ${local} WHERE id = ${modelId}`;
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET billing_multiplier = 0.8 WHERE id = ${group}`;
+		await sql`UPDATE octafuse_gateway.moonlight_resources SET cost_multiplier = 0.3 WHERE id = ${id}`;
+		await sql`UPDATE octafuse_gateway.moonlight_resource_model_mappings SET upstream_pricing_profile = ${upstream} WHERE resource_id = ${id}`;
+	}
+	async function spent() {
+		const [row] = await sql`SELECT budget_spent FROM octafuse_gateway.users WHERE id = ${user}`;
+		return Number(row.budget_spent);
+	}
+	async function billed(path: string, body: Record<string, unknown>, cost: number | null, charge: number, status = 'success') {
+		const before = await spent();
+		const result = await send(path, body);
+		await result.response.text().catch(() => {});
+		await result.accounted();
+		const requestId = result.response.headers.get('x-octafuse-request-id');
+		assert.ok(requestId, String(result.response.status));
+		const rows = await sql`SELECT l.status, l.charged_cost, l.output_image_count, l.upstream_attempt_count, s.*
+			FROM octafuse_gateway.api_key_request_logs l JOIN octafuse_gateway.moonlight_settlements s
+			ON s.request_id = l.id WHERE l.id = ${requestId}`;
+		assert.equal(rows.length, 1);
+		const row = rows[0];
+		assert.equal(row.status, status);
+		assert.equal(row.upstream_cost == null ? null : Number(row.upstream_cost), cost);
+		assert.equal(Number(row.user_charge), charge);
+		assert.equal(row.charged_cost, row.user_charge);
+		assert.equal(row.output_image_count, status === 'error' ? 0 : 1);
+		assert.equal(row.upstream_attempt_count, row.calculation_snapshot.attempts.length);
+		assert.equal(await spent(), Number((before + charge).toFixed(6)));
+		return row.calculation_snapshot;
+	}
+	await t.test('A35: independent image and token prices across native and converted requests', async () => {
+		await reset();
+		const target = await resource('openai', 'image-native');
+		await price(target.id, perToken, perToken);
+		replies.set(target.path, res => json(res, openAiImage));
+		const tokens = await billed(generationPath, { ...openai, size: '1024x1024' }, 0.3, 0.8);
+		assert.equal(tokens.unit, 'million_image_tokens');
+		assert.equal(tokens.image.size, '1024x1024');
+		assert.equal(tokens.attempts[0].imageUsage.image_output_tokens, 100);
+		await price(target.id, perImage, perToken);
+		const converted = await billed(geminiPath, generate, 0.3, 0.8);
+		assert.equal(converted.unit, 'image');
+		assert.equal(converted.attempts[0].unit, 'million_image_tokens');
+		await price(target.id, perToken, perToken);
+		replies.set(target.path, res => json(res, { data: openAiImage.data }));
+		await billed(generationPath, { ...openai, size: '1024x1024' }, null, 0);
+		replies.set(target.path, res => json(res, { error: { message: 'failed' }, usage: openAiUsage }, 400));
+		await billed(generationPath, { ...openai, size: '1024x1024' }, 0.3, 0, 'error');
+		assert.deepEqual(calls.map(c => c.path), Array(4).fill(target.path));
+	});
+	await t.test('A35: exclude thought images and never replay an interrupted Gemini image', async () => {
+		await reset();
+		const primary = await resource('gemini', 'image-primary');
+		const secondary = await resource('gemini', 'image-secondary', 'generations', 1);
+		await price(primary.id, perImage, perImage);
+		await price(secondary.id, perImage, perImage);
+		const image = geminiImage.candidates[0].content.parts[0];
+		const output = { ...geminiImage, candidates: [{ content: { parts: [{ ...image, thought: true }, image] } }] };
+		replies.set(primary.path, res => json(res, output));
+		const response = await billed(geminiPath, generate, 0.3, 0.8);
+		assert.equal(response.attempts[0].unit, 'image');
+		assert.equal(response.resourceId, primary.id);
+		replies.set(primary.streamPath, res => {
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.write('data: ' + JSON.stringify(output) + '\n\n');
+			setTimeout(() => res.destroy(), 40);
+		});
+		await billed(streamPath, generate, 0.3, 0.8, 'incomplete');
+		assert.deepEqual(calls.map(c => c.path), [primary.path, primary.streamPath]);
+		replies.set(primary.streamPath, res => {
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.end('data: ' + JSON.stringify({ usageMetadata: geminiUsage }) + '\n\n');
+		});
+		await price(primary.id, perImage, perToken);
+		replies.set(secondary.streamPath, res => {
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.end('data: ' + JSON.stringify(output) + '\n\n');
+		});
+		const switched = await billed(streamPath, generate, 0.6, 0.8);
+		assert.equal(switched.attempts.length, 2);
+		assert.equal(switched.attempts[0].cost, 0.3);
+		assert.deepEqual(calls.slice(2).map(c => c.path), [primary.streamPath, secondary.streamPath]);
 	});
 });

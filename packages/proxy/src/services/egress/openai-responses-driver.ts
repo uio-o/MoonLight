@@ -492,6 +492,7 @@ export async function dispatchOpenAiResponsesRoute(
 				`protocol=openai-responses providerId=${route.providerId}`,
 				control.beforeFirstEvent,
 				route.targetId?.startsWith('moonlight:') ? 'responses' : undefined,
+				route.moonlight?.target,
 			);
 			if (peeked.timedOut) {
 				return {

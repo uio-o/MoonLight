@@ -35,31 +35,9 @@ import type { RecordUsageParams } from './accounting/types';
 import { fireGatewayErrorWebhooks } from './alert-webhook';
 import type { UsageFromStream } from './proxy';
 
-const TOKENS_PER_MILLION = 1_000_000;
-
-/**
- * 根据 token 数量与模型单价（每百万 token）计算原始成本；纯本地计算，不采用上游账单字段。
- */
-export function computeMeteredCost(
-	usage: UsageFromStream,
-	input_price: number | null,
-	output_price: number | null,
-	cache_read_price: number | null,
-	cache_write_price: number | null
-): number {
-	const inputPrice = input_price ?? 0;
-	const outputPrice = output_price ?? 0;
-	const cacheReadPrice = cache_read_price ?? inputPrice;
-	const cacheWritePrice = cache_write_price ?? inputPrice;
-	const regularInput = usage.input_tokens - usage.cache_read_tokens - usage.cache_write_tokens;
-	return (
-		(regularInput * inputPrice +
-			usage.cache_read_tokens * cacheReadPrice +
-			usage.cache_write_tokens * cacheWritePrice +
-			usage.output_tokens * outputPrice) /
-		TOKENS_PER_MILLION
-	);
-}
+import { settleMoonlight } from './moonlight-settlement';
+import { computeMeteredCost } from './metered-cost';
+export { computeMeteredCost } from './metered-cost';
 
 function buildRequestPricingAuditJson(options: {
 	usage: UsageFromStream;
@@ -115,7 +93,7 @@ export async function recordUsage(
 	const pricingAtUtc = Number.isNaN(requestedPricingAtUtc.getTime())
 		? new Date()
 		: requestedPricingAtUtc;
-	const businessTimezone = await getBusinessTimezone(repos);
+	const businessTimezone = params.moonlight?.timezone ?? await getBusinessTimezone(repos);
 	const routeFactors = resolveRouteEffectiveFactors({
 		priceOverrideJson: params.route_price_override_json ?? null,
 		nowUtc: pricingAtUtc,
@@ -193,14 +171,14 @@ export async function recordUsage(
 		params.route_group
 	);
 	const userChargedFactor = userChargedMatch?.factor ?? null;
-	const userChargedFactorMode = await getUserChargedCostFactorMode(repos);
+	const userChargedFactorMode = params.moonlight?.discountMode ?? await getUserChargedCostFactorMode(repos);
 	const routeEffectiveFactor = routeFactors.chargedTotal;
 	const combinedChargedFactor = resolveCombinedChargedFactor(
 		routeEffectiveFactor,
 		userChargedFactor,
 		userChargedFactorMode
 	);
-	const chargedCost = applyUserChargedCostFactor(routeChargedCost, userChargedFactor, {
+	const discounted = applyUserChargedCostFactor(routeChargedCost, userChargedFactor, {
 		mode: userChargedFactorMode,
 		routeEffectiveFactor,
 	});
@@ -208,7 +186,6 @@ export async function recordUsage(
 	chargedResolved.audit.user_charged_factor_route_group = userChargedMatch?.routeGroup ?? null;
 	chargedResolved.audit.user_charged_factor_mode = userChargedFactorMode;
 	chargedResolved.audit.combined_charged_factor = combinedChargedFactor;
-	const supplierCostR = roundGatewayMoney(supplierCost);
 	const standardCostR = roundGatewayMoney(standardCost);
 	const pricingAuditJson = attachUserChargedFactorToPricingAudit(
 		buildRequestPricingAuditJson({
@@ -224,15 +201,21 @@ export async function recordUsage(
 			matchedRouteGroup: userChargedMatch?.routeGroup ?? null,
 		}
 	);
+	const result = params.moonlight && settleMoonlight(params.moonlight, {
+		status: params.status, startedAt: pricingAtUtc.getTime(), standard: standardCostR,
+		discounted, pricingAudit: pricingAuditJson, usage: params.usage,
+	});
+	const chargedCost = result?.chargedCost ?? discounted;
+	const supplierCostR = result?.meteredCost ?? roundGatewayMoney(supplierCost);
 	console.log(
 		`[Gateway Usage] recordUsage model_id=${params.model_id} request_protocol=${params.request_protocol} status=${params.status} route_group=${params.route_group} input_tokens=${params.usage.input_tokens} output_tokens=${params.usage.output_tokens} reasoning_tokens=${params.usage.reasoning_tokens} metered=${supplierCostR} standard=${standardCostR} charged=${chargedCost} charged_eff=${chargedResolved.audit.effective_factor} provider_eff=${routeFactors.provider.effective} user_charged_factor=${userChargedFactor ?? 'none'} user_charged_factor_mode=${userChargedFactorMode} combined_charged_factor=${combinedChargedFactor ?? 'none'} metered_eff=${supplierResolved.audit.effective_factor}`
 	);
 	const id = params.requestLogId;
 	const shouldChargeBudget = params.status !== 'error' && chargedCost > 0;
-	const userSnapshot = shouldChargeBudget ? await getUserBudgetSnapshot(repos, params.user_id) : null;
+	const userSnapshot = shouldChargeBudget && !result ? await getUserBudgetSnapshot(repos, params.user_id) : null;
 	const beforeSpent = userSnapshot?.budgetSpent ?? 0;
 	const split = splitChargeFromBudgetSnapshot(userSnapshot, chargedCost);
-	const userRow = shouldChargeBudget ? await repos.users.getById(params.user_id) : null;
+	const userRow = shouldChargeBudget && !result ? await repos.users.getById(params.user_id) : null;
 	const afterSpentVal = split.afterPeriodSpent;
 	let usageSnaps: { before: string; after: string; changed: string | null } | null = null;
 	if (userRow) {
@@ -271,6 +254,7 @@ export async function recordUsage(
 			routeTargetId: params.route_target_id ?? null,
 			adapter: params.adapter ?? null,
 			routeTrace: JSON.stringify({
+				...(params.moonlight ? { moonlight: params.moonlight.trace } : {}),
 				surface: params.model_surface_id ?? null,
 				pool: params.route_pool_id ?? null,
 				target: params.route_target_id ?? null,
@@ -286,6 +270,7 @@ export async function recordUsage(
 			cacheWriteTokens: params.usage.cache_write_tokens,
 			reasoningTokens: params.usage.reasoning_tokens,
 			totalTokens: params.usage.total_tokens,
+			moonlightSettlement: result?.settlement,
 			meteredCost: supplierCostR,
 			standardCost: standardCostR,
 			chargedCost: chargedCost,
@@ -299,12 +284,12 @@ export async function recordUsage(
 			firstReasoningTokenMs: params.timing?.firstReasoningTokenMs ?? null,
 			firstTokenMs: params.timing?.firstTokenMs ?? null,
 			streamDurationMs: params.timing?.streamDurationMs ?? null,
-			upstreamAttemptCount: params.timing?.upstreamAttemptCount ?? null,
+			upstreamAttemptCount: params.moonlight?.attempts.length ?? params.timing?.upstreamAttemptCount ?? null,
 			upstreamFailoverCount: params.timing?.upstreamFailoverCount ?? null,
 			timingMetadata: params.timing?.timingMetadata ?? null,
 			errorMessage: params.error_message ?? null,
 			rawUsage: params.usage.raw_usage ?? null,
-			pricingAudit: pricingAuditJson,
+			pricingAudit: result?.pricingAudit ?? pricingAuditJson,
 			providerKeyId: params.provider_key_id ?? null,
 			providerKeyLabel: params.provider_key_label ?? null,
 			providerKeyFingerprint: params.provider_key_fingerprint ?? null,

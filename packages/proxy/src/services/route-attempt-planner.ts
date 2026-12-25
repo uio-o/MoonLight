@@ -57,6 +57,7 @@ export function buildRouteAttemptPlan(
 			const remaining = getProviderCircuitRemainingMs(route.providerId, now, route.providerModelName);
 			if (remaining > 0) {
 				skippedByCircuit += 1;
+				route.moonlight?.pricing.trace.skipped.push({ resourceId: route.moonlight.target.resourceId, reason: 'circuit_open' });
 				trackRetryAfter(remaining);
 				continue;
 			}

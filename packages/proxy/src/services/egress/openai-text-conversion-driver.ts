@@ -137,9 +137,13 @@ function chainSse(
 	second: (stream: ReadableStream<Uint8Array>) => TextSseConversion
 ): TextSseConversion {
 	const converted = second(first.stream);
-	// 第一段用量 promise 必须被消费，避免未处理拒绝。
-	void first.usagePromise.catch(() => undefined);
-	return { stream: converted.stream, usagePromise: converted.usagePromise };
+	// The bridge may lose partial usage on failure. Meter the original upstream and retain client-side status.
+	const usagePromise = Promise.all([first.usagePromise, converted.usagePromise]).then(([upstream, client]) => ({
+		...upstream,
+		cancelled: upstream.cancelled || client.cancelled,
+		stream_error: upstream.stream_error ?? client.stream_error,
+	}));
+	return { stream: converted.stream, usagePromise };
 }
 
 async function dispatchOpenAiTextConversion(
@@ -255,7 +259,8 @@ async function dispatchOpenAiTextConversion(
 			options?.firstEventTimeoutMs ?? 0,
 			`protocol=openai-${direction} providerId=${route.providerId}`,
 			control.beforeFirstEvent,
-			upstream.operation as TextSseProtocol
+			upstream.operation as TextSseProtocol,
+			route.moonlight?.target,
 		);
 		if (peeked.timedOut || !peeked.response.body) {
 			return {

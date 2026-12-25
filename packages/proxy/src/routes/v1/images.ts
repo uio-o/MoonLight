@@ -76,7 +76,7 @@ import {
 	type GatewayErrorCodeValue,
 } from '../../services/gateway-error-codes';
 import { sanitizeRewrappedHeaders } from '../../services/egress/response-headers';
-import { gatewayErrorJson, gatewayNestedErrorResponse } from '../../services/gateway-error-response';
+import { gatewayErrorJson, gatewayNestedErrorResponse, withGatewayRequestIdHeader } from '../../services/gateway-error-response';
 import { RequestTimingCollector } from '../../services/request-timing';
 import { scheduleBackgroundWork } from '../../runtime/schedule-background-work';
 
@@ -928,6 +928,12 @@ type FinalizeImageParams = {
  * 优先消费 driver 经 failover 透传的 `meta.parsedBody` / `meta.imageUsage`，避免重复 JSON.parse。
  */
 async function finalizeImageResponse(params: FinalizeImageParams): Promise<Response> {
+	const requestLogId = crypto.randomUUID();
+	const response = await accountImageResponse(params, requestLogId);
+	return params.moonlight ? withGatewayRequestIdHeader(response, requestLogId) : response;
+}
+
+async function accountImageResponse(params: FinalizeImageParams, requestLogId: string): Promise<Response> {
 	const {
 		c,
 		proxyResult,
@@ -1052,6 +1058,7 @@ async function finalizeImageResponse(params: FinalizeImageParams): Promise<Respo
 		(async () => {
 			const stickyTraceSnapshot = stickyTrace ? await stickyTrace() : null;
 			await recordImageUsage({
+				requestLogId,
 				repos,
 				apiKeyId: apiKey.keyId,
 				userId: apiKey.userId,
@@ -1085,7 +1092,8 @@ async function finalizeImageResponse(params: FinalizeImageParams): Promise<Respo
 				gatewayErrorCode: internalErrorCode,
 				billing: {
 					...billing,
-					size: proxyResult.meta?.imageBillingSize ?? billing.size,
+					moonlight: chosenRoute.moonlight?.pricing,
+					size: chosenRoute.moonlight ? billing.size : proxyResult.meta?.imageBillingSize ?? billing.size,
 				},
 				effectiveImageCount: validImages,
 				imageUsage,
@@ -1268,7 +1276,7 @@ imageRoutes.post('/generations', async (c) => {
 			requestStartedAtMs: start,
 		},
 		routes.map((route) => route.priceOverrideRaw),
-		precheckUsage ? { usage: precheckUsage } : undefined
+		{ usage: precheckUsage, routes }
 	);
 	if (!canAffordImageCost(apiKey.budgetMax, apiKey.budgetSpent, estimate.chargedCost, apiKey.walletGranted, apiKey.walletSpent)) {
 		return rejectImageRequest(c, 403, 'Budget exceeded', {
@@ -1499,7 +1507,8 @@ imageRoutes.post('/edits', async (c) => {
 			operation: 'edits',
 			requestStartedAtMs: start,
 		},
-		routes.map((route) => route.priceOverrideRaw)
+		routes.map((route) => route.priceOverrideRaw),
+		{ routes }
 	);
 	if (!canAffordImageCost(apiKey.budgetMax, apiKey.budgetSpent, estimate.chargedCost, apiKey.walletGranted, apiKey.walletSpent)) {
 		return rejectImageRequest(c, 403, 'Budget exceeded', {

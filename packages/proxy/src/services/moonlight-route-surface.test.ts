@@ -115,6 +115,7 @@ function makeRepos(input: {
 	}) as unknown;
 
 	const repos = {
+		systemConfig: { getConfig: async () => null },
 		client: { driver: input.driver ?? 'postgres', raw },
 		providers: {
 			getProviderById: async (id: string) => (input.providers ?? PROVIDERS)[id] ?? null,

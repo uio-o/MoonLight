@@ -69,7 +69,8 @@ type ProviderUsage = {
   };
 };
 
-type SSEState = { lineBuffer: string };
+type SSEState = { lineBuffer: string; terminal?: boolean };
+type StreamOptions = StreamIdleClockOptions & { requireTerminal?: boolean };
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -177,18 +178,22 @@ export function hasOpenAiContentDelta(parsed: {
   return false;
 }
 
-function processUsageFromDataLine(line: string, usage: UsageFromStream, timing?: RequestTimingCollector | null): void {
-  if (!line.startsWith('data: ')) return;
-  const data = line.slice(6).trim();
-  if (data === '[DONE]') return;
+function processUsageFromDataLine(line: string, state: SSEState, usage: UsageFromStream, timing?: RequestTimingCollector | null): void {
+  if (!line.startsWith('data:')) return;
+  const data = line.slice(5).trim();
+  if (data === '[DONE]') {
+    state.terminal = true;
+    return;
+  }
   try {
     const parsed = JSON.parse(data) as {
       id?: string;
       usage?: ProviderUsage;
       error?: { message?: unknown; type?: unknown; code?: unknown } | string;
-      choices?: Array<{ delta?: { content?: unknown; tool_calls?: unknown; function_call?: unknown; reasoning_content?: unknown; thinking?: unknown; reasoning?: unknown } }>;
+      choices?: Array<{ finish_reason?: string; delta?: { content?: unknown; tool_calls?: unknown; function_call?: unknown; reasoning_content?: unknown; thinking?: unknown; reasoning?: unknown } }>;
     };
     timing?.markFirstEvent();
+    if (parsed.choices?.some(choice => choice.finish_reason)) state.terminal = true;
     if (parsed.error && !usage.stream_error) {
       if (typeof parsed.error === 'string' && parsed.error.trim()) {
         usage.stream_error = parsed.error.trim();
@@ -282,7 +287,7 @@ async function pumpWithUsageTracking(
   resolveUsage: (u: UsageFromStream) => void,
   control: StreamDisconnect,
   timing?: RequestTimingCollector | null,
-  idleOptions?: { firstChunkTimeoutMs?: number; idleTimeoutMs?: number }
+  idleOptions?: StreamOptions
 ): Promise<void> {
   const reader = upstream.getReader();
   const writer = downstream.getWriter();
@@ -319,7 +324,7 @@ async function pumpWithUsageTracking(
         if (state.lineBuffer.trim()) {
           const line = state.lineBuffer.trim();
           state.lineBuffer = '';
-          processUsageFromDataLine(line, usage, timing);
+          processUsageFromDataLine(line, state, usage, timing);
           if (!clientDisconnected) {
             try {
               await control.write(writer, encoder.encode(transformStreamUsageForClient(line) + '\n'));
@@ -327,6 +332,9 @@ async function pumpWithUsageTracking(
               control.disconnect();
             }
           }
+        }
+        if (idleOptions?.requireTerminal && !state.terminal && !usage.cancelled) {
+          usage.stream_error ??= 'Chat stream ended before finish_reason or [DONE]';
         }
         break;
       }
@@ -339,7 +347,7 @@ async function pumpWithUsageTracking(
 
       let forward = '';
       for (const line of lines) {
-        processUsageFromDataLine(line, usage, timing);
+        processUsageFromDataLine(line, state, usage, timing);
         forward += transformStreamUsageForClient(line) + '\n';
       }
 
@@ -390,7 +398,7 @@ function streamResponseWithUsage(
   response: Response,
   control: StreamDisconnect,
   timing?: RequestTimingCollector | null,
-  idleOptions?: { firstChunkTimeoutMs?: number; idleTimeoutMs?: number }
+  idleOptions?: StreamOptions
 ): { response: Response; usagePromise: Promise<UsageFromStream> } {
   let resolveUsage!: (u: UsageFromStream) => void;
   const usagePromise = new Promise<UsageFromStream>((resolve) => {
@@ -516,16 +524,18 @@ export async function dispatchOpenAiRoute(
         const result = await nonStreamResponseWithUsage(response, timing);
         return { ...result, upstreamRequestId };
       }
-      const idleOptions: StreamIdleClockOptions = {
+      const idleOptions: StreamOptions = {
         firstChunkTimeoutMs: options?.firstChunkTimeoutMs,
         idleTimeoutMs: options?.idleTimeoutMs,
+        requireTerminal: Boolean(route.moonlight),
       };
       const peeked = await peekResponseFirstEvent(
         response,
         options?.firstEventTimeoutMs ?? 0,
         `protocol=openai-chat providerId=${route.providerId}`,
         control.beforeFirstEvent,
-        route.targetId?.startsWith('moonlight:') ? 'chat' : undefined
+        route.targetId?.startsWith('moonlight:') ? 'chat' : undefined,
+        route.moonlight?.target,
       );
       if (peeked.timedOut) {
         return {

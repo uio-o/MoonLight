@@ -8,6 +8,7 @@ import { DEFAULT_ROUTE_STRATEGY, fingerprintProviderApiKey } from '@octafuse/cor
 import { overlayClientHeadersOnRouteCustomParams } from '@octafuse/core/route-custom-params';
 import type { RoutePoolStickyRoutingConfig } from '@octafuse/core/db/route-pool-sticky-types';
 import type { ClientAbortPolicy } from '@octafuse/core/lib/client-abort-policy';
+import { captureFailedUsage } from './moonlight-attempt-usage';
 import type { RouteResult } from './model-router';
 import type { UsageFromStream } from './proxy';
 import { EMPTY_USAGE } from './proxy';
@@ -80,6 +81,7 @@ export type ProxyDispatchMeta = {
 	parsedBody?: unknown;
 	/** 仅 Images：上游 wait 被 abort 时由 driver 写入（见 openai-images-driver） */
 	imageAbortReason?: ImageDispatchAbortReason;
+	streamInterrupted?: boolean;
 	/** 仅 DashScope 生图：由上游 usage 推导的 per_image 档位（如 `1k` / `2k`） */
 	imageBillingSize?: string | null;
 	/** 仅 Audio transcriptions：计费时长（秒） */
@@ -490,6 +492,7 @@ export async function failoverDispatch(
 			route.providerModelName
 		);
 		if (circuitRemainingMs > 0) {
+			route.moonlight?.pricing.trace.skipped.push({ resourceId: route.moonlight.target.resourceId, reason: 'circuit_open' });
 			console.warn(
 				`[Gateway Proxy] provider cooling down mid-request, skipping candidate=${attemptIndex + 1}/${attempts.length} providerId=${route.providerId} provider=${providerLabel(route)} target=${route.targetId} remainingMs=${circuitRemainingMs}`
 			);
@@ -499,6 +502,8 @@ export async function failoverDispatch(
 		// 只有真正开始下次尝试时才丢弃上一个响应，避免后续候选全被熔断时丢失最终错误体。
 		discardErrorBody(lastResponse);
 		const timingAttempt = timing?.startAttempt(route);
+		const actual = route.moonlight?.target;
+		if (actual) route.moonlight?.pricing.attempts.push(actual);
 		lastTimingAttempt = timingAttempt;
 		const canFailover =
 			findNextActiveRoute(attemptIndex) !== null &&
@@ -520,6 +525,10 @@ export async function failoverDispatch(
 			upstreamRequestId = dispatched.upstreamRequestId;
 			dispatchMeta = dispatched.meta;
 		} catch (err) {
+			if (actual) {
+				actual.failure = isUpstreamClientAbortError(err) ? 'client_cancelled' : 'fetch';
+				captureFailedUsage(actual, '');
+			}
 			const errMessage = err instanceof Error ? err.message : String(err);
 			// 只认调用方显式抛出的取消错误。客户端断连不会中途掐掉上游（要 drain usage 记账），
 			// 所以头超时 / 建连失败仍如实记为供应商故障；记录后按 499 收口。
@@ -600,11 +609,17 @@ export async function failoverDispatch(
 			}
 		}
 
+		if (actual) {
+			actual.status = response.status;
+			actual.requestId = upstreamRequestId;
+			actual.size = dispatchMeta?.imageBillingSize;
+		}
 		lastResponse = response;
 		lastRoute = route;
 		lastUpstreamRequestId = upstreamRequestId;
 
 		if (isSuccessfulDispatchResponse(response)) {
+			if (actual) delete actual.initialUsage;
 			timing?.markFinalAttempt(timingAttempt);
 			markProviderSuccess(route.providerId, Date.now(), route.providerModelName);
 			if (stickySession) {
@@ -687,6 +702,10 @@ export async function failoverDispatch(
 
 		const failureKind =
 			normalized?.internalCode ?? (response.status === 524 ? 'timeout' : 'retry');
+		if (actual) {
+			actual.failure = dispatchMeta?.imageAbortReason ?? failureKind;
+			captureFailedUsage(actual, rawErrorPrefix, dispatchMeta);
+		}
 		const reason = rawErrorPrefix
 			? formatHttpErrorTextForRequestLog(response.status, contentType, rawErrorPrefix)
 			: `HTTP ${response.status}`;

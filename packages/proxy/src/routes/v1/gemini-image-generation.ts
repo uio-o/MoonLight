@@ -41,7 +41,7 @@ import {
 } from '../../services/user-model-circuit-route';
 import { GATEWAY_ERROR_CODE_HEADER, GatewayErrorCode, NO_AVAILABLE_ROUTE_MESSAGE } from '../../services/gateway-error-codes';
 import { geminiImageError } from '../../services/gemini-openai-image-conversion';
-import { gatewayErrorJson } from '../../services/gateway-error-response';
+import { gatewayErrorJson, withGatewayRequestIdHeader } from '../../services/gateway-error-response';
 import { RequestTimingCollector } from '../../services/request-timing';
 import { scheduleBackgroundWork } from '../../runtime/schedule-background-work';
 import { stickyConfigFromSurface } from '../../services/provider-sticky-routing';
@@ -186,7 +186,7 @@ async function forwardGeminiImage(
 			requestStartedAtMs: start,
 		},
 		routes.map((route) => route.priceOverrideRaw),
-		{ usage: precheckUsage },
+		{ usage: precheckUsage, routes },
 	);
 	if (
 		!canAffordImageCost(
@@ -252,19 +252,22 @@ async function forwardGeminiImage(
 	const alertCircuitEvents = userModelCircuitEvent
 		? [...proxyResult.circuitEvents, userModelCircuitEvent]
 		: proxyResult.circuitEvents;
+	const requestLogId = crypto.randomUUID();
 	scheduleBackgroundWork(
 		c,
 		(async () => {
 			if (streaming) await proxyResult.usagePromise.catch(() => undefined);
 			const imageAbortReason = proxyResult.meta?.imageAbortReason ?? null;
-			const imageCount = response.ok && imageAbortReason == null ? Math.max(0, proxyResult.meta?.imageCount ?? 0) : 0;
-			if (streaming && response.ok && imageAbortReason == null && imageCount > 0) {
+			const imageCount = response.ok && (moonlight || imageAbortReason == null) ? Math.max(0, proxyResult.meta?.imageCount ?? 0) : 0;
+			if (streaming && response.ok && imageAbortReason == null && imageCount > 0 && !proxyResult.meta?.streamInterrupted) {
 				markUserModelSuccess(apiKey.userId, baseModelId);
 			}
-			const status = response.ok && imageAbortReason == null && imageCount > 0 ? 'success' : 'error';
+			const status = imageCount > 0 ? 'success' : 'error';
 			const stickyTraceSnapshot = proxyResult.stickyTrace ? await proxyResult.stickyTrace() : null;
 			const upstreamMerged = buildRouteRequestBody(proxyResult.chosenRoute, requestBody) as Record<string, unknown>;
 			await recordImageUsage({
+				requestLogId,
+				streamInterrupted: proxyResult.meta?.streamInterrupted || (streaming && imageAbortReason === 'gateway_timeout'),
 				repos,
 				apiKeyId: apiKey.keyId,
 				userId: apiKey.userId,
@@ -306,6 +309,7 @@ async function forwardGeminiImage(
 						: undefined,
 				gatewayErrorCode: internalErrorCode,
 				billing: {
+					moonlight: proxyResult.chosenRoute.moonlight?.pricing,
 					modelPricingProfileJson: model.pricing_profile ?? null,
 					catalogModelId: baseModelId,
 					userChargedCostFactorsJson: apiKey.chargedCostFactors,
@@ -320,7 +324,7 @@ async function forwardGeminiImage(
 					requestStartedAtMs: start,
 				},
 				effectiveImageCount: imageCount,
-				imageUsage: status === 'success' ? (proxyResult.meta?.imageUsage ?? null) : null,
+				imageUsage: moonlight || status === 'success' ? (proxyResult.meta?.imageUsage ?? null) : null,
 				resultConfirmed: status === 'success',
 				imageAbortReason,
 				clientAbortPrecheck:
@@ -342,5 +346,5 @@ async function forwardGeminiImage(
 		}),
 	);
 	if (proxyResult.stickyMutationPromise) scheduleBackgroundWork(c, proxyResult.stickyMutationPromise);
-	return response;
+	return moonlight ? withGatewayRequestIdHeader(response, requestLogId) : response;
 }
