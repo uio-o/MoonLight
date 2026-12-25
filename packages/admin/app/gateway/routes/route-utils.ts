@@ -1162,6 +1162,24 @@ export function listAdapterOptionsForModel(
 	};
 }
 
+/** Hide generic conversions once the named upstream model has an exact adapter-family match. */
+export function filterAdapterOptionsForModel(
+	options: readonly AdapterOptionAvailability[],
+	providerModelName: string,
+	modelUnrecognized: boolean,
+	selectedOptionKey?: string,
+): AdapterOptionAvailability[] {
+	const hasModelSpecificMatch = options.some((option) => option.available && option.modelMatch === 'match');
+	return options.filter((option) => {
+		const selected = option.descriptor.optionKey === selectedOptionKey;
+		if (!option.available && !selected) return false;
+		if (!providerModelName.trim() || modelUnrecognized || selected) return true;
+		if (option.modelMatch === 'mismatch') return false;
+		if (!hasModelSpecificMatch) return true;
+		return option.modelMatch === 'match' || option.descriptor.id === 'passthrough';
+	});
+}
+
 export function resolveAdapterOptionKey(
 	formData: Pick<RouteFormData, 'adapter' | 'request_protocol' | 'request_operation' | 'upstream_protocol' | 'upstream_operation'>,
 	modelKind?: AdapterModelKind,

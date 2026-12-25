@@ -12,6 +12,7 @@ import {
 	applyAdapterOptionToForm,
 	catalogScheduleWindowsFromModel,
 	compatibleAdaptersForRoute,
+	filterAdapterOptionsForModel,
 	listAdapterOptionsForModel,
 	modelKindForModel,
 	requestOperationsForModel,
@@ -102,18 +103,13 @@ export function RouteMappingFields({
 	const selectedAdapterOption = adapterOptions.find(
 		(option) => option.descriptor.optionKey === selectedAdapterOptionKey
 	);
-	const providerModelNamed = formData.provider_model_name.trim().length > 0;
 	const visibleAdapterOptions = selectedProvider
-		? adapterOptions.filter((option) => {
-				const kept =
-					option.available || option.descriptor.optionKey === selectedAdapterOptionKey;
-				if (!kept) return false;
-				if (!providerModelNamed || modelUnrecognized) return true;
-				return (
-					option.modelMatch !== 'mismatch' ||
-					option.descriptor.optionKey === selectedAdapterOptionKey
-				);
-		  })
+		? filterAdapterOptionsForModel(
+				adapterOptions,
+				formData.provider_model_name,
+				modelUnrecognized,
+				selectedAdapterOptionKey ?? undefined,
+			)
 		: [];
 	const compatibleAdapters = compatibleAdaptersForRoute(formData);
 	const showCurrentAdapter =

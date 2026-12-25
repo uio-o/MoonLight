@@ -1669,6 +1669,7 @@
 				"elevenlabs-tts": "ElevenLabs 音声合成",
 				"volcengine-image": "Volcengine Seedream 画像生成",
 				"gemini-image": "Gemini 公式画像生成",
+				"gemini-image-edit": "Gemini 画像編集",
 				"xai-image": "xAI Grok Imagine 画像生成",
 				"xai-image-edit": "xAI Grok Imagine 画像編集",
 				"minimax-image-generation": "MiniMax 画像生成",
@@ -1850,6 +1851,42 @@
 						"その他の Gemini ネイティブパラメーター（generationConfig.imageConfig、thinkingConfig、tools など）は extra_body で渡すと深くマージされます。画像出力とテキスト出力のトークンで課金します。JSON のみです。ストリームや全ネイティブパラメーターは Gemini のネイティブ透過を使います。"
 					]
 				},
+				"gemini-image-edit": {
+					"purpose": "OpenAI SDK の POST /v1/images/edits（multipart アップロードまたは JSON 参照画像）を、プロンプトと参照画像を含む Gemini generateContent に変換します。",
+					"mapping": [
+						"プロンプトと data URL の参照画像は、1 つの Gemini user メッセージの parts になります。n は 1 のみです。",
+						"size は最も近い imageConfig.aspectRatio と 1K / 2K / 4K / 8K の imageSize に換算します。response_format は b64_json のみ対応します。",
+						"mask、background、quality、output_format に対応する Gemini 項目はなく、転送されません。JSON のみです。ストリームや全ネイティブ項目には Gemini ネイティブ透過を使います。"
+					]
+				},
+				"openai-chat-to-responses": {
+					"purpose": "Provider に Responses エンドポイントのみが設定されている場合、OpenAI Chat Completions リクエストを Responses に変換します。",
+					"mapping": [
+						"messages、tools、tool choice、response format、Token 上限、ストリーミング設定を Responses フィールドに対応付けます。",
+						"choice は 1 件のみ対応します。変換できないフィールドは上流へ送る前にエラーになります。"
+					]
+				},
+				"openai-responses-to-chat": {
+					"purpose": "Provider に Chat エンドポイントのみが設定されている場合、OpenAI Responses リクエストを Chat Completions に変換します。",
+					"mapping": [
+						"instructions、input メッセージ、関数呼び出し、tools、tool choice、テキスト形式、出力 Token 上限を Chat フィールドに対応付けます。",
+						"Responses の状態オプションと未対応のコンテンツ項目は、上流リクエスト前にエラーになります。"
+					]
+				},
+				"openai-chat-to-messages": {
+					"purpose": "Provider に Anthropic Messages エンドポイントのみが設定されている場合、OpenAI Chat Completions を Messages に変換します。",
+					"mapping": [
+						"system と developer メッセージは system テキストになります。user / assistant の内容、tool calls、tools、Token 上限、stop sequences、ストリーミング設定を対応付けます。",
+						"choice は 1 件のみ対応します。変換できないフィールドは上流へ送る前にエラーになります。"
+					]
+				},
+				"openai-responses-to-messages": {
+					"purpose": "Provider に Anthropic Messages エンドポイントのみが設定されている場合、OpenAI Responses を Chat Completions 経由で Messages に変換します。",
+					"mapping": [
+						"テキスト入力、関数呼び出し、tools、tool choice、出力 Token 上限を Chat フィールド経由で Messages に対応付けます。",
+						"Responses の状態オプション、未対応のコンテンツ項目、Messages が扱えない機能は上流リクエスト前にエラーになります。"
+					]
+				},
 				"xai-image": {
 					"purpose": "OpenAI SDK の POST /v1/images/generations を xAI Grok Imagine 仕様に変換して /v1/images/generations へ送ります。",
 					"mapping": [
@@ -1935,7 +1972,20 @@
 				"response_format_flac": "FLAC 音声（response_format）",
 				"instructions": "instructions",
 				"openai_speed_range": "0.5–2 の範囲外の速度",
-				"quality": "品質（quality）"
+				"quality": "品質（quality）",
+				"mask": "mask",
+				"output_format": "output_format",
+				"response_format": "response_format",
+				"logit_bias": "logit_bias",
+				"audio_modality": "音声入出力",
+				"prediction": "prediction",
+				"n": "複数の候補",
+				"reasoning_items": "reasoning items",
+				"previous_response_id": "previous_response_id の状態",
+				"store": "保存された Responses オブジェクト",
+				"truncation": "truncation モード",
+				"text_verbosity": "テキストの詳細度",
+				"image_detail": "画像 detail"
 			},
 			"noCompatibleAdapter": "互換性のあるアダプターがありません",
 			"adapterFirstHint": "現在の Provider と互換のアダプターを選択します。公開プロトコルと上流プロトコルはレジストリから自動入力されます。",

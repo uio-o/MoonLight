@@ -1669,6 +1669,7 @@
 				"elevenlabs-tts": "ElevenLabs 음성 합성",
 				"volcengine-image": "Volcengine Seedream 이미지 생성",
 				"gemini-image": "Gemini 공식 이미지 생성",
+				"gemini-image-edit": "Gemini 이미지 편집",
 				"xai-image": "xAI Grok Imagine 이미지 생성",
 				"xai-image-edit": "xAI Grok Imagine 이미지 편집",
 				"minimax-image-generation": "MiniMax 이미지 생성",
@@ -1850,6 +1851,42 @@
 						"그 밖의 Gemini 네이티브 파라미터(generationConfig.imageConfig, thinkingConfig, tools 등)는 extra_body로 전달하면 깊게 병합됩니다. 이미지 출력과 텍스트 출력 토큰으로 과금합니다. JSON만 반환하며 스트리밍이나 전체 네이티브 파라미터는 Gemini 네이티브 패스스루를 사용하세요."
 					]
 				},
+				"gemini-image-edit": {
+					"purpose": "OpenAI SDK의 POST /v1/images/edits(multipart 업로드 또는 JSON 참조 이미지)를 프롬프트와 참조 이미지를 포함한 Gemini generateContent 요청으로 변환합니다.",
+					"mapping": [
+						"프롬프트와 data URL 참조 이미지는 하나의 Gemini user 메시지 parts가 됩니다. n은 1만 허용됩니다.",
+						"size는 가장 가까운 imageConfig.aspectRatio와 1K / 2K / 4K / 8K imageSize로 변환됩니다. response_format은 b64_json만 지원합니다.",
+						"mask, background, quality, output_format에 해당하는 Gemini 필드가 없어 전달하지 않습니다. JSON만 반환합니다. 스트리밍이나 전체 네이티브 파라미터에는 Gemini 네이티브 패스스루를 사용하세요."
+					]
+				},
+				"openai-chat-to-responses": {
+					"purpose": "Provider에 Responses 엔드포인트만 설정된 경우 OpenAI Chat Completions 요청을 Responses로 변환합니다.",
+					"mapping": [
+						"messages, tools, tool choice, response format, 토큰 제한과 스트리밍 설정을 Responses 필드로 매핑합니다.",
+						"choice는 하나만 지원합니다. 변환할 수 없는 필드는 업스트림 요청 전에 오류를 반환합니다."
+					]
+				},
+				"openai-responses-to-chat": {
+					"purpose": "Provider에 Chat 엔드포인트만 설정된 경우 OpenAI Responses 요청을 Chat Completions로 변환합니다.",
+					"mapping": [
+						"instructions, input 메시지, 함수 호출, tools, tool choice, 텍스트 형식과 출력 토큰 제한을 Chat 필드로 매핑합니다.",
+						"Responses 상태 옵션과 지원하지 않는 콘텐츠 항목은 업스트림 요청 전에 오류를 반환합니다."
+					]
+				},
+				"openai-chat-to-messages": {
+					"purpose": "Provider에 Anthropic Messages 엔드포인트만 설정된 경우 OpenAI Chat Completions 요청을 Messages로 변환합니다.",
+					"mapping": [
+						"system과 developer 메시지는 system 텍스트가 됩니다. user / assistant 내용, tool calls, tools, 토큰 제한, stop sequences와 스트리밍 설정을 매핑합니다.",
+						"choice는 하나만 지원합니다. 변환할 수 없는 필드는 업스트림 요청 전에 오류를 반환합니다."
+					]
+				},
+				"openai-responses-to-messages": {
+					"purpose": "Provider에 Anthropic Messages 엔드포인트만 설정된 경우 OpenAI Responses를 Chat Completions를 거쳐 Messages로 변환합니다.",
+					"mapping": [
+						"텍스트 입력, 함수 호출, tools, tool choice와 출력 토큰 제한을 Chat 필드를 거쳐 Messages로 매핑합니다.",
+						"Responses 상태 옵션, 지원하지 않는 콘텐츠 항목과 Messages가 지원하지 않는 기능은 업스트림 요청 전에 오류를 반환합니다."
+					]
+				},
 				"xai-image": {
 					"purpose": "OpenAI SDK의 POST /v1/images/generations 요청을 xAI Grok Imagine 규격으로 변환해 /v1/images/generations로 보냅니다.",
 					"mapping": [
@@ -1935,7 +1972,20 @@
 				"response_format_flac": "FLAC 오디오(response_format)",
 				"instructions": "instructions",
 				"openai_speed_range": "0.5–2 밖의 속도",
-				"quality": "품질(quality)"
+				"quality": "품질(quality)",
+				"mask": "mask",
+				"output_format": "output_format",
+				"response_format": "response_format",
+				"logit_bias": "logit_bias",
+				"audio_modality": "오디오 입력 또는 출력",
+				"prediction": "prediction",
+				"n": "여러 선택 결과",
+				"reasoning_items": "reasoning 항목",
+				"previous_response_id": "previous_response_id 상태",
+				"store": "저장된 Responses 객체",
+				"truncation": "truncation 모드",
+				"text_verbosity": "텍스트 상세도",
+				"image_detail": "이미지 detail"
 			},
 			"noCompatibleAdapter": "호환되는 어댑터 없음",
 			"adapterFirstHint": "현재 Provider와 호환되는 어댑터를 선택하세요. 공개/업스트림 프로토콜 필드는 레지스트리에서 채워집니다.",

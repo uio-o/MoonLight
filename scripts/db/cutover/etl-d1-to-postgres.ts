@@ -4,7 +4,9 @@ import {
 	ETL_TABLES,
 	ETL_TABLES_TO_TRUNCATE,
 	ETL_TABLE_KINDS,
+	ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER,
 	GATEWAY_POSTGRES_SEARCH_PATH,
+	assertNoPreservedPostgresDataBeforeCleanup,
 	parseKinds,
 	type EtlTableKind,
 	type EtlTableSpec,
@@ -97,6 +99,8 @@ Environment:
 Excluded tables: ${Object.entries(ETL_EXCLUDED_TABLES)
 		.map(([name, reason]) => `${name} (${reason})`)
 		.join('; ')}
+
+PostgreSQL-only MoonLight tables are not imported from D1. They are preserved in dependency order; --truncate and --prune stop when they contain data so PostgreSQL cascades cannot silently remove them. Export affected data before an intentional reset.
 `);
 }
 
@@ -239,6 +243,49 @@ function parseCount(rows: Record<string, unknown>[]): number {
 
 async function truncateTables(sql: postgres.Sql): Promise<void> {
 	await sql.unsafe(`TRUNCATE TABLE ${ETL_TABLES_TO_TRUNCATE.map(quoteIdentifier).join(', ')} CASCADE`);
+}
+
+async function populatedPostgresOnlyTables(sql: postgres.Sql): Promise<string[]> {
+	const existing = await sql.unsafe<{ table_name: string }[]>(
+		`SELECT table_name FROM information_schema.tables
+		 WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
+		[ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER]
+	);
+	const populated = await Promise.all(
+		existing.map(async ({ table_name }) => {
+			const rows = await sql.unsafe<{ has_rows: boolean }[]>(
+				`SELECT EXISTS (SELECT 1 FROM ${quoteIdentifier(table_name)}) AS has_rows`
+			);
+			return rows[0]?.has_rows ? table_name : null;
+		})
+	);
+	return populated.filter((name): name is string => name !== null);
+}
+
+async function hasMoonlightApiKeySettings(sql: postgres.Sql): Promise<boolean> {
+	const columns = await sql.unsafe<{ column_name: string }[]>(
+		`SELECT column_name FROM information_schema.columns
+		 WHERE table_schema = current_schema() AND table_name = 'api_keys'
+		   AND column_name = ANY($1::text[])`,
+		['moonlight_enabled', 'moonlight_group_id', 'moonlight_model_access_mode', 'moonlight_model_ids']
+	);
+	if (columns.length < 4) return false;
+	const rows = await sql.unsafe<{ has_settings: boolean }[]>(
+		`SELECT EXISTS (
+			SELECT 1 FROM api_keys
+			WHERE moonlight_enabled OR moonlight_group_id IS NOT NULL
+			   OR moonlight_model_access_mode <> 'all' OR moonlight_model_ids <> '[]'::jsonb
+		) AS has_settings`
+	);
+	return rows[0]?.has_settings === true;
+}
+
+async function assertSafeCutoverCleanup(sql: postgres.Sql, operation: 'truncate' | 'prune'): Promise<void> {
+	const populated = await populatedPostgresOnlyTables(sql);
+	if (await hasMoonlightApiKeySettings(sql)) {
+		populated.push('api_keys (extended key settings)');
+	}
+	assertNoPreservedPostgresDataBeforeCleanup(operation, populated);
 }
 
 /**
@@ -619,11 +666,13 @@ async function main(): Promise<void> {
 		}
 
 		if (config.truncateBeforeLoad && !config.dryRun) {
+			await assertSafeCutoverCleanup(sql, 'truncate');
 			console.log('[ETL] truncating target tables before load...');
 			await truncateTables(sql);
 		}
 
 		if (config.prune && !config.dryRun) {
+			await assertSafeCutoverCleanup(sql, 'prune');
 			// 先删子表再删父表；必须在 upsert 之前，避免“D1 里删了又重建（新 id、同名）”撞上 PG 里残留旧行的唯一约束。
 			for (const spec of [...tables].reverse()) {
 				if (spec.kind !== 'log') {
