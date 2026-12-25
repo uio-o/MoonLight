@@ -58,7 +58,7 @@ import {
 	type NormalizedAudioSpeechRequest,
 } from './audio-speech-driver';
 import { dispatchDashScopeImageGenerations } from './dashscope-images-driver';
-import { dispatchGeminiOpenAiImage } from './gemini-openai-image-driver';
+import { dispatchGeminiOpenAiImage, dispatchGeminiOpenAiImageEdit } from './gemini-openai-image-driver';
 import { dispatchMiniMaxOpenAiImage, dispatchMiniMaxOpenAiSpeech } from './minimax-openai-driver';
 import {
 	dispatchElevenLabsAudioTranscriptions,
@@ -66,6 +66,7 @@ import {
 } from './elevenlabs-openai-driver';
 import { dispatchOpenAiImageEdits, dispatchOpenAiImageGenerations, type NormalizedImageEditRequest } from './openai-images-driver';
 import { dispatchVolcengineOpenAiImage } from './volcengine-openai-driver';
+import { TEXT_CONVERSION_DISPATCH } from './openai-text-conversion-driver';
 
 type Timing = {
 	signal?: AbortSignal;
@@ -100,6 +101,7 @@ const IMAGE_GENERATION_ADAPTERS = [
 	'minimax-image',
 	'volcengine-image',
 	'gemini-image',
+	'gemini-to-openai-images',
 	'xai-image',
 	'minimax-image-generation',
 ] as const satisfies readonly RouteAdapter[];
@@ -107,6 +109,8 @@ const IMAGE_GENERATION_ADAPTERS = [
 const IMAGE_EDIT_ADAPTERS = [
 	'xai-image-edit',
 	'minimax-image-edit',
+	'gemini-image-edit',
+	'gemini-to-openai-image-edits',
 ] as const satisfies readonly RouteAdapter[];
 
 export const IMPLEMENTED_CONVERSION_ADAPTERS: readonly RouteAdapter[] = [
@@ -114,6 +118,7 @@ export const IMPLEMENTED_CONVERSION_ADAPTERS: readonly RouteAdapter[] = [
 	...AUDIO_SPEECH_ADAPTERS,
 	...IMAGE_GENERATION_ADAPTERS,
 	...IMAGE_EDIT_ADAPTERS,
+	...(Object.keys(TEXT_CONVERSION_DISPATCH) as Array<keyof typeof TEXT_CONVERSION_DISPATCH>),
 ];
 
 export function implementedConversionAdapterIds(): readonly string[] {
@@ -238,6 +243,9 @@ export function dispatchImageEdits(
 	}
 	if (route.adapter === 'minimax-image-edit') {
 		return dispatchMiniMaxImageEditOpenAi(route, edit, signal, timing, attempt, timeoutOptions);
+	}
+	if (route.adapter === 'gemini-image-edit') {
+		return dispatchGeminiOpenAiImageEdit(route, edit, signal, timing, attempt, timeoutOptions);
 	}
 	throw new Error(`Unsupported image edit adapter: ${route.adapter}`);
 }

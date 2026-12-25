@@ -30,6 +30,9 @@ import type { RequestTimingAttempt, RequestTimingCollector } from '../request-ti
 import { extractUpstreamRequestId } from './upstream-request-id';
 import { resolveImageTimeoutMs } from '../upstream-timeout-env';
 import { withTimeoutSignal, type GeminiImagePassthroughOptions } from './gemini-image-passthrough';
+import { ConversionUnsupportedError } from '../text-conversion-error';
+import { openAiImageEditToGeminiBody } from '../gemini-openai-image-conversion';
+import type { NormalizedImageEditRequest } from './openai-images-driver';
 
 export type GeminiOpenAiImageOptions = GeminiImagePassthroughOptions;
 
@@ -65,6 +68,40 @@ function upstreamErrorMessage(payload: unknown, status: number): string {
 	const message = asObject(asObject(payload)?.error)?.message;
 	if (typeof message === 'string' && message.trim() !== '') return message.trim();
 	return `HTTP ${status}`;
+}
+
+function convertedResponse(
+	route: RouteResult,
+	parsed: unknown,
+	requestedFormat: unknown,
+	upstreamRequestId: string | null,
+	meta: ProxyDispatchMeta,
+): ProxyDispatchResult {
+	const clientBody = geminiImageResponseToOpenAi(parsed);
+	if (clientBody.data.length === 0) {
+		const failed = fail(502, geminiImageFailureMessage(parsed), meta);
+		return { ...failed, upstreamRequestId };
+	}
+	if (route.targetId.startsWith('moonlight:')) {
+		if (clientBody.data.length !== 1) {
+			return { ...fail(502, 'Expected one Gemini output image', meta), upstreamRequestId };
+		}
+		if (requestedFormat && clientBody.output_format !== requestedFormat) {
+			return { ...fail(502, 'Gemini returned a different output_format', meta), upstreamRequestId };
+		}
+	}
+	meta.parsedBody = clientBody;
+	meta.imageCount = clientBody.data.length;
+	meta.imageUsage = geminiImageUsageFromResponse(parsed);
+	return {
+		response: new Response(JSON.stringify(clientBody), {
+			status: 200,
+			headers: { 'Content-Type': 'application/json' },
+		}),
+		usagePromise: Promise.resolve(EMPTY_USAGE),
+		upstreamRequestId,
+		meta,
+	};
 }
 
 export async function dispatchGeminiOpenAiImage(
@@ -152,21 +189,78 @@ export async function dispatchGeminiOpenAiImage(
 		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
 	}
-	const clientBody = geminiImageResponseToOpenAi(parsed);
-	if (clientBody.data.length === 0) {
-		const failed = fail(502, geminiImageFailureMessage(parsed), meta);
+	return convertedResponse(route, parsed, body.output_format, upstreamRequestId, meta);
+}
+
+/** OpenAI Images edits → Gemini generateContent 参考图编辑。 */
+export async function dispatchGeminiOpenAiImageEdit(
+	route: RouteResult,
+	edit: NormalizedImageEditRequest,
+	requestSignal?: AbortSignal,
+	timing?: RequestTimingCollector | null,
+	attempt?: RequestTimingAttempt,
+	options: GeminiOpenAiImageOptions = {},
+): Promise<ProxyDispatchResult> {
+	const meta: ProxyDispatchMeta = { imageUsage: null, parsedBody: null, imageBillingSize: null, imageCount: null };
+	let upstreamBody: Record<string, unknown>;
+	try {
+		upstreamBody = openAiImageEditToGeminiBody(edit);
+	} catch (error) {
+		if (error instanceof ConversionUnsupportedError) return fail(400, error.message, meta);
+		throw error;
+	}
+	meta.imageBillingSize = geminiImageBillingSize(upstreamBody);
+	const timeoutMs = options.timeoutMs ?? resolveImageTimeoutMs();
+	const timeout = withTimeoutSignal(requestSignal, timeoutMs);
+	let response: Response;
+	let text: string;
+	try {
+		const resolvedUrl = resolveUpstreamEndpoint('gemini', GEMINI_GENERATE_OPERATION, route.providerEndpoints, {
+			model: route.providerModelName,
+			action: 'generateContent',
+			providerId: route.providerId,
+		});
+		const resolved = await resolveProviderUpstreamSecret(route.providerApiKey);
+		const prepared = prepareGeminiUpstreamFetch({
+			resolvedUrl,
+			modelName: route.providerModelName,
+			action: 'generateContent',
+			apiKey: resolved.secret,
+			search: '',
+			auth: resolveGeminiAuthForUpstreamSecret(route.providerEndpoints.gemini?.auth, resolved.isServiceAccount),
+		});
+		response = await (options.fetchImpl ?? fetch)(prepared.url.toString(), {
+			method: 'POST',
+			headers: applyRouteExtraHeaders(prepared.headers, route.customParams),
+			body: JSON.stringify(upstreamBody),
+			signal: timeout.signal,
+		});
+		timing?.markAttemptHeaders(attempt, response.status);
+		text = await response.text();
+	} catch (error) {
+		const abort = timeout.getAbortReason();
+		const clientAborted = abort === 'client_abort' || requestSignal?.aborted === true;
+		if (abort === 'gateway_timeout') {
+			return fail(504, `Gemini image edit timed out after ${timeoutMs}ms`, meta, 'gateway_timeout');
+		}
+		if (clientAborted) {
+			return fail(499, 'Image edit was cancelled by the client', meta, 'client_abort');
+		}
+		throw error;
+	} finally {
+		timeout.clear();
+		timing?.markStreamComplete();
+	}
+	const upstreamRequestId = extractUpstreamRequestId(response.headers);
+	let parsed: unknown = null;
+	try {
+		parsed = text ? JSON.parse(text) : null;
+	} catch {
+		parsed = null;
+	}
+	if (!response.ok) {
+		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
 	}
-	meta.parsedBody = clientBody;
-	meta.imageCount = clientBody.data.length;
-	meta.imageUsage = geminiImageUsageFromResponse(parsed);
-	return {
-		response: new Response(JSON.stringify(clientBody), {
-			status: 200,
-			headers: { 'Content-Type': 'application/json' },
-		}),
-		usagePromise: Promise.resolve(EMPTY_USAGE),
-		upstreamRequestId,
-		meta,
-	};
+	return convertedResponse(route, parsed, edit.output_format, upstreamRequestId, meta);
 }

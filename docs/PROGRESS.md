@@ -2,6 +2,36 @@
 
 [项目入口](PRODUCT.md) · [工作区与分支](UPSTREAM.md) · [路线图](ROADMAP.md) · [上游开发说明](developers/local-development.md)
 
+## 2026-12-24 图片协议转换增量复验（C2、R4、A32–A34）
+
+在 `v2/develop` 的 `a3c4209d` 干净检出上安装依赖并应用本轮改动。环境为 Debian 12、Node.js 24.24.0、npm 11.21.3、Git 2.39.5。临时 PostgreSQL 16.16 仅监听回环端口 `43013`，首次迁移执行 44 项、跳过 0 项，测试后已停机。
+
+| 验证项 | 实测结果 |
+|---|---|
+| 真实代理入口 | `moonlight-image.integration.test.ts` 共 19 项通过（含外层测试）。使用隔离库和本地 HTTP 模拟上游，核对双向文生图、单参考图编辑、原生 Gemini JSON 和 SSE 事件顺序、OpenAI 生成和 JSON、表单编辑的模型、遮罩及返回格式 |
+| R4 选路 | 同资源四种开关组合均直达。关闭转换且仅有异协议端点时零出站。关闭同协议优先后按资源优先级选择。两项开启且原生端点依次返回 503 时，Gemini 按 B → C → A、OpenAI 按 A → C → B 尝试 |
+| 转换预检 | 排除多轮、模型回复、带状态的片段、多候选、多图、遮罩、透明背景和无法保留的尺寸、输出或流式要求。无兼容路径时核对 400、模拟上游零请求、测试用户周期和钱包支出为零。有可用备选时核对实际出站路径 |
+| 工程检查 | 全仓 `typecheck` 含管理端通过。core 711 项、proxy 822 项（含上述图片用例）通过，均为 0 失败、0 跳过。依次构建 core、proxy 后 `verify:proxy-bundle` 通过。文档测试使用 `OCTAFUSE_WEBSITE_ROOT=/tmp/octafuse-website`（`c65a788`），4 项通过 |
+
+跨协议仅支持非流式单图。显式尺寸按 1K 的 1:1、3:2、2:3 映射。OpenAI Images 入口当前只处理 JSON 响应，要求流式或分段出图时在出站前拒绝。模拟验证覆盖协议字段和返回结构，真实成图像素、付费上游、生产环境、断流结算及独立计费联调待验收。
+
+## 2026-12-24 MoonLight 协议转换与 R4 默认值复验
+
+本轮完成来源切片合并、六向文本协议转换、图片双向文生图与参考图编辑、A27/A34 真实入口测试，以及 R4 新建分组默认值修正。主工作树原有的文档、后台与 billing 未提交改动保持原样。
+
+| 项目 | 实测结果 |
+|---|---|
+| 环境 | Debian 12 容器，Node.js 24.22.3、npm 11.21.3、Git 2.39.5，8 个逻辑核、8.7 GiB 内存；用户态 PostgreSQL 16.16（`127.0.0.1:55432` 临时集群）；官网目录模板克隆到 `/tmp/octafuse-website`（`c65a788`）并设置 `OCTAFUSE_WEBSITE_ROOT` |
+| 提交 | 来源切片 `bea02dc2`；合并提交 `1035e5b3`（`v2/develop`）；实现提交 `983ddda0`、`56576a4c`、`4cc56a34`；R4 默认值增量提交 `9287ce6d` |
+| R4 默认值 | `0042` 与 `validateMoonlightGatewayGroupInput` 新建默认均为 `allow_protocol_conversion=true`；显式 `false` 的校验与入库保持 `false`；新增 `0044` 仅执行 `SET DEFAULT TRUE`，不回写既有分组 |
+| 旧库升级 | 临时库先执行 43 个迁移并模拟旧默认 `false`，写入 `legacy-default-false` 与 `legacy-explicit-false`；执行 `0044` 后列默认变为 `true`，两条既有记录仍为 `false`，新建未指定记录为 `true` |
+| 干净 HEAD | 在 `/tmp/moonlight-clean-verify2` 检出 `9287ce6d`，`npm ci` 后在全新库执行 44 个迁移；`typecheck`、core 711 项、proxy 810 项（含 23 项真实代理入口 Postgres 集成测试，0 skipped）、core/proxy 构建、`verify:proxy-bundle`、`test:docs`（4 项）全部通过 |
+| 收尾 | 临时验证数据库、隔离 worktree 与 PostgreSQL 实例已停止或移除；生产库与付费上游未触碰 |
+
+已通过范围：六向文本 JSON/SSE/工具、并行工具与下一轮；OpenAI Images 与 Gemini 非流式文生图及单参考图编辑双向；遮罩、多输出、多参考图、透明背景、流式与不支持尺寸在出站前返回 400。
+
+待验收项：真实部署旧库升级演练与备份恢复；管理端分组创建界面默认值与显式关闭的交互；多轮图片编辑状态、Mask、多输出/多参考图、透明背景、流式图片转换；PRD A32–A36 的计费/成本/断流全量联调；生产镜像与真实上游付费请求。
+
 ## 2026-12-17 本地基线
 
 本机固定 OctaFuse `v2.23.0`，开发分支 `v2/develop`。初始化覆盖工程、文档与原版运行验证。待开展的首期任务为 New API 只读发现。

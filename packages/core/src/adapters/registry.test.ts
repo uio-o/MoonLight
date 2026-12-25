@@ -63,12 +63,21 @@ describe('adapter registry', () => {
 			'minimax-image',
 			'volcengine-image',
 			'gemini-image',
+			'gemini-to-openai-images',
+			'gemini-image-edit',
+			'gemini-to-openai-image-edits',
 			'elevenlabs-tts',
 			'elevenlabs-asr-file',
 			'xai-image',
 			'xai-image-edit',
 			'minimax-image-generation',
 			'minimax-image-edit',
+			'openai-chat-to-responses',
+			'openai-responses-to-chat',
+			'messages-chat-bridge',
+			'openai-chat-to-messages',
+			'openai-responses-to-messages',
+			'messages-to-responses',
 		]);
 	});
 
@@ -122,7 +131,61 @@ describe('adapter registry', () => {
 			upstreamProtocol: 'minimax',
 			upstreamOperation: 'audio.transcriptions',
 		});
-		assert.equal(listConversionAdapters().length, 24);
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['openai-chat-to-responses'], {
+			requestProtocol: 'openai',
+			requestOperation: 'chat',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'responses',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['openai-responses-to-chat'], {
+			requestProtocol: 'openai',
+			requestOperation: 'responses',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'chat',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['messages-chat-bridge'], {
+			requestProtocol: 'anthropic',
+			requestOperation: 'messages',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'chat',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['openai-chat-to-messages'], {
+			requestProtocol: 'openai',
+			requestOperation: 'chat',
+			upstreamProtocol: 'anthropic',
+			upstreamOperation: 'messages',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['openai-responses-to-messages'], {
+			requestProtocol: 'openai',
+			requestOperation: 'responses',
+			upstreamProtocol: 'anthropic',
+			upstreamOperation: 'messages',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['messages-to-responses'], {
+			requestProtocol: 'anthropic',
+			requestOperation: 'messages',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'responses',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['gemini-to-openai-images'], {
+			requestProtocol: 'gemini',
+			requestOperation: 'models.generate',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'images.generations',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['gemini-image-edit'], {
+			requestProtocol: 'openai',
+			requestOperation: 'images.edits',
+			upstreamProtocol: 'gemini',
+			upstreamOperation: 'models.generate',
+		});
+		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['gemini-to-openai-image-edits'], {
+			requestProtocol: 'gemini',
+			requestOperation: 'models.generate',
+			upstreamProtocol: 'openai',
+			upstreamOperation: 'images.edits',
+		});
+		assert.equal(listConversionAdapters().length, 33);
 		assert.deepEqual(ROUTE_ADAPTER_MAPPINGS['dashscope-tts-qwen-audio'], {
 			requestProtocol: 'openai',
 			requestOperation: 'audio.speech',

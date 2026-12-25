@@ -16,6 +16,7 @@ import { GatewayErrorCode } from '../../services/gateway-error-codes';
 import { gatewayErrorJson } from '../../services/gateway-error-response';
 import { runProxyPipeline, type AuthedEnv } from '../../services/proxy-pipeline';
 import { forwardGeminiImageGeneration, geminiPathUsesImagePassthrough } from './gemini-image-generation';
+import { resolveMoonlightRouteSurface } from '../../services/moonlight-route-surface';
 
 export type GeminiAction = 'generateContent' | 'streamGenerateContent';
 
@@ -187,9 +188,26 @@ geminiRoutes.post('/models/:modelAction', async (c) => {
 	}
 	const parsedAction = parseGeminiAction(c.req.param('modelAction') ?? '');
 	if (parsedAction) {
-		const preview = await resolveModelRouting(c.get('repositories'), parsedAction.modelId);
+		const repos = c.get('repositories');
+		const moonlight = await resolveMoonlightRouteSurface(repos, {
+			apiKey: c.get('apiKey'),
+			rawModelId: parsedAction.modelId,
+			requestProtocol: 'gemini',
+			requestOperation: GEMINI_GENERATE_OPERATION,
+			requestKind: 'image',
+		});
+		if (moonlight.kind === 'resolved' && geminiPathUsesImagePassthrough(moonlight.model)) {
+			return forwardGeminiImageGeneration(
+				c,
+				{ model: moonlight.model, baseModelId: moonlight.baseModelId, explicitGroup: null },
+				parsedAction.action,
+				parsedAction.modelId,
+				moonlight
+			);
+		}
+		const preview = await resolveModelRouting(repos, parsedAction.modelId);
 		if (preview && geminiPathUsesImagePassthrough(preview.model)) {
-			return forwardGeminiImageGeneration(c, preview, parsedAction.action);
+			return forwardGeminiImageGeneration(c, preview, parsedAction.action, parsedAction.modelId);
 		}
 	}
 	return runProxyPipeline<GeminiPipelineBody>(c, {

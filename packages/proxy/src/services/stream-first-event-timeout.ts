@@ -9,6 +9,43 @@ import {
 } from './egress/stream-idle-timeout';
 import { UpstreamClientAbortError } from './egress/upstream-fetch-timeout';
 
+export type TextSseProtocol = 'chat' | 'responses' | 'messages';
+
+function businessEventScanner(protocol: TextSseProtocol) {
+	const decoder = new TextDecoder();
+	let pending = '';
+	return {
+		feed(chunk: Uint8Array): boolean {
+			pending += decoder.decode(chunk, { stream: true });
+			const frames = pending.split(/\r?\n\r?\n/);
+			pending = frames.pop() ?? '';
+			for (const frame of frames) {
+				const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+					.map((line) => line.slice(5).trimStart()).join('\n');
+				if (data === '[DONE]') return true;
+				if (!data) continue;
+				try {
+					const event = JSON.parse(data);
+					if (event.error) return true;
+					if (protocol === 'chat') {
+						if (event.usage || event.choices?.some((choice: { delta?: Record<string, unknown>; finish_reason?: string }) =>
+							choice.finish_reason || Object.entries(choice.delta ?? {}).some(([key, value]) => key !== 'role' && Boolean(value)))) return true;
+					} else if (protocol === 'responses') {
+						if (event.type?.endsWith('.delta') || event.item?.type === 'function_call' ||
+							['response.completed', 'response.incomplete', 'response.failed', 'error'].includes(event.type)) return true;
+					} else if (['content_block_delta', 'message_delta', 'message_stop', 'error'].includes(event.type) ||
+						(event.type === 'content_block_start' && (event.content_block?.text || event.content_block?.type !== 'text'))) {
+						return true;
+					}
+				} catch {
+					// Invalid frames are not business events.
+				}
+			}
+			return false;
+		},
+	};
+}
+
 export type FirstEventTimeoutOptions = {
 	/** 收到 2xx 后等待首个带内容的 SSE 事件的上限；未设或 ≤0 则不预读。超时返回 524 供 failover。 */
 	firstEventTimeoutMs?: number;
@@ -33,12 +70,13 @@ export async function peekResponseFirstEvent(
 	response: Response,
 	timeoutMs: number,
 	logLabel: string,
-	requestSignal?: AbortSignal
+	requestSignal?: AbortSignal,
+	protocol?: TextSseProtocol
 ): Promise<{ timedOut: boolean; response: Response }> {
 	if (timeoutMs <= 0 || !response.body) {
 		return { timedOut: false, response };
 	}
-	const peeked = await peekFirstStreamChunk(response.body, timeoutMs, requestSignal);
+	const peeked = await peekFirstStreamChunk(response.body, timeoutMs, requestSignal, protocol);
 	if (peeked.timedOut) {
 		console.warn(`[Gateway Proxy] first SSE event timeout ${logLabel} timeoutMs=${timeoutMs}`);
 		return { timedOut: true, response: firstEventTimeoutErrorResponse(timeoutMs) };
@@ -63,13 +101,14 @@ export async function peekResponseFirstEvent(
 export async function peekFirstStreamChunk(
 	body: ReadableStream<Uint8Array>,
 	timeoutMs: number,
-	requestSignal?: AbortSignal
+	requestSignal?: AbortSignal,
+	protocol?: TextSseProtocol
 ): Promise<
 	| { timedOut: true }
 	| { timedOut: false; body: ReadableStream<Uint8Array> }
 > {
 	const reader = body.getReader();
-	const scanner = createSseProgressScanner();
+	const scanner = protocol ? businessEventScanner(protocol) : createSseProgressScanner();
 	const buffered: Uint8Array[] = [];
 	const deadline = Date.now() + timeoutMs;
 	let streamDone = false;
@@ -105,6 +144,7 @@ export async function peekFirstStreamChunk(
 				return { timedOut: true };
 			}
 			if (next.done) {
+				if (protocol) return { timedOut: true };
 				streamDone = true;
 				break;
 			}
@@ -114,6 +154,9 @@ export async function peekFirstStreamChunk(
 				if (scanner.feed(value)) break;
 			}
 		}
+	} catch (error) {
+		if (!protocol || requestSignal?.aborted) throw error;
+		return { timedOut: true };
 	} finally {
 		requestSignal?.removeEventListener('abort', onClientAbort);
 	}
