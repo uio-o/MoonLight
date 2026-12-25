@@ -4,6 +4,8 @@
  * 未传 `kind` 时默认仅返回 LLM（排除文生图 / ASR / TTS / 向量）；文生图见 `POST /v1/images/*`。
  */
 import {
+	BILLING_CURRENCY_KEY,
+	normalizeBillingCurrencyCode,
 	getUserChargedCostFactorMode,
 	lookupUserChargedCostFactor,
 	modelKindMatchesFilter,
@@ -26,6 +28,7 @@ import {
 	parseRouteGroupsJson,
 	parseTags,
 } from '../../lib/model-list-parse';
+import { listMoonlightModels } from '../../services/moonlight-route-surface';
 import { collectInboundSurfaces, type InboundSurface } from '../../services/inbound-surfaces';
 import { buildModelDisplayDiscounts, loadPublicModelListContext } from '../../services/public-models';
 
@@ -113,12 +116,42 @@ function displayCompatPricesFromProfile(profile: ParsedPricingProfile | null): {
 modelsRoutes.get('/', async (c) => {
 	const repos = c.get('repositories');
 	const apiKey = c.get('apiKey');
-	const { models, routesByModel, timezone, billingCurrency } = await loadPublicModelListContext(repos);
-	const allowedRouteGroups = parseModelsRouteGroupsQuery(c.req.query('route_groups'));
 	const kind = parseModelsKindQuery(c.req.query('kind'));
+	const groupsQuery = c.req.query('route_groups');
+	const allowedRouteGroups = parseModelsRouteGroupsQuery(groupsQuery);
+	const moonlight = await listMoonlightModels(repos, apiKey.keyId, kind);
+	if (moonlight !== null) {
+		const data: ModelResponse[] = [];
+		for (const model of moonlight) {
+			if (groupsQuery?.trim() && !filterRouteGroupsByAllowlist([model.group], allowedRouteGroups).length) continue;
+			const profile = parsePricingProfile(model.profile ?? undefined);
+			data.push({
+				id: model.name,
+				object: 'model',
+				owned_by: 'moonlight',
+				model_info: {
+					display_name: model.name,
+					vendor: 'moonlight',
+					tags: [],
+					route_groups: [model.group],
+					context_window: null,
+					max_tokens: null,
+					pricing_profile: profile,
+					...displayCompatPricesFromProfile(profile),
+					input_modalities: null,
+					output_modalities: null,
+					released_at: null,
+					inbound: model.inbound,
+				},
+			});
+		}
+		const currency = await repos.systemConfig.getConfig(BILLING_CURRENCY_KEY);
+		return c.json({ data, object: 'list', billing_currency: normalizeBillingCurrencyCode(currency) });
+	}
+
+	const { models, routesByModel, timezone, billingCurrency } = await loadPublicModelListContext(repos);
 	const userChargedFactorMode = await getUserChargedCostFactorMode(repos);
 	const userFactors = parseUserChargedCostFactors(apiKey.chargedCostFactors);
-
 	const list: ModelResponse[] = [];
 	for (const m of models) {
 		const kindFields = {

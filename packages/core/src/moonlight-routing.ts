@@ -162,7 +162,11 @@ export function validateMoonlightGatewayGroupInput(
 	if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120) {
 		return { ok: false, message: 'name must contain 1 to 120 characters' };
 	}
-	const strategy = input.selection_strategy ?? 'priority';
+	const fields = ['name', 'description', 'enabled', 'selection_strategy', 'prefer_request_protocol', 'allow_protocol_conversion'];
+	if (Object.keys(input).some(key => !fields.includes(key))) {
+		return { ok: false, message: 'Unknown group field' };
+	}
+	const strategy = input.selection_strategy === undefined ? 'priority' : input.selection_strategy;
 	if (strategy !== 'priority' && strategy !== 'weighted' && strategy !== 'sticky_priority') {
 		return { ok: false, message: 'selection_strategy is invalid' };
 	}

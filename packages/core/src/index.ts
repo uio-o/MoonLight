@@ -29,6 +29,7 @@ export {
 	type AdapterPresetIntent,
 } from './adapters/registry';
 export * from './route-topology';
+export * from './moonlight-access';
 export * from './realtime-protocol';
 export * from './route-custom-params';
 export * from './upstream-extra-fields';

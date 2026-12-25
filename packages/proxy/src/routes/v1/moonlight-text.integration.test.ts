@@ -303,6 +303,66 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		assert.equal(rows.length, 1);
 		return { ...rows[0] };
 	}
+	async function listed(query = '', credential = keyId) {
+		const result = await app.request('/v1/models' + query, { headers: { Authorization: 'Bearer ' + credential } });
+		assert.equal(result.status, 200);
+		const { data } = await result.json();
+		return data.map((entry: { id: string }) => entry.id);
+	}
+
+	await t.test('A12/A19: standalone name, group filtering, empty route and key restrictions match dispatch', async () => {
+		await reset();
+		const before = await balance();
+		const target = await resource(['chat', 'responses'], 10);
+		assert.deepEqual(await listed(), [model]);
+		assert.deepEqual(await listed('?route_groups=' + group), [model]);
+		assert.deepEqual(await listed('?route_groups=other'), []);
+		assert.deepEqual(await listed('?kind=image'), []);
+		const legacy = prefix + '-legacy';
+		await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id) VALUES (${legacy}, ${legacy}, ${user})`;
+		assert.ok(!(await listed('', legacy)).includes(model));
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_access_mode = 'allowlist' WHERE id = ${keyId}`;
+		assert.deepEqual(await listed(), []);
+		for (const alias of [model, modelId, model + ':other']) {
+			const denied = await send('messages', { model: alias });
+			assert.equal(denied.response.status, alias.endsWith(':other') ? 404 : 403);
+			await denied.accounted();
+		}
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_ids = ${JSON.stringify([modelId])}::text::jsonb WHERE id = ${keyId}`;
+		assert.deepEqual(await listed(), [model]);
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_access_mode = 'denylist' WHERE id = ${keyId}`;
+		assert.deepEqual(await listed(), []);
+		assert.equal((await send('responses')).response.status, 403);
+		const audio = await app.request('/v1/audio/speech', { method: 'POST', headers, body: JSON.stringify({ model }) });
+		assert.equal(audio.status, 403);
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_ids = '[]' WHERE id = ${keyId}`;
+		assert.deepEqual(await listed(), [model]);
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET enabled = false WHERE id = ${group}`;
+		assert.deepEqual(await listed(), []);
+		assert.equal((await send('chat')).response.status, 403);
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET enabled = true, break_even_enabled = true WHERE id = ${group}`;
+		assert.deepEqual(await listed(), [model]);
+		await price(target.id, 1, null);
+		assert.deepEqual(await listed(), []);
+		await price(target.id, 0.3);
+		await sql`UPDATE octafuse_gateway.moonlight_supplier_accounts SET status = 'disabled' WHERE id = ${target.id}`;
+		assert.deepEqual(await listed(), []);
+		await sql`DELETE FROM octafuse_gateway.moonlight_resources WHERE id = ${target.id}`;
+		assert.deepEqual(await listed(), []);
+		assert.equal((await send('chat')).response.status, 404);
+		assert.equal(calls.length, 0);
+		assert.deepEqual(await balance(), before);
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET break_even_enabled = false WHERE id = ${group}`;
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_access_mode = 'all' WHERE id = ${keyId}`;
+		const replacement = await resource(['chat'], 10);
+		assert.deepEqual(await listed(), [model]);
+		replies.set(replacement.path('chat'), res => json(res, chatCompletion));
+		const allowed = await send('chat');
+		assert.equal(allowed.response.status, 200);
+		await allowed.accounted();
+		assert.deepEqual(calls.map(call => call.path), [replacement.path('chat')]);
+	});
+
 	const native = {
 		chat: { completion: chatCompletion, frames: chatFrames, extra: { logprobs: true } },
 		responses: { completion: responseCompletion, frames: responsesFrames, extra: { store: true } },
@@ -954,6 +1014,7 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${replacementGroup})`;
 		const [key] = await sql`SELECT moonlight_group_id FROM octafuse_gateway.api_keys WHERE id = ${keyId}`;
 		assert.equal(key.moonlight_group_id, null);
+		assert.deepEqual(await listed('?kind=all'), []);
 		json(upstreamResponse, chatCompletion);
 		const result = await pending;
 		assert.equal(result.response.status, 200);

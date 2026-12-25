@@ -229,6 +229,27 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		return answer;
 	}
 
+	await t.test('K3: filter image listings and reject denied Gemini and OpenAI requests before dispatch', async () => {
+		await reset();
+		await resource('both', 'image');
+		const list = async (query: string) => {
+			const response = await app.request('/v1/models' + query, { headers });
+			assert.equal(response.status, 200);
+			return (await response.json()).data;
+		};
+		assert.deepEqual(await list(''), []);
+		const [entry] = await list('?kind=image');
+		assert.equal(entry.id, model);
+		assert.deepEqual(entry.model_info.inbound.map((item: { operation: string }) => item.operation).sort(),
+			['images.edits', 'images.generations', 'models.generate']);
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_access_mode = 'allowlist' WHERE id = ${keyId}`;
+		assert.deepEqual(await list('?kind=all'), []);
+		assert.equal((await send(geminiPath, generate)).response.status, 403);
+		assert.equal((await send(generationPath, openai)).response.status, 403);
+		assert.equal(calls.length, 0);
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_access_mode = 'all' WHERE id = ${keyId}`;
+	});
+
 	await t.test('OpenAI Images generations → Gemini real conversion and response restore', async () => {
 		await reset();
 		const target = await resource('gemini', 'gemini-image-model');
