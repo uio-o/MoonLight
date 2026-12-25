@@ -6,11 +6,14 @@ import { fileURLToPath } from 'node:url';
 import {
 	ETL_D1_ONLY_EXCLUDED_TABLES,
 	ETL_EXCLUDED_TABLES,
+	ETL_POSTGRES_ONLY_PRESERVED_TABLES,
+	ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER,
 	ETL_TABLE_ORDER,
 	ETL_TABLES,
 	GATEWAY_POSTGRES_SEARCH_PATH,
 	MIGRATION_META_TABLES,
 	TABLE_CONFLICT_KEYS,
+	assertNoPreservedPostgresDataBeforeCleanup,
 	getEtlTableSpec,
 	parseKinds,
 } from './migration-tables';
@@ -79,6 +82,7 @@ describe('D1 → Postgres ETL 表注册表', () => {
 		const registered = new Set<string>([
 			...ETL_TABLE_ORDER,
 			...Object.keys(ETL_EXCLUDED_TABLES).filter((table) => engine === 'd1' || !ETL_D1_ONLY_EXCLUDED_TABLES.includes(table)),
+			...(engine === 'postgres' ? ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER : []),
 		]);
 		const schema = replayMigrations(join(CORE, `migrations-${engine}`));
 
@@ -117,6 +121,23 @@ describe('D1 → Postgres ETL 表注册表', () => {
 		assert.deepEqual(violations, []);
 	});
 
+	it('MoonLight PostgreSQL-only 表按外键顺序登记并保留', () => {
+		const { references } = replayMigrations(join(CORE, 'migrations-postgres'));
+		const position = new Map(ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER.map((name, index) => [name, index]));
+		for (const [child, parents] of references) {
+			const childPosition = position.get(child as never);
+			if (childPosition === undefined) continue;
+			for (const parent of parents) {
+				const parentPosition = position.get(parent as never);
+				if (parentPosition !== undefined) {
+					assert.ok(parentPosition < childPosition, `${child} 引用 ${parent}，保留注册顺序必须先列父表`);
+				}
+			}
+		}
+		assert.ok(ETL_POSTGRES_ONLY_PRESERVED_TABLES.moonlight_gateway_groups);
+		assert.ok(references.get('api_keys')?.has('moonlight_gateway_groups'));
+	});
+
 	it('不会引用一张既不迁移也未排除的表', () => {
 		const { references } = replayMigrations(join(CORE, 'migrations-postgres'));
 		const orphans: string[] = [];
@@ -125,7 +146,7 @@ describe('D1 → Postgres ETL 表注册表', () => {
 				continue;
 			}
 			for (const parent of parents) {
-				if (!ETL_TABLE_ORDER.includes(parent as never)) {
+				if (!ETL_TABLE_ORDER.includes(parent as never) && !(parent in ETL_POSTGRES_ONLY_PRESERVED_TABLES)) {
 					orphans.push(`${child} → ${parent}`);
 				}
 			}
@@ -135,9 +156,25 @@ describe('D1 → Postgres ETL 表注册表', () => {
 
 	it('表名无重复，且排除表与迁移表不重叠', () => {
 		assert.equal(new Set(ETL_TABLE_ORDER).size, ETL_TABLE_ORDER.length);
+		assert.equal(new Set(ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER).size, ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER.length);
 		for (const excluded of Object.keys(ETL_EXCLUDED_TABLES)) {
 			assert.ok(!ETL_TABLE_ORDER.includes(excluded as never), `${excluded} 同时出现在迁移与排除列表`);
 		}
+		for (const preserved of ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER) {
+			assert.ok(!ETL_TABLE_ORDER.includes(preserved as never), `${preserved} 同时出现在迁移与保留列表`);
+		}
+	});
+
+	it('truncate / prune 不得级联清除 PostgreSQL-only MoonLight 数据', () => {
+		assert.doesNotThrow(() => assertNoPreservedPostgresDataBeforeCleanup('truncate', []));
+		assert.throws(
+			() => assertNoPreservedPostgresDataBeforeCleanup('truncate', ['moonlight_settlements']),
+			/Refusing --truncate: PostgreSQL-only MoonLight data exists in moonlight_settlements/
+		);
+		assert.throws(
+			() => assertNoPreservedPostgresDataBeforeCleanup('prune', ['moonlight_resources']),
+			/Refusing --prune: PostgreSQL-only MoonLight data exists in moonlight_resources/
+		);
 	});
 
 	it('冲突键与 Postgres 主键一致', () => {

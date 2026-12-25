@@ -24,6 +24,7 @@ import {
 	buildRoutesByModel,
 	compareRoutesWithinPriorityLayer,
 	compatibleAdaptersForRoute,
+	filterAdapterOptionsForModel,
 	alignRouteFormAdapter,
 	listAdapterOptionsForModel,
 	factorChipClassForValue,
@@ -653,12 +654,7 @@ describe('route form capability filters', () => {
 		listed: ReturnType<typeof listAdapterOptionsForModel>,
 		providerModelName = 'named',
 	): string[] {
-		return listed.options
-			.filter((option) => {
-				if (!option.available) return false;
-				if (!providerModelName.trim() || listed.modelUnrecognized) return true;
-				return option.modelMatch !== 'mismatch';
-			})
+		return filterAdapterOptionsForModel(listed.options, providerModelName, listed.modelUnrecognized)
 			.map((option) => option.descriptor.optionKey)
 			.sort();
 	}
@@ -875,6 +871,11 @@ describe('route form capability filters', () => {
 			'xai-image',
 			'xai-image-edit',
 		]);
+		const xaiGenerationProvider = provider({
+			openai: { endpoints: { 'images.generations': 'https://api.x.ai/v1/images/generations' } },
+		});
+		const generationOnly = listAdapterOptionsForModel(xaiModel, xaiGenerationProvider, 'grok-imagine-image-2.0');
+		assert.deepEqual(visibleAdapterKeys(generationOnly, 'grok-imagine-image-2.0'), ['xai-image']);
 		const xaiAligned = alignRouteFormAdapter(
 			{
 				...EMPTY_ROUTE_FORM,

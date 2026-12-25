@@ -148,7 +148,7 @@ curl -fsS https://<新环境 Proxy>/v1/models -H 'Authorization: Bearer sk-…'
 
 **后台登录会话不迁移。** `admin_sessions` 被明确排除，切换后管理员需要重新登录。
 
-**`--truncate` 只用于第一次预热。** 它会清空目标库全部 ETL 表（含日志），不能与 `--tables`、`--kind`、`--since`、`--prune`、`--check` 同用。
+**`--truncate` 只用于第一次预热。** 它会清空目标库全部 ETL 表（含日志），不能与 `--tables`、`--kind`、`--since`、`--prune`、`--check` 同用。MoonLight PostgreSQL-only 表没有 D1 来源，按父表到子表顺序保留；`--truncate` / `--prune` 检测到这些表或 API Key 扩展设置已有数据时会停止，避免外键级联清除。需要重置时先用 `pg_dump --data-only --schema=octafuse_gateway` 导出数据，再按外键逆序清理并重新开始。
 
 **`--check` 为什么可靠。** 它把 D1 的每一行交给 Postgres 比对（同一条 upsert 语句，加上"内容不同才命中"的条件），在一个事务里统计后**统一回滚**。比较由 Postgres 按目标列类型完成，所以 `0.1` 与 `0.100000`、`2026-08-10 15:43:50` 与 `timestamptz` 这类写法差异不会被误报。整个检查放在同一个事务里，新建的父表行对后面的子表可见，不会出现外键误报。
 

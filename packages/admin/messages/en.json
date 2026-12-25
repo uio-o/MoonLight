@@ -1669,6 +1669,7 @@
 				"elevenlabs-tts": "ElevenLabs speech",
 				"volcengine-image": "Volcengine Seedream images",
 				"gemini-image": "Gemini official images",
+				"gemini-image-edit": "Gemini image edits",
 				"xai-image": "xAI Grok Imagine images",
 				"xai-image-edit": "xAI Grok Imagine image edits",
 				"minimax-image-generation": "MiniMax image generation",
@@ -1850,6 +1851,42 @@
 						"Other Gemini native parameters (such as generationConfig.imageConfig, thinkingConfig, and tools) can be passed via extra_body and are deep-merged. Billing uses image and text output tokens. JSON only; use the Gemini native passthrough for streaming or full native parameters."
 					]
 				},
+				"gemini-image-edit": {
+					"purpose": "OpenAI SDK calls POST /v1/images/edits (multipart uploads or JSON reference images). The gateway converts the prompt and reference images to Gemini generateContent.",
+					"mapping": [
+						"The prompt and data-URL reference images become parts in one Gemini user message. n must be 1.",
+						"size maps to the nearest imageConfig.aspectRatio and a 1K / 2K / 4K / 8K imageSize tier. response_format accepts only b64_json.",
+						"mask, background, quality, and output_format have no supported Gemini equivalent and are not forwarded. JSON only. Use Gemini native passthrough for streaming or full native parameters."
+					]
+				},
+				"openai-chat-to-responses": {
+					"purpose": "Converts OpenAI Chat Completions requests into Responses requests when the provider exposes only a Responses endpoint.",
+					"mapping": [
+						"messages, tools, tool choice, response format, token limits, and streaming are mapped to Responses fields.",
+						"Only one choice is supported. Unsupported fields return an error before sending the upstream request."
+					]
+				},
+				"openai-responses-to-chat": {
+					"purpose": "Converts OpenAI Responses requests into Chat Completions requests when the provider exposes only a Chat endpoint.",
+					"mapping": [
+						"Instructions and input messages, function calls, tools, tool choice, text format, and output-token limits are mapped to Chat fields.",
+						"Stateful Responses options and unsupported content items return an error before the upstream request."
+					]
+				},
+				"openai-chat-to-messages": {
+					"purpose": "Converts OpenAI Chat Completions requests into Anthropic Messages requests when the provider exposes only a Messages endpoint.",
+					"mapping": [
+						"System and developer messages become system text. User and assistant content, tool calls, tools, token limits, stop sequences, and streaming are mapped.",
+						"Only one choice is supported. Unsupported fields return an error before sending the upstream request."
+					]
+				},
+				"openai-responses-to-messages": {
+					"purpose": "Converts OpenAI Responses requests to Chat Completions, then to Anthropic Messages, for providers with only a Messages endpoint.",
+					"mapping": [
+						"Text input, function calls, tools, tool choice, and output-token limits are mapped through Chat fields to Messages.",
+						"Responses stateful options, unsupported content items, and unsupported Messages features return an error before the upstream request."
+					]
+				},
 				"xai-image": {
 					"purpose": "OpenAI SDK calls POST /v1/images/generations. The gateway converts standard parameters to xAI Grok Imagine dialect before calling /v1/images/generations.",
 					"mapping": [
@@ -1935,7 +1972,20 @@
 				"response_format_flac": "FLAC audio (response_format)",
 				"instructions": "instructions",
 				"openai_speed_range": "speed outside 0.5–2",
-				"quality": "quality"
+				"quality": "quality",
+				"mask": "mask",
+				"output_format": "output_format",
+				"response_format": "response_format",
+				"logit_bias": "logit_bias",
+				"audio_modality": "audio input or output",
+				"prediction": "prediction",
+				"n": "multiple choices",
+				"reasoning_items": "reasoning items",
+				"previous_response_id": "previous_response_id state",
+				"store": "stored Responses object",
+				"truncation": "truncation mode",
+				"text_verbosity": "text verbosity",
+				"image_detail": "image detail"
 			},
 			"noCompatibleAdapter": "No compatible adapter",
 			"adapterFirstHint": "Choose a compatible adapter for this provider. Public and upstream protocol fields are filled from the registry.",

@@ -125,6 +125,41 @@ export type EtlTableName = (typeof ETL_TABLES)[number]['name'];
 /** 仅存在于 D1 的运行时协调表，Postgres 使用事务锁，无需迁移。 */
 export const ETL_D1_ONLY_EXCLUDED_TABLES: readonly string[] = ['admin_rbac_revision'];
 
+/**
+ * PostgreSQL-only MoonLight state has no D1 source and must stay in the target database.
+ * Listed parent-first so dependency-aware exports can use this order and cleanup can reverse it.
+ */
+export const ETL_POSTGRES_ONLY_PRESERVED_TABLES = {
+	moonlight_supplier_accounts: '供应商账号与发现状态仅在 PostgreSQL 维护；引用 providers。',
+	moonlight_upstream_groups: '上游分组仅在 PostgreSQL 维护；依赖 moonlight_supplier_accounts。',
+	moonlight_resources: '资源及凭证引用仅在 PostgreSQL 维护；依赖供应商账号和上游分组。',
+	moonlight_gateway_models: 'MoonLight 网关模型目录仅在 PostgreSQL 维护。',
+	moonlight_resource_model_mappings: '资源模型映射仅在 PostgreSQL 维护；依赖资源和网关模型。',
+	moonlight_gateway_groups: '网关分组仅在 PostgreSQL 维护，并被 api_keys.moonlight_group_id 引用。',
+	moonlight_gateway_group_resources: '分组资源关系仅在 PostgreSQL 维护；依赖网关分组和资源。',
+	moonlight_user_group_authorizations: '用户分组授权仅在 PostgreSQL 维护；依赖 users 和网关分组。',
+	moonlight_settlements: '请求结算仅在 PostgreSQL 维护；依赖请求日志、用户、密钥和网关分组。',
+	moonlight_cash_ledger: '现金收退款流水仅在 PostgreSQL 维护；依赖用户和结算。',
+	moonlight_admin_audit_logs: 'MoonLight 管理审计日志仅在 PostgreSQL 维护。',
+} as const;
+
+/** 注册表顺序为安全导出顺序；依赖清理必须按其逆序处理。 */
+export const ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER = Object.keys(
+	ETL_POSTGRES_ONLY_PRESERVED_TABLES
+) as (keyof typeof ETL_POSTGRES_ONLY_PRESERVED_TABLES)[];
+
+/** 供 ETL 清理守卫使用；只允许在这些目标表均为空时运行 truncate 或 prune。 */
+export function assertNoPreservedPostgresDataBeforeCleanup(
+	operation: 'truncate' | 'prune',
+	populatedTables: readonly string[],
+): void {
+	if (populatedTables.length === 0) return;
+	throw new Error(
+		`Refusing --${operation}: PostgreSQL-only MoonLight data exists in ${populatedTables.join(', ')}. ` +
+			'Export the affected schema with pg_dump before an intentional reset, then clear dependent rows in reverse foreign-key order.'
+	);
+}
+
 /** 明确不迁移的表及原因。 */
 export const ETL_EXCLUDED_TABLES: Readonly<Record<string, string>> = {
 	admin_sessions: '后台登录会话，到新环境让管理员重新登录即可',

@@ -1669,6 +1669,7 @@
 				"elevenlabs-tts": "ElevenLabs 语音合成",
 				"volcengine-image": "火山方舟 Seedream 生图",
 				"gemini-image": "Gemini 官方生图",
+				"gemini-image-edit": "Gemini 图像编辑",
 				"xai-image": "xAI Grok Imagine 生图",
 				"xai-image-edit": "xAI Grok Imagine 图像编辑",
 				"minimax-image-generation": "MiniMax 生图",
@@ -1850,6 +1851,42 @@
 						"其它 Gemini 原生参数（如 generationConfig.imageConfig、thinkingConfig、tools 等）通过 extra_body 传入并深度合并。按图片输出与文本输出 token 计费。只返回 JSON，要流式或全量原生参数请改走 Gemini 原生透传。"
 					]
 				},
+				"gemini-image-edit": {
+					"purpose": "OpenAI SDK 调用 POST /v1/images/edits（multipart 上传或 JSON 参考图），网关将提示词和参考图转换为 Gemini generateContent。",
+					"mapping": [
+						"提示词与 data URL 参考图会组成一条 Gemini user 消息的 parts。n 必须为 1。",
+						"size 换算为最接近的 imageConfig.aspectRatio 和 1K / 2K / 4K / 8K imageSize 档。response_format 仅支持 b64_json。",
+						"mask、background、quality 和 output_format 没有 Gemini 对应字段，不会转发。仅返回 JSON；流式或完整原生参数请使用 Gemini 原生透传。"
+					]
+				},
+				"openai-chat-to-responses": {
+					"purpose": "当供应商仅配置 Responses 端点时，将 OpenAI Chat Completions 请求转换为 Responses 请求。",
+					"mapping": [
+						"messages、tools、tool choice、response format、Token 上限和流式设置会映射到 Responses 字段。",
+						"仅支持一个 choice。无法表达的字段会在请求上游前报错。"
+					]
+				},
+				"openai-responses-to-chat": {
+					"purpose": "当供应商仅配置 Chat 端点时，将 OpenAI Responses 请求转换为 Chat Completions 请求。",
+					"mapping": [
+						"instructions、input 消息、函数调用、tools、tool choice、文本格式和输出 Token 上限会映射到 Chat 字段。",
+						"Responses 状态选项和不支持的内容项会在请求上游前报错。"
+					]
+				},
+				"openai-chat-to-messages": {
+					"purpose": "当供应商仅配置 Anthropic Messages 端点时，将 OpenAI Chat Completions 请求转换为 Messages 请求。",
+					"mapping": [
+						"system 和 developer 消息变为 system 文本；user、assistant 内容、工具调用、tools、Token 上限、停止序列和流式设置会映射。",
+						"仅支持一个 choice。无法表达的字段会在请求上游前报错。"
+					]
+				},
+				"openai-responses-to-messages": {
+					"purpose": "当供应商仅配置 Anthropic Messages 端点时，先将 OpenAI Responses 转为 Chat Completions，再转为 Messages。",
+					"mapping": [
+						"文本输入、函数调用、tools、tool choice 和输出 Token 上限经 Chat 字段映射为 Messages。",
+						"Responses 状态选项、不支持的内容项及 Messages 不支持的功能会在请求上游前报错。"
+					]
+				},
 				"xai-image": {
 					"purpose": "OpenAI SDK 调 POST /v1/images/generations，网关按 xAI Grok Imagine 规范转换参数并透传到上游 /v1/images/generations。",
 					"mapping": [
@@ -1935,7 +1972,20 @@
 				"response_format_flac": "FLAC 音频（response_format）",
 				"instructions": "instructions",
 				"openai_speed_range": "0.5–2 以外的语速",
-				"quality": "质量档位（quality）"
+				"quality": "质量档位（quality）",
+				"mask": "遮罩（mask）",
+				"output_format": "输出格式（output_format）",
+				"response_format": "response_format",
+				"logit_bias": "logit_bias",
+				"audio_modality": "音频输入或输出",
+				"prediction": "prediction",
+				"n": "多个候选",
+				"reasoning_items": "推理项",
+				"previous_response_id": "previous_response_id 状态",
+				"store": "已存储的 Responses 对象",
+				"truncation": "截断模式",
+				"text_verbosity": "文本详细程度",
+				"image_detail": "图像 detail"
 			},
 			"noCompatibleAdapter": "没有兼容的适配器",
 			"adapterFirstHint": "选择与当前供应商兼容的适配器。对外协议与上游协议字段会由注册表自动填入。",

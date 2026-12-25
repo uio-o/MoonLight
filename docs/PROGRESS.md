@@ -1,5 +1,11 @@
 # MoonLight 2.0 本机进度与复验
 
+## 2026-12-25 mysql2 修复后续失败项
+
+- `scripts/db/lib/migration-tables.test.ts` 的 17 项全部通过。0042/0043 新增的 11 张 MoonLight PostgreSQL-only 表已按父表到子表顺序登记为保留数据，`api_keys.moonlight_group_id → moonlight_gateway_groups` 外键已纳入校验。ETL `--truncate` / `--prune` 在检测到这些表或 API Key 扩展设置时停止，避免清理时级联丢失。
+- Admin 路由适配器过滤改为在供应商模型名命中专用适配器时隐藏无规则的泛型转换项，同时保留当前已选项和未识别名称时的全量候选。`route-utils.test.ts` 85 项全部通过。
+- `en`、`zh`、`ja`、`ko` 补齐 `gemini-image-edit`、四个 OpenAI 文本转换适配器的 purpose/mapping，以及对应 lossiness 文案。
+
 [项目入口](PRODUCT.md) · [工作区与分支](UPSTREAM.md) · [路线图](ROADMAP.md) · [上游开发说明](developers/local-development.md)
 
 ## 2026-12-25 分组计费、故障切换与断流结算复验
