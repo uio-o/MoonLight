@@ -220,7 +220,7 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 			await sql`DELETE FROM octafuse_gateway.user_audit_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${user}`;
-			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${group}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id LIKE ${`${prefix}-%`}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${modelId}`;
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id LIKE ${`${prefix}-%`}`;
 		} finally {
@@ -870,8 +870,8 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		assert.deepEqual(await balance(), [period, 0.6]);
 		const requestLogId = crypto.randomUUID();
 		const snapshot = rows[0].calculation_snapshot;
-		const replay = (groupId: string) => recordUsage(storage.repositories, {
-			requestLogId, api_key_id: keyId, user_id: user, user_email: null,
+		const replay = (groupId: string, logId = requestLogId) => recordUsage(storage.repositories, {
+			requestLogId: logId, api_key_id: keyId, user_id: user, user_email: null,
 			model_id: modelId, provider_id: target.id, request_protocol: 'openai', upstream_protocol: 'openai',
 			usage: snapshot.attempts[0].usage, status: 'success', route_group: group,
 			model_pricing_profile: snapshot.modelProfile, route_price_override_json: JSON.stringify({ charged_factor: 0.8 }),
@@ -880,9 +880,13 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 				trace: { ...JSON.parse(rows[0].route_trace).moonlight, groupId },
 			},
 		});
-		await assert.rejects(replay('missing-group'), (error: any) => error.cause?.code === '23503' || error.code === '23503');
+		await sql`UPDATE octafuse_gateway.users SET wallet_spent = 999999999999.999999 WHERE id = ${user}`;
+		await assert.rejects(replay(group), (error: any) => error.cause?.code === '22003' || error.code === '22003');
 		assert.equal((await sql`SELECT id FROM octafuse_gateway.api_key_request_logs WHERE id = ${requestLogId}`).length, 0);
-		assert.deepEqual(await balance(), [period, 0.6]);
+		assert.equal((await sql`SELECT request_id FROM octafuse_gateway.moonlight_settlements WHERE request_id = ${requestLogId}`).length, 0);
+		assert.equal((await sql`SELECT id FROM octafuse_gateway.user_audit_logs WHERE request_log_id = ${requestLogId}`).length, 0);
+		assert.deepEqual(await balance(), [period, 999999999999.999999]);
+		await sql`UPDATE octafuse_gateway.users SET wallet_spent = 0.6 WHERE id = ${user}`;
 		await Promise.all([replay(group), replay(group), replay(group)]);
 		check(await settlement(requestLogId), 0.3, 0.8);
 		assert.deepEqual(await balance(), [period, 1.4]);
@@ -892,5 +896,90 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		assert.equal(JSON.parse(audits[0].before_user_snapshot).wallet_spent, 0.6);
 		assert.equal(JSON.parse(audits[0].after_user_snapshot).wallet_spent, 1.4);
 		assert.equal((await sql`SELECT * FROM octafuse_gateway.moonlight_cash_ledger WHERE user_id = ${user}`).length, 0);
+
+		const racingGroup = `${prefix}-racing-group`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${racingGroup}, ${racingGroup})`;
+		const userLocked = Promise.withResolvers<void>();
+		const releaseUserLock = Promise.withResolvers<void>();
+		const userLock = sql.begin(async tx => {
+			await tx`SELECT id FROM octafuse_gateway.users WHERE id = ${user} FOR UPDATE`;
+			userLocked.resolve();
+			await releaseUserLock.promise;
+		});
+		await userLocked.promise;
+		const racingRequestId = crypto.randomUUID();
+		const racingSettlement = replay(racingGroup, racingRequestId);
+		async function waitForLockedQuery(checkQuery: () => PromiseLike<Array<{ waiting: number | string }>>) {
+			for (let attempt = 0; attempt < 200; attempt += 1) {
+				const rows = await checkQuery();
+				if (Number(rows[0]?.waiting ?? 0) > 0) return;
+				await new Promise<void>(resolve => setImmediate(resolve));
+			}
+			throw new Error('Timed out waiting for the PostgreSQL row lock');
+		}
+		let groupDeletion: PromiseLike<unknown> | undefined;
+		try {
+			await waitForLockedQuery(() => sql`SELECT count(*) AS waiting FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+				AND query ILIKE '%users%' AND query ILIKE '%FOR UPDATE%'`);
+			groupDeletion = Promise.resolve(sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${racingGroup}`);
+			await waitForLockedQuery(() => sql`SELECT count(*) AS waiting FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+				AND query ILIKE '%moonlight_gateway_groups%'`);
+		} finally {
+			releaseUserLock.resolve();
+		}
+		await Promise.all([userLock, racingSettlement, ...(groupDeletion ? [groupDeletion] : [])]);
+		const raced = await settlement(racingRequestId);
+		assert.equal(raced.gateway_group_id, null);
+		assert.equal(raced.calculation_snapshot.groupId, racingGroup);
+		check(raced, 0.3, 0.8);
+		assert.deepEqual(await balance(), [period, 2.2]);
+	});
+
+	await t.test('A14: a pending authorized text request settles once after its group is deleted', async () => {
+		await reset();
+		const before = await balance();
+		const target = await resource(['chat'], 10);
+		const originalName = `${prefix}-original-name`;
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET name = ${originalName} WHERE id = ${group}`;
+		const upstreamAccepted = Promise.withResolvers<ServerResponse>();
+		replies.set(target.path('chat'), res => upstreamAccepted.resolve(res));
+		const pending = send('chat');
+		const upstreamResponse = await upstreamAccepted.promise;
+		assert.equal(calls.length, 1);
+		await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${group}`;
+		const replacementGroup = `${prefix}-replacement-group`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${replacementGroup}, ${originalName})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${replacementGroup})`;
+		const [key] = await sql`SELECT moonlight_group_id FROM octafuse_gateway.api_keys WHERE id = ${keyId}`;
+		assert.equal(key.moonlight_group_id, null);
+		json(upstreamResponse, chatCompletion);
+		const result = await pending;
+		assert.equal(result.response.status, 200);
+		await result.response.json();
+		await result.accounted();
+		const requestId = result.response.headers.get('x-octafuse-request-id');
+		const [row] = await sql`SELECT l.*, s.* FROM octafuse_gateway.api_key_request_logs l
+			JOIN octafuse_gateway.moonlight_settlements s ON s.request_id = l.id WHERE l.id = ${requestId}`;
+		assert.ok(row);
+		assert.equal(row.gateway_group_id, null);
+		assert.equal(row.calculation_snapshot.groupId, group);
+		assert.equal(row.calculation_snapshot.groupName, originalName);
+		assert.equal(row.calculation_snapshot.groupMultiplier, 0.8);
+		assert.equal(row.calculation_snapshot.resourceId, target.id);
+		check(row, 0.3, 0.8);
+		const after = await balance();
+		assert.equal(Number((after[0] - before[0] + after[1] - before[1]).toFixed(6)), 0.8);
+		assert.equal((await sql`SELECT id FROM octafuse_gateway.api_key_request_logs WHERE id = ${requestId}`).length, 1);
+		assert.equal((await sql`SELECT request_id FROM octafuse_gateway.moonlight_settlements WHERE request_id = ${requestId}`).length, 1);
+		assert.equal((await sql`SELECT id FROM octafuse_gateway.user_audit_logs WHERE request_log_id = ${requestId}`).length, 1);
+		calls.length = 0;
+		const next = await send('chat');
+		assert.equal(next.response.status, 403);
+		await next.response.text();
+		await next.accounted();
+		assert.equal(calls.length, 0);
+		assert.deepEqual(await balance(), after);
 	});
 });

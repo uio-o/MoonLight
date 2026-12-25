@@ -112,7 +112,7 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 			await sql`DELETE FROM octafuse_gateway.user_audit_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${user}`;
-			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${group}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id LIKE ${`${prefix}-%`}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${modelId}`;
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id LIKE ${`${prefix}-%`}`;
 		} finally {
@@ -753,5 +753,53 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		assert.equal(switched.attempts.length, 2);
 		assert.equal(switched.attempts[0].cost, 0.3);
 		assert.deepEqual(calls.slice(2).map(c => c.path), [primary.streamPath, secondary.streamPath]);
+	});
+
+	await t.test('A14: a pending authorized image request settles once after its group is deleted', async () => {
+		await reset();
+		const before = await spent();
+		const target = await resource('openai', 'pending-image');
+		await price(target.id, perImage, perImage);
+		const originalName = `${prefix}-original-name`;
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET name = ${originalName} WHERE id = ${group}`;
+		const upstreamAccepted = Promise.withResolvers<ServerResponse>();
+		replies.set(target.path, res => upstreamAccepted.resolve(res));
+		const pending = send(generationPath, { ...openai, size: '1024x1024' });
+		const upstreamResponse = await upstreamAccepted.promise;
+		assert.equal(calls.length, 1);
+		await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${group}`;
+		const replacementGroup = `${prefix}-replacement-group`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${replacementGroup}, ${originalName})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${replacementGroup})`;
+		const [key] = await sql`SELECT moonlight_group_id FROM octafuse_gateway.api_keys WHERE id = ${keyId}`;
+		assert.equal(key.moonlight_group_id, null);
+		json(upstreamResponse, openAiImage);
+		const result = await pending;
+		assert.equal(result.response.status, 200);
+		await result.response.json();
+		await result.accounted();
+		const requestId = result.response.headers.get('x-octafuse-request-id');
+		const [row] = await sql`SELECT l.*, s.* FROM octafuse_gateway.api_key_request_logs l
+			JOIN octafuse_gateway.moonlight_settlements s ON s.request_id = l.id WHERE l.id = ${requestId}`;
+		assert.ok(row);
+		assert.equal(row.gateway_group_id, null);
+		assert.equal(row.calculation_snapshot.groupId, group);
+		assert.equal(row.calculation_snapshot.groupName, originalName);
+		assert.equal(row.calculation_snapshot.groupMultiplier, 0.8);
+		assert.equal(row.calculation_snapshot.resourceId, target.id);
+		assert.equal(Number(row.upstream_cost), 0.3);
+		assert.equal(Number(row.user_charge), 0.8);
+		assert.equal(Number(row.charged_cost), 0.8);
+		assert.deepEqual(await spent(), Number((before + 0.8).toFixed(6)));
+		assert.equal((await sql`SELECT id FROM octafuse_gateway.api_key_request_logs WHERE id = ${requestId}`).length, 1);
+		assert.equal((await sql`SELECT request_id FROM octafuse_gateway.moonlight_settlements WHERE request_id = ${requestId}`).length, 1);
+		assert.equal((await sql`SELECT id FROM octafuse_gateway.user_audit_logs WHERE request_log_id = ${requestId}`).length, 1);
+		calls.length = 0;
+		const next = await send(generationPath, openai);
+		assert.equal(next.response.status, 403);
+		await next.response.text();
+		await next.accounted();
+		assert.equal(calls.length, 0);
+		assert.deepEqual(await spent(), Number((before + 0.8).toFixed(6)));
 	});
 });

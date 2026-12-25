@@ -202,6 +202,13 @@ export async function insertRequestUsageAndChargeTxPg(
 	const settlement = params.requestLog.moonlightSettlement;
 	const now = nowIso();
 	await client.drizzle.transaction(async (tx) => {
+		// Serialize group deletion with settlement before taking the user lock. A
+		// deleted group keeps its request-time snapshot but has no live FK target.
+		const liveGroupRows = settlement
+			? await tx.execute<{ id: string }>(sql`SELECT id FROM octafuse_gateway.moonlight_gateway_groups
+				WHERE id = ${settlement.groupId} FOR KEY SHARE`)
+			: [];
+		const liveGroupId = liveGroupRows[0]?.id ?? null;
 		let fromWallet = roundGatewayMoney(params.chargedFromWallet ?? params.requestLog.chargedWalletCost ?? 0);
 		let audit = params.audit;
 		if (settlement && params.shouldChargeBudget) {
@@ -295,7 +302,7 @@ export async function insertRequestUsageAndChargeTxPg(
 			const snapshot = JSON.stringify({ ...settlement.snapshot, fromBudget, fromWallet });
 			await tx.execute(sql`INSERT INTO octafuse_gateway.moonlight_settlements
 				(request_id, user_id, api_key_id, gateway_group_id, upstream_cost, user_charge, currency, calculation_snapshot)
-				VALUES (${params.requestLog.id}, ${params.userId}, ${params.requestLog.apiKeyId}, ${settlement.groupId},
+				VALUES (${params.requestLog.id}, ${params.userId}, ${params.requestLog.apiKeyId}, ${liveGroupId},
 					${settlement.upstreamCost}, ${charged}, ${settlement.currency}, ${snapshot}::jsonb)`);
 		} else {
 			await insert;
