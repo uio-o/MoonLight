@@ -24,6 +24,10 @@ import { resolveCustomParamsLayers } from '@octafuse/core/provider-custom-params
 import { selectActiveRouteRows } from './route-selection';
 
 export interface RouteResult {
+	moonlight?: {
+		pricing: import('./moonlight-settlement').MoonlightPricing;
+		target: import('./moonlight-settlement').MoonlightAttempt;
+	};
 	/** `model_routes.id`; stable target identity for traces and admin deep links. */
 	targetId: string;
 	modelSurfaceId: string | null;

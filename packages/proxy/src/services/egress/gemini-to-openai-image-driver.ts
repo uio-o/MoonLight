@@ -1,7 +1,7 @@
 /** Gemini 图片入口 → OpenAI Images 单图生成或单参考图编辑。 */
 import {
 	applyRouteExtraHeaders,
-	parseGeminiImageUsage,
+	parseOpenAiImageUsage,
 	resolveProviderUpstreamSecret,
 	resolveUpstreamEndpoint,
 } from '@octafuse/core';
@@ -18,7 +18,6 @@ import {
 	geminiImageRequestToOpenAi,
 	geminiImageRequestToOpenAiEdit,
 	openAiImageResponseToGemini,
-	openAiImageUsageMetadata,
 } from '../gemini-openai-image-conversion';
 
 export type GeminiToOpenAiImageOptions = GeminiImagePassthroughOptions;
@@ -27,7 +26,7 @@ function fail(status: number, message: string, meta: ProxyDispatchMeta, abort?: 
 	const payload = geminiImageError(status, message);
 	meta.parsedBody = payload;
 	meta.imageCount = 0;
-	meta.imageUsage = null;
+	meta.imageUsage ??= null;
 	if (abort) meta.imageAbortReason = abort;
 	return {
 		response: new Response(JSON.stringify(payload), {
@@ -70,6 +69,7 @@ export async function dispatchGeminiToOpenAiImage(
 		if (error instanceof ConversionUnsupportedError) return fail(400, error.message, meta);
 		throw error;
 	}
+	meta.imageBillingSize = typeof converted.size === 'string' ? converted.size : null;
 	const url = resolveUpstreamEndpoint('openai', 'images.generations', route.providerEndpoints, {
 		providerId: route.providerId,
 	});
@@ -110,6 +110,7 @@ export async function dispatchGeminiToOpenAiImage(
 	} catch {
 		parsed = null;
 	}
+	meta.imageUsage = parseOpenAiImageUsage(parsed);
 	if (!response.ok) {
 		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
@@ -128,10 +129,8 @@ export async function dispatchGeminiToOpenAiImage(
 		}
 		throw error;
 	}
-	const usageMetadata = openAiImageUsageMetadata(parsed);
 	meta.parsedBody = clientBody;
 	meta.imageCount = Array.isArray(parsed.data) ? parsed.data.length : 0;
-	meta.imageUsage = usageMetadata ? parseGeminiImageUsage(usageMetadata) : null;
 	return {
 		response: new Response(JSON.stringify(clientBody), {
 			status: 200,
@@ -173,6 +172,7 @@ export async function dispatchGeminiToOpenAiImageEdit(
 	form.set('prompt', spec.prompt);
 	form.set('n', '1');
 	form.set('response_format', 'b64_json');
+	meta.imageBillingSize = spec.size ?? null;
 	if (spec.size) form.set('size', spec.size);
 	form.append(
 		'image',
@@ -211,6 +211,7 @@ export async function dispatchGeminiToOpenAiImageEdit(
 	} catch {
 		parsed = null;
 	}
+	meta.imageUsage = parseOpenAiImageUsage(parsed);
 	if (!response.ok) {
 		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
@@ -229,10 +230,8 @@ export async function dispatchGeminiToOpenAiImageEdit(
 		}
 		throw error;
 	}
-	const usageMetadata = openAiImageUsageMetadata(parsed);
 	meta.parsedBody = clientBody;
 	meta.imageCount = Array.isArray(parsed.data) ? parsed.data.length : 0;
-	meta.imageUsage = usageMetadata ? parseGeminiImageUsage(usageMetadata) : null;
 	return {
 		response: new Response(JSON.stringify(clientBody), {
 			status: 200,

@@ -23,6 +23,7 @@ import { EMPTY_USAGE, type UsageFromStream } from '../proxy';
 import type { ProxyDispatchMeta, ProxyDispatchResult } from '../failover-dispatch';
 import type { RequestTimingAttempt, RequestTimingCollector } from '../request-timing';
 import { buildRouteRequestBody } from '../route-default-params';
+import { peekResponseFirstEvent } from '../stream-first-event-timeout';
 import { extractUpstreamRequestId } from './upstream-request-id';
 import { resolveImageTimeoutMs } from '../upstream-timeout-env';
 
@@ -167,6 +168,15 @@ export async function dispatchGeminiImagePassthrough(
 			(lowerType.includes('text/event-stream') ||
 				(action === 'streamGenerateContent' && !lowerType.includes('application/json')));
 		if (sse && response.body) {
+			if (route.moonlight) {
+				const peek = await peekResponseFirstEvent(response, timeoutMs, 'gemini-images', timeout.signal,
+					'gemini-images', route.moonlight.target);
+				if (peek.timedOut) {
+					timeout.clear();
+					return { response: peek.response, upstreamRequestId, usagePromise: Promise.resolve(EMPTY_USAGE), meta };
+				}
+				return streamResult(peek.response, upstreamRequestId, meta, timeout, timing, true);
+			}
 			return streamResult(response, upstreamRequestId, meta, timeout, timing);
 		}
 		const text = await response.text();
@@ -185,7 +195,7 @@ export async function dispatchGeminiImagePassthrough(
 					(parsed as Record<string, unknown>).usage_metadata ??
 					null)
 				: null;
-		applyImageMeta(meta, ok ? countGeminiOutputImages(parsed) : 0, ok ? usageMetadata : null);
+		applyImageMeta(meta, ok ? countGeminiOutputImages(parsed) : 0, ok || route.moonlight ? usageMetadata : null);
 		return {
 			response: jsonResponse(response.status, text, contentType),
 			usagePromise: Promise.resolve(EMPTY_USAGE),
@@ -218,6 +228,7 @@ function streamResult(
 	meta: ProxyDispatchMeta,
 	timeout: { signal: AbortSignal; clear: () => void; getAbortReason: () => ImageAbortReason },
 	timing?: RequestTimingCollector | null,
+	keepPartial = false,
 ): ProxyDispatchResult {
 	let resolveUsage: (usage: UsageFromStream) => void = () => undefined;
 	const usagePromise = new Promise<UsageFromStream>((resolve) => {
@@ -248,7 +259,8 @@ function streamResult(
 		if (abort === 'client_abort' || abort === 'gateway_timeout') {
 			meta.imageAbortReason = abort;
 		}
-		applyImageMeta(meta, meta.imageAbortReason ? 0 : imageCount, meta.imageAbortReason ? null : usageMetadata);
+		const discard = meta.imageAbortReason && !keepPartial;
+		applyImageMeta(meta, discard ? 0 : imageCount, discard ? null : usageMetadata);
 		resolveUsage(EMPTY_USAGE);
 	};
 	const stream = new ReadableStream<Uint8Array>({
@@ -273,6 +285,7 @@ function streamResult(
 				if (scanned.usageMetadata) usageMetadata = scanned.usageMetadata;
 				controller.enqueue(chunk.value);
 			} catch (error) {
+				if (!timeout.signal.aborted) meta.streamInterrupted = true;
 				timing?.markStreamComplete();
 				finish();
 				controller.error(error);

@@ -34,6 +34,7 @@ export type BuildAccountingEventInput = {
 	requestParameterSources?: AccountingEvent['request_parameter_sources'];
 	chosenRoute: Pick<
 		RouteResult,
+		| 'moonlight'
 		| 'providerId'
 		| 'providerModelName'
 		| 'providerName'
@@ -99,6 +100,7 @@ export function buildAccountingEvent(input: BuildAccountingEventInput): Accounti
 	});
 	return {
 		requestLogId,
+		moonlight: input.chosenRoute.moonlight?.pricing,
 		api_key_id: input.apiKey.keyId,
 		user_id: input.apiKey.userId,
 		user_email: input.apiKey.userEmail,

@@ -9,6 +9,8 @@
  * 仅 PostgreSQL 提供 MoonLight 数据；其他驱动返回 `not_moonlight`，走原版解析。
  */
 import {
+	getBusinessTimezone,
+	getUserChargedCostFactorMode,
 	fingerprintProviderApiKey,
 	isRouteAdapterCompatible,
 	listConversionAdapters,
@@ -24,7 +26,9 @@ import {
 	type RouteStrategyName,
 	type UpstreamProtocol,
 } from '@octafuse/core';
+import { countGeminiReferenceImages } from '@octafuse/core/gemini-image-native';
 import { resolveCustomParamsLayers } from '@octafuse/core/provider-custom-params';
+import { pricingUnit, type MoonlightPricing } from './moonlight-settlement';
 import type { ApiKeyContext } from '../middleware/auth';
 import { GatewayErrorCode, NO_AVAILABLE_ROUTE_MESSAGE, type GatewayErrorCodeValue } from './gateway-error-codes';
 import type { LoadedProxyRoutes } from './proxy-pipeline';
@@ -60,6 +64,7 @@ export interface MoonlightRouteTrace {
 	preferRequestProtocol: boolean;
 	allowProtocolConversion: boolean;
 	selectionStrategy: string;
+	stickyResourceId?: string | null;
 	/** 有序候选：资源、实际出站端点、直连或转换。 */
 	attempts: Array<{
 		resourceId: string;
@@ -83,6 +88,11 @@ interface MoonlightKeyAccessRow {
 	group_name: string | null;
 	group_enabled: boolean | null;
 	selection_strategy: string | null;
+	billing_mode: MoonlightPricing['billingMode'];
+	billing_multiplier: string;
+	break_even_enabled: boolean;
+	sticky_idle_ttl_seconds: number;
+	policy_version: number;
 	prefer_request_protocol: boolean | null;
 	allow_protocol_conversion: boolean | null;
 	user_active: boolean;
@@ -90,12 +100,16 @@ interface MoonlightKeyAccessRow {
 }
 
 interface MoonlightGatewayModelRow {
+	pricing_profile: string | null;
 	id: string;
 	name: string;
 	enabled: boolean;
 }
 
 interface MoonlightRouteRow {
+	supplier_account_id: string;
+	cost_multiplier: string;
+	upstream_pricing_profile: string | null;
 	priority: number;
 	weight: number;
 	group_resource_enabled: boolean;
@@ -351,7 +365,7 @@ function syntheticModelRow(model: MoonlightGatewayModelRow, requestProtocol: Moo
 		vendor: 'moonlight',
 		context_window: null,
 		max_tokens: null,
-		pricing_profile: null,
+		pricing_profile: model.pricing_profile ?? null,
 		tags: '[]',
 		note: null,
 		metadata: null,
@@ -448,7 +462,8 @@ export async function resolveMoonlightRouteSurface(
 	const accessRows = await client.raw`
 		SELECT k.moonlight_enabled, k.moonlight_group_id, k.moonlight_model_access_mode, k.moonlight_model_ids,
 			g.name AS group_name, g.enabled AS group_enabled, g.selection_strategy,
-			g.prefer_request_protocol, g.allow_protocol_conversion,
+			g.prefer_request_protocol, g.allow_protocol_conversion, g.billing_mode, g.billing_multiplier,
+			g.break_even_enabled, g.sticky_idle_ttl_seconds, g.policy_version,
 			(u.status = 'active') AS user_active,
 			(a.user_id IS NOT NULL) AS authorized
 		FROM octafuse_gateway.api_keys k
@@ -477,7 +492,9 @@ export async function resolveMoonlightRouteSurface(
 
 	const rawModelId = input.rawModelId.trim();
 	const modelRows = await client.raw`
-		SELECT id, name, enabled FROM octafuse_gateway.moonlight_gateway_models
+		SELECT id, name, enabled, COALESCE(pricing_profile,
+			(SELECT c.pricing_profile FROM octafuse_gateway.models c WHERE c.id = gm.id)) AS pricing_profile
+		FROM octafuse_gateway.moonlight_gateway_models gm
 		WHERE name = ${rawModelId} OR id = ${rawModelId}
 		ORDER BY (name = ${rawModelId}) DESC LIMIT 1
 	`;
@@ -511,14 +528,16 @@ export async function resolveMoonlightRouteSurface(
 
 	const routeRows = (await client.raw`
 		SELECT gr.priority, gr.weight, (gr.enabled AND a.status = 'active') AS group_resource_enabled,
-			r.id AS resource_id, r.name AS resource_name, r.status AS resource_status,
-			r.credential_ref, r.capabilities AS resource_capabilities,
+			r.id AS resource_id, r.name AS resource_name, r.status AS resource_status, r.supplier_account_id,
+			r.credential_ref, r.capabilities AS resource_capabilities, r.cost_multiplier,
+			COALESCE(m.upstream_pricing_profile, catalog.pricing_profile) AS upstream_pricing_profile,
 			m.id AS mapping_id, m.upstream_model_name, m.upstream_protocol, m.capabilities AS mapping_capabilities
 		FROM octafuse_gateway.moonlight_gateway_group_resources gr
 		JOIN octafuse_gateway.moonlight_resources r ON r.id = gr.resource_id
 		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
 		JOIN octafuse_gateway.moonlight_resource_model_mappings m
 			ON m.resource_id = r.id AND m.gateway_model_id = ${gatewayModel.id} AND m.enabled = TRUE
+		LEFT JOIN octafuse_gateway.models catalog ON catalog.id = m.upstream_model_name
 		WHERE gr.gateway_group_id = ${access.moonlight_group_id}
 		ORDER BY gr.priority DESC, r.id, m.created_at, m.id
 	`) as unknown as MoonlightRouteRow[];
@@ -538,6 +557,27 @@ export async function resolveMoonlightRouteSurface(
 		skipped: [],
 	};
 
+	const affinityKey = [input.apiKey.userId, gatewayModel.id, access.moonlight_group_id, requestProtocol].join('|');
+	const affinity = JSON.stringify([gatewayModel.id, requestProtocol, input.requestOperation, access.policy_version]);
+	const [timezone, discountMode] = await Promise.all([getBusinessTimezone(repos), getUserChargedCostFactorMode(repos)]);
+	const pricing: MoonlightPricing = {
+		trace, timezone, discountMode, affinity, attempts: [],
+		billingMode: access.billing_mode ?? 'model_price', groupMultiplier: Number(access.billing_multiplier ?? 1),
+		breakEven: access.break_even_enabled === true, modelProfile: gatewayModel.pricing_profile ?? null,
+	};
+	const requireCost = pricing.breakEven || pricing.billingMode === 'upstream_cost';
+	const image = requestProtocol === 'openai-images' || requestProtocol === 'gemini-images';
+	if (access.selection_strategy === 'sticky_priority') {
+		// Reuse the latest successful resource without inserting synthetic IDs into OctaFuse pools.
+		const [previous] = await client.raw`
+			SELECT calculation_snapshot->>'resourceId' AS resource_id FROM octafuse_gateway.moonlight_settlements
+			WHERE gateway_group_id = ${trace.groupId} AND user_id = ${input.apiKey.userId}
+				AND calculation_snapshot->>'affinity' = ${affinity} AND calculation_snapshot->>'status' = 'success'
+				AND settled_at > now() - make_interval(secs => ${access.sticky_idle_ttl_seconds})
+			ORDER BY settled_at DESC LIMIT 1`;
+		trace.stickyResourceId = previous?.resource_id ?? null;
+	}
+
 	interface Prepared {
 		row: MoonlightRouteRow;
 		priority: number;
@@ -547,8 +587,14 @@ export async function resolveMoonlightRouteSurface(
 		convertible: Array<{ protocol: MoonlightRequestProtocol; adapter: string; requestOperation: string }>;
 		route?: RouteResult;
 	}
+	const hasReference = input.requestOperation === 'images.edits' ||
+		(requestProtocol === 'gemini-images' && countGeminiReferenceImages(parseJson(input.body) ?? {}) > 0);
 	const prepared = new Map<string, Prepared>();
 	for (const row of routeRows) {
+		if (requireCost && !pricingUnit(row.upstream_pricing_profile, image, hasReference)) {
+			trace.skipped.push({ resourceId: row.resource_id, reason: 'unknown_upstream_price' });
+			continue;
+		}
 		if (prepared.has(row.resource_id)) {
 			// 同一资源的多条映射合并为一个候选，端点并集，权重只计一次。
 			const existing = prepared.get(row.resource_id)!;
@@ -611,6 +657,19 @@ export async function resolveMoonlightRouteSurface(
 					continue;
 				}
 			}
+			route.priceOverrideRaw = JSON.stringify({ charged_factor: pricing.groupMultiplier });
+			route.moonlight = {
+				pricing,
+				target: {
+					resourceId: endpoint.row.resource_id, resourceName: endpoint.row.resource_name,
+					supplierAccountId: endpoint.row.supplier_account_id, mappingId: endpoint.row.mapping_id,
+					keyFingerprint: route.providerKeyFingerprint,
+					providerId: route.providerId, upstreamModel: route.providerModelName,
+					protocol: route.upstreamProtocol, operation: route.upstreamOperation, adapter: route.adapter,
+					profile: endpoint.row.upstream_pricing_profile ?? null,
+					costMultiplier: Number(endpoint.row.cost_multiplier ?? 1),
+				},
+			};
 			entry.route = route;
 			break;
 		}
@@ -623,11 +682,10 @@ export async function resolveMoonlightRouteSurface(
 			healthy: entry.healthy,
 			requestProtocols: entry.route.adapter === 'passthrough' ? [requestProtocol] : [],
 			conversionProtocols: entry.route.adapter !== 'passthrough' ? [requestProtocol] : [],
-			sticky: false,
+			sticky: entry.row.resource_id === trace.stickyResourceId,
 		});
 	}
 
-	const affinityKey = `${input.apiKey.userId}|${gatewayModel.id}|${access.moonlight_group_id}|${requestProtocol}`;
 	const plan = planMoonlightResourceAttempts(candidates, {
 		requestProtocol,
 		preferRequestProtocol,
@@ -655,13 +713,6 @@ export async function resolveMoonlightRouteSurface(
 			conversion: route.adapter !== 'passthrough',
 		});
 	}
-	if (!routes.length && unsupported) return deny(400, GatewayErrorCode.invalidRequest, unsupported.message);
-
-	if (!routes.length && input.body && (requestProtocol === 'gemini-images' || requestProtocol === 'openai-images')) {
-		const reason = allowProtocolConversion ? 'No compatible image endpoint' : 'No native image endpoint and protocol conversion is disabled';
-		return deny(400, GatewayErrorCode.invalidRequest, reason);
-	}
-
 	const plannedIds = new Set(plan.map((candidate) => candidate.resourceId));
 	for (const entry of prepared.values()) {
 		if (plannedIds.has(entry.row.resource_id)) continue;
@@ -675,6 +726,21 @@ export async function resolveMoonlightRouteSurface(
 					? 'protocol_conversion_disabled'
 					: 'no_usable_endpoint';
 		trace.skipped.push({ resourceId: entry.row.resource_id, reason });
+	}
+
+	// Gemini resolves once for ingress detection before it supplies the body. Log only the actual request.
+	if (!routes.length && input.body && trace.skipped.some(entry => entry.reason === 'unknown_upstream_price')) {
+		await client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
+			(id, user_id, api_key_id, user_email, model_id, model_name, request_protocol, request_operation,
+			 route_group, route_trace, status, error_message, upstream_attempt_count, upstream_failover_count)
+			VALUES (${crypto.randomUUID()}, ${input.apiKey.userId}, ${input.apiKey.keyId}, ${input.apiKey.userEmail},
+				${gatewayModel.id}, ${gatewayModel.name}, ${input.requestProtocol}, ${input.requestOperation},
+				${trace.groupName}, ${JSON.stringify({ moonlight: trace })}, 'error', 'unknown_upstream_price', 0, 0)`;
+	}
+	if (!routes.length && unsupported) return deny(400, GatewayErrorCode.invalidRequest, unsupported.message);
+	if (!routes.length && input.body && image) {
+		const reason = allowProtocolConversion ? 'No compatible image endpoint' : 'No native image endpoint and protocol conversion is disabled';
+		return deny(400, GatewayErrorCode.invalidRequest, reason);
 	}
 
 	return {

@@ -47,7 +47,8 @@ type AnthropicUsage = {
   cache_creation_input_tokens?: number;
 };
 
-type SSEState = { lineBuffer: string };
+type SSEState = { lineBuffer: string; terminal?: boolean };
+type StreamOptions = StreamIdleClockOptions & { requireTerminal?: boolean };
 
 export function usageFromAnthropic(u: AnthropicUsage): UsageFromStream {
   const netInputAfterBreakpoint = u.input_tokens ?? 0;
@@ -107,17 +108,18 @@ export function hasAnthropicContentDelta(parsed: {
   return false;
 }
 
-function parseEventData(data: string, usage: UsageFromStream, timing?: RequestTimingCollector | null): void {
+function parseEventData(data: string, state: SSEState, usage: UsageFromStream, timing?: RequestTimingCollector | null): void {
   if (!data || data === '[DONE]') return;
   try {
     const parsed = JSON.parse(data) as {
       type?: string;
       delta?: { type?: unknown; text?: unknown; partial_json?: unknown; thinking?: unknown };
       usage?: AnthropicUsage;
-      message?: { id?: string };
+      message?: { id?: string; usage?: AnthropicUsage };
       error?: { type?: unknown; message?: unknown };
     };
     timing?.markFirstEvent();
+    if (parsed.type === 'message_stop') state.terminal = true;
     if ((parsed.type === 'error' || parsed.error) && !usage.stream_error) {
       const msg =
         (typeof parsed.error?.message === 'string' && parsed.error.message.trim()) ||
@@ -132,8 +134,11 @@ function parseEventData(data: string, usage: UsageFromStream, timing?: RequestTi
       const msgId = normalizeUpstreamId(parsed.message?.id);
       if (msgId) usage.upstreamMessageId = msgId;
     }
-    if (parsed.usage) {
-      applyUsage(usage, usageFromAnthropic(parsed.usage));
+    const update = parsed.usage ?? parsed.message?.usage;
+    if (update) {
+      // message_start reports input and cache buckets; message_delta often only reports output.
+      const previous = usage.raw_usage ? JSON.parse(usage.raw_usage) : {};
+      applyUsage(usage, usageFromAnthropic({ ...previous, ...update }));
     }
   } catch {
     // ignore
@@ -150,8 +155,8 @@ function parseSSEChunk(
   const lines = state.lineBuffer.split('\n');
   state.lineBuffer = lines.pop() ?? '';
   for (const line of lines) {
-    if (!line.startsWith('data: ')) continue;
-    parseEventData(line.slice(6).trim(), usage, timing);
+    if (!line.startsWith('data:')) continue;
+    parseEventData(line.slice(5).trim(), state, usage, timing);
   }
 }
 
@@ -161,8 +166,8 @@ function processRemainingLineBuffer(
   timing?: RequestTimingCollector | null
 ): void {
   const line = state.lineBuffer.trim();
-  if (!line.startsWith('data: ')) return;
-  parseEventData(line.slice(6).trim(), usage, timing);
+  if (!line.startsWith('data:')) return;
+  parseEventData(line.slice(5).trim(), state, usage, timing);
 }
 
 async function pumpWithUsageTracking(
@@ -172,7 +177,7 @@ async function pumpWithUsageTracking(
   resolveUsage: (u: UsageFromStream) => void,
   control: StreamDisconnect,
   timing?: RequestTimingCollector | null,
-  idleOptions?: StreamIdleClockOptions
+  idleOptions?: StreamOptions
 ): Promise<void> {
   const reader = upstream.getReader();
   const writer = downstream.getWriter();
@@ -207,6 +212,9 @@ async function pumpWithUsageTracking(
       idleClock.noteChunk(value);
       if (done || !value) {
         processRemainingLineBuffer(state, usage, timing);
+        if (idleOptions?.requireTerminal && !state.terminal && !usage.cancelled) {
+          usage.stream_error ??= 'Messages stream ended before message_stop';
+        }
         break;
       }
 
@@ -255,7 +263,7 @@ function streamResponseWithUsage(
   response: Response,
   control: StreamDisconnect,
   timing?: RequestTimingCollector | null,
-  idleOptions?: StreamIdleClockOptions
+  idleOptions?: StreamOptions
 ): { response: Response; usagePromise: Promise<UsageFromStream> } {
   let resolveUsage!: (u: UsageFromStream) => void;
   const usagePromise = new Promise<UsageFromStream>((resolve) => {
@@ -371,7 +379,8 @@ export async function dispatchAnthropicRoute(
         options?.firstEventTimeoutMs ?? 0,
         `protocol=anthropic providerId=${route.providerId}`,
         control.beforeFirstEvent,
-        route.targetId?.startsWith('moonlight:') ? 'messages' : undefined
+        route.targetId?.startsWith('moonlight:') ? 'messages' : undefined,
+        route.moonlight?.target,
       );
       if (peeked.timedOut) {
         return {
@@ -383,6 +392,7 @@ export async function dispatchAnthropicRoute(
       const result = streamResponseWithUsage(peeked.response, control, timing, {
         firstChunkTimeoutMs: options?.firstChunkTimeoutMs,
         idleTimeoutMs: options?.idleTimeoutMs,
+        requireTerminal: Boolean(route.moonlight),
       });
       return { ...result, upstreamRequestId };
     }

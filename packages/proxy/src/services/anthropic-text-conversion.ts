@@ -503,6 +503,8 @@ export function messagesSseToChatSse(
 			}
 		},
 		cancel() {
+			// A downstream converter may discard buffered terminal frames after an upstream error.
+			if (settled) return;
 			cancelled = true;
 			ctx.control?.disconnect();
 		},

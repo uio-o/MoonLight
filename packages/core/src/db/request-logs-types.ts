@@ -37,6 +37,13 @@ export type InsertRequestLogParams = {
 	reasoningTokens: number;
 	totalTokens: number;
 	meteredCost: number;
+	/** PostgreSQL only. Written atomically with this log, usage debit and user audit. */
+	moonlightSettlement?: {
+		groupId: string;
+		upstreamCost: number | null;
+		currency: 'USD';
+		snapshot: Record<string, unknown>;
+	};
 	standardCost: number;
 	chargedCost: number;
 	/** 本次从永久池扣掉的部分；缺省 0 */

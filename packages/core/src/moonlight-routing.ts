@@ -84,16 +84,16 @@ function orderResourceTiers(
 		tier.push(candidate);
 		tiers.set(candidate.priority, tier);
 	}
-	return [...tiers.entries()]
+	const ordered = [...tiers.entries()]
 		.sort(([left], [right]) => right - left)
 		.flatMap(([, tier]) => {
-			if (policy.strategy === 'sticky_priority') {
-				tier.sort((left, right) => Number(Boolean(right.sticky)) - Number(Boolean(left.sticky)));
-				return tier;
-			}
-			if (policy.strategy === 'priority') return tier;
+			if (policy.strategy !== 'weighted') return tier;
 			return weightedOrder(tier, policy.affinityKey);
 		});
+	// Sticky may cross priority tiers within the current protocol band.
+	return policy.strategy === 'sticky_priority'
+		? ordered.sort((left, right) => Number(Boolean(right.sticky)) - Number(Boolean(left.sticky)))
+		: ordered;
 }
 
 function weightedOrder(

@@ -51,7 +51,7 @@ function fail(
 	const payload = { error: { message } };
 	meta.parsedBody = payload;
 	meta.imageCount = 0;
-	meta.imageUsage = null;
+	meta.imageUsage ??= null;
 	if (abort) meta.imageAbortReason = abort;
 	return {
 		response: new Response(JSON.stringify(payload), {
@@ -185,6 +185,7 @@ export async function dispatchGeminiOpenAiImage(
 	} catch {
 		parsed = null;
 	}
+	if (route.moonlight) meta.imageUsage = geminiImageUsageFromResponse(parsed);
 	if (!response.ok) {
 		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
@@ -258,6 +259,7 @@ export async function dispatchGeminiOpenAiImageEdit(
 	} catch {
 		parsed = null;
 	}
+	if (route.moonlight) meta.imageUsage = geminiImageUsageFromResponse(parsed);
 	if (!response.ok) {
 		const failed = fail(response.status, upstreamErrorMessage(parsed, response.status), meta);
 		return { ...failed, upstreamRequestId };
