@@ -1,6 +1,6 @@
 # MoonLight 2.0 路线图
 
-[项目入口](PRODUCT.md) · [进度](PROGRESS.md) · [验收矩阵](ARCHITECTURE.md)
+[项目入口](PRODUCT.md) · [进度](PROGRESS.md) · [A01–A36 验收进度](ACCEPTANCE.md) · [跨模块断言](ARCHITECTURE.md)
 
 首期按[正式版 PRD 1.2](PRD-PHASE1.md)推进，M1–M7 按验收项跟踪，已完成的局部验证见[复验记录](PROGRESS.md)。当前以个人自用为目标，暂缓对外发布。
 

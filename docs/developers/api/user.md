@@ -417,7 +417,9 @@ Admin 中 Provider 的权威配置为 **`providers.endpoints`** JSON（迁移 `0
 
 ## 获取模型列表
 
-OpenAI 兼容的模型列表接口。返回网关中 **至少有一条活跃路由** 的模型（模型集合全量可见，不按 API Key 过滤）。`model_info.discounts` 会按 route group 叠该 Key 所属用户的 `charged_cost_factors`（具体分组，其次 `"*"`，数字覆盖全部分组）；某个分组未命中时与公开目录倍率一致。本接口与 `GET /v1/me` 一样不计入 Key / 用户 RPM，额度用尽时仍可访问。
+OpenAI 兼容的模型列表接口。MoonLight 密钥按用户授权、绑定组、模型清单和具备可用端点的资源映射返回模型。响应 `id` 为客户端调用名，清单校验使用网关模型内部 ID。未绑定、授权失效或组已停用时列表为空。`route_groups` 只能缩小结果范围。实际调用还会校验请求参数与端点能力。
+
+OctaFuse 原有密钥返回网关中 **至少有一条活跃路由** 的模型（模型集合全量可见）。`model_info.discounts` 会按 route group 叠该 Key 所属用户的 `charged_cost_factors`（具体分组，其次 `"*"`，数字覆盖全部分组）；某个分组未命中时与公开目录倍率一致。本接口与 `GET /v1/me` 一样不计入 Key / 用户 RPM，额度用尽时仍可访问。
 
 面向 Chat Completions / Agent 的默认行为：**仅返回 LLM**（排除文生图、ASR、TTS 与向量模型；多模态「看图」LLM 仍会返回）。文生图模型（如 `gpt-image-2`）请使用 `POST /v1/images/*` 或 `kind=image`；语音转写请使用 `POST /v1/audio/transcriptions` 或 `kind=asr`，语音合成请使用 `POST /v1/audio/speech` 或 `kind=tts`；`kind=audio` 是同时包含 ASR 与 TTS 的兼容写法；`kind=all` 不过滤。类型判定规则见 [模型类型](../reference/model-kinds.md)。向量（Embedding）模型使用 `POST /v1/embeddings`、Gemini `:embedContent` / `:batchEmbedContents` 或 `kind=embedding`。
 
@@ -433,7 +435,7 @@ GET /v1/models
 
 | 参数 | 说明 |
 |------|------|
-| `route_groups` | CSV，大小写不敏感。未传 → 默认 `default,free`；传入后仅保留匹配的 group（无匹配则该模型不出现） |
+| `route_groups` | CSV，大小写不敏感。未传时 MoonLight 使用绑定组，OctaFuse 原有密钥默认 `default,free`；传入后仅保留匹配的 group（无匹配则该模型不出现） |
 | `kind` | `llm`（**默认**）仅文本/多模态 LLM（排除文生图、ASR、TTS）；`image` 仅文生图；`asr` 仅语音识别；`tts` 仅语音合成；`audio` 为 ASR **与** TTS 的兼容别名；`embedding` 仅向量；`all` 不过滤 kind。非法值回退为 `llm`。取值与管理后台 Kind 一致，见 [模型类型](../reference/model-kinds.md) |
 
 ### 响应

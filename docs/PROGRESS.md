@@ -1,5 +1,15 @@
 # MoonLight 2.0 本机进度与复验
 
+## 2026-12-25 分组授权与模型可见性
+
+从 `20bc6135` 复核首期 PRD 1.2，代码提交 `acf1c75b`。逐项证据、缺口及复验步骤见[A01–A36 验收进度](ACCEPTANCE.md)。
+
+- 在 Debian 12、Node.js 24.24.0、npm 11.21.3 和隔离 PostgreSQL 16.16 上运行 `npm run db:migrate:pg`。空库执行 45 项，重复运行跳过 45 项。
+- 管理测试从 `createAdminApp` 注入已认证主体，经权限中间件验证五条路由、字段默认值、非法输入、换组保留清单、并发绑定与撤权、重授和删组重建。登录与密钥签发另验。
+- `createProxyApp` 连接隔离库与本机 HTTP 模拟上游。用内部 ID 与调用名不同的独立模型核对列表、清单及实际出站，覆盖组停用、资源移除和恢复。结算沿用既有请求快照和事务写入。外部供应商扣款未核验。
+- 构建 core 后设置 `MOONLIGHT_TEST_DATABASE_URL` 与 `OCTAFUSE_WEBSITE_ROOT`，运行 `npm run test:unit` 通过 2,750 项，零跳过。部署脚本单测 15、文档 4、数据库 46、关键写入 10、core 712、工具 17、proxy 835、admin 1,111。
+- `npm run typecheck`、core 和 proxy 的 `build`、`npm run verify:proxy-bundle`、admin 的 `build:docker` 通过。`npm run lint -w @octafuse/admin` 有 4 条既有警告，零错误。
+
 ## 2026-12-25 mysql2 修复后续失败项
 
 - `scripts/db/lib/migration-tables.test.ts` 的 17 项全部通过。0042/0043 新增的 11 张 MoonLight PostgreSQL-only 表已按父表到子表顺序登记为保留数据，`api_keys.moonlight_group_id → moonlight_gateway_groups` 外键已纳入校验。ETL `--truncate` / `--prune` 在检测到这些表或 API Key 扩展设置时停止，避免清理时级联丢失。
