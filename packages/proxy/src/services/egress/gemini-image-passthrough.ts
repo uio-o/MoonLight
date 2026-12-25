@@ -24,6 +24,7 @@ import type { ProxyDispatchMeta, ProxyDispatchResult } from '../failover-dispatc
 import type { RequestTimingAttempt, RequestTimingCollector } from '../request-timing';
 import { buildRouteRequestBody } from '../route-default-params';
 import { peekResponseFirstEvent } from '../stream-first-event-timeout';
+import { protectMoonlightStream } from './moonlight-stream';
 import { extractUpstreamRequestId } from './upstream-request-id';
 import { resolveImageTimeoutMs } from '../upstream-timeout-env';
 
@@ -55,7 +56,7 @@ function streamResponseHeaders(source: Headers): Headers {
 }
 
 function jsonResponse(status: number, text: string, contentType: string): Response {
-	return new Response(text, {
+	return new Response(status === 304 ? null : text, {
 		status,
 		headers: { 'Content-Type': contentType || 'application/json' },
 	});
@@ -152,13 +153,14 @@ export async function dispatchGeminiImagePassthrough(
 			auth: resolveGeminiAuthForUpstreamSecret(route.providerEndpoints.gemini?.auth, resolved.isServiceAccount),
 		});
 		const requestBody = buildRouteRequestBody(route, body);
-		const response = await fetchImpl(prepared.url.toString(), {
+		let response = await fetchImpl(prepared.url.toString(), {
 			method: 'POST',
 			headers: applyRouteExtraHeaders(prepared.headers, route.customParams),
 			body: JSON.stringify(requestBody),
 			signal: timeout.signal,
 		});
 		timing?.markAttemptHeaders(attempt, response.status);
+		response = protectMoonlightStream(response, route, resolved.secret, action === 'streamGenerateContent');
 		const upstreamRequestId = extractUpstreamRequestId(response.headers);
 		const contentType = response.headers.get('content-type') ?? '';
 		const lowerType = contentType.toLowerCase();
@@ -253,6 +255,7 @@ function streamResult(
 		timeout.clear();
 		const tail = scanGeminiGenerateContentSse('\n\n', carry);
 		carry = '';
+		if (keepPartial && tail.interrupted) meta.streamInterrupted = true;
 		imageCount += tail.imageCount;
 		if (tail.usageMetadata) usageMetadata = tail.usageMetadata;
 		const abort = timeout.getAbortReason();
@@ -281,6 +284,7 @@ function streamResult(
 				}
 				const scanned = scanGeminiGenerateContentSse(decoder.decode(chunk.value, { stream: true }), carry);
 				carry = scanned.carry;
+				if (keepPartial && scanned.interrupted) meta.streamInterrupted = true;
 				imageCount += scanned.imageCount;
 				if (scanned.usageMetadata) usageMetadata = scanned.usageMetadata;
 				controller.enqueue(chunk.value);

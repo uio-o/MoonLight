@@ -117,13 +117,16 @@ export type AdminKeyUpdateInput = {
 
 /** ---------- `/admin/providers` 请求体（字段多为 unknown 以承接 JSON） ---------- */
 export type AdminProviderMutationInput = {
+	version?: unknown;
 	id?: unknown;
 	name?: unknown;
 	/** 导入模板英文 `name`，或 `__custom__`。创建必填；PATCH 省略 = 不改，空串 = 尚未分类。 */
 	kind?: unknown;
 	/** `{ openai?: { base?, endpoints? }, … }` 对象或 JSON 字符串 */
 	endpoints?: unknown;
-	/** 创建必填；PATCH 省略 = 不改，空串/null = 清空 */
+	/** 仅配置资源凭据的站点无需默认 Key。 */
+	resource_only?: boolean;
+	/** 普通创建必填；PATCH 省略 = 不改，空串/null = 清空 */
 	api_key?: unknown;
 	/** `active` | `disabled` */
 	status?: unknown;
@@ -292,6 +295,7 @@ export type AdminModelsImportOutput = {
 
 /** ---------- 列表/详情行（与 D1 + JOIN 列对齐） ---------- */
 export type AdminProviderRow = {
+	version?: string;
 	id: string;
 	name: string;
 	/** 由供应商目录模板名称 / Endpoint 动态推导，或在 `kind` 已设置时由模板决定。不单独落库。 */

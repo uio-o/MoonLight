@@ -231,7 +231,7 @@ async function forwardGeminiImage(
 		inboundHeaders: c.req.raw.headers,
 		upstreamTimeoutMs: resolveImageTimeoutMs(c.env),
 	});
-	const { response, errorBodyText, internalErrorCode, isGatewaySelfError } =
+	const { response, errorBodyText, internalErrorCode, classification, isGatewaySelfError } =
 		await materializeNonOkResponse(proxyResult.response, { requestProtocol: 'gemini' });
 	if (!streaming) await proxyResult.usagePromise.catch(() => undefined);
 	if (response.ok && !streaming && (proxyResult.meta?.imageCount ?? 0) > 0) {
@@ -246,7 +246,7 @@ async function forwardGeminiImage(
 					proxyResult.response.headers.get('content-type'),
 					errorBodyText,
 					formatHttpErrorTextForRequestLog(proxyResult.response.status, proxyResult.response.headers.get('content-type'), errorBodyText),
-					{ clientErrorCircuitEnabled: false, surfaceCategory: 'images', isGatewaySelfError },
+					{ clientErrorCircuitEnabled: false, surfaceCategory: 'images', classification, isGatewaySelfError },
 				)
 			: null;
 	const alertCircuitEvents = userModelCircuitEvent

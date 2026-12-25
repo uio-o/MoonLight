@@ -13,7 +13,7 @@ import type {
 import type { ProviderFormData, ProviderImportCatalogRow, ProviderImportResult } from './types';
 
 export async function fetchProvidersList(): Promise<GatewayProvider[]> {
-	const response = await fetch('/api/admin/providers');
+	const response = await fetch('/api/admin/providers', { cache: 'no-store' });
 	const data = await readApiJson<GatewayProvider[]>(response);
 	if (data.success && data.data) {
 		return sortProvidersByKindThenName(data.data, 'en', 'Custom');
@@ -24,8 +24,8 @@ export async function fetchProvidersList(): Promise<GatewayProvider[]> {
 export async function saveProvider(
 	formData: ProviderFormData,
 	editingProviderId: string | null,
-	{ updateApiKey = true }: { updateApiKey?: boolean } = {}
-): Promise<{ success: true } | { success: false; message: string }> {
+	{ updateApiKey = true, version }: { updateApiKey?: boolean; version?: string } = {}
+): Promise<{ success: true; version?: string } | { success: false; message: string; conflict?: boolean }> {
 	const invalidCustomParamsProtocol = findInvalidCustomParamsBodyProtocol(formData);
 	if (invalidCustomParamsProtocol) {
 		return {
@@ -50,6 +50,7 @@ export async function saveProvider(
 
 	let response: Response;
 	if (editingProviderId) {
+		if (version) payload.version = version;
 		response = await fetch(`/api/admin/providers/${encodeURIComponent(editingProviderId)}`, {
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
@@ -57,7 +58,8 @@ export async function saveProvider(
 		});
 	} else {
 		if (!apiKey) {
-			return { success: false, message: 'api_key is required' };
+			if (!Object.keys(formDataToEndpointsMap(formData)).length) return { success: false, message: 'api_key is required' };
+			payload.resource_only = true;
 		}
 		const customId = formData.id.trim();
 		if (customId) {
@@ -71,9 +73,42 @@ export async function saveProvider(
 		});
 	}
 
-	const data = await readApiJson(response);
-	if (data.success) return { success: true };
-	return { success: false, message: data.message || 'Save failed' };
+	if (response.status >= 500) throw new Error('Unconfirmed provider write');
+	const data = await readApiJson<{ version?: string }>(response);
+	if (data.success) return data.data?.version ? { success: true, version: data.data.version } : { success: true };
+	return { success: false, message: data.message || 'Save failed', conflict: response.status === 409 };
+}
+
+export type ProviderSaveAttempt = {
+	id: string;
+	form: ProviderFormData;
+	editingId: string | null;
+	originalVersion?: string;
+	updateApiKey: boolean;
+	// undefined before sending, null when the server may have committed without a receipt.
+	writtenVersion?: string | null;
+};
+
+/** A retry of an uncertain write is a read. Never resubmit an old form over another edit. */
+export async function confirmProviderSave(attempt: ProviderSaveAttempt) {
+	if (attempt.writtenVersion === undefined) {
+		attempt.writtenVersion = null;
+		const saved = await saveProvider({ ...attempt.form, id: attempt.id }, attempt.editingId, {
+			updateApiKey: attempt.updateApiKey, version: attempt.originalVersion,
+		});
+		if (!saved.success) return { state: 'rejected' as const, ...saved };
+		attempt.writtenVersion = saved.version ?? null;
+	}
+	const rows = await fetchProvidersList();
+	const current = rows.find(row => row.id === attempt.id);
+	if (attempt.writtenVersion && current?.version === attempt.writtenVersion) {
+		return { state: 'confirmed' as const, rows };
+	}
+	if (attempt.writtenVersion && (!current || current.version === attempt.originalVersion)) {
+		return { state: 'unconfirmed' as const, rows };
+	}
+	// A lost receipt or a newer row needs explicit review, even if its name and status match.
+	return { state: 'conflict' as const, rows };
 }
 
 export async function deleteProvider(

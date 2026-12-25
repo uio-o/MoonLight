@@ -246,8 +246,8 @@ adminProvidersRoutes.patch("/:id", async (c) => {
 	}
 	try {
 		const repos = c.get("repositories");
-		await updateProviderService(repos, id, body, c.env);
-		return c.json({ success: true, message: "Provider updated successfully" });
+		const version = await updateProviderService(repos, id, body, c.env);
+		return c.json({ success: true, message: "Provider updated successfully", data: version ? { version } : undefined });
 	} catch (error) {
 		return handleAdminRouteError(c, error, "Failed to update provider");
 	}

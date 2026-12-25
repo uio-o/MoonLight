@@ -88,6 +88,7 @@ export type ModelRouteDetailRow = ModelRouteRow & { created_at?: string };
 
 /** Provider 列表 / 管理视图。 */
 export interface ProviderAdminRow {
+	version?: string;
 	id: string;
 	name: string;
 	/** 导入模板英文名、`__custom__`，或空字符串（尚未分类）。与 `name` 联合唯一。 */

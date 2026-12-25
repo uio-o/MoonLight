@@ -17,10 +17,12 @@ import {
 	fetchProviderApiKeyPlaintext,
 	fetchProvidersList,
 	importProviderPresets,
-	saveProvider,
+	confirmProviderSave,
+	type ProviderSaveAttempt,
 	toggleProviderStatus,
 } from './provider-api';
 import {
+	formDataToEndpointsMap,
 	providerMatchesListFilter,
 	providerMatchesSearch,
 	providerToFormData,
@@ -65,6 +67,8 @@ export function useProvidersPageState() {
 	const tKind = useTranslations('providers.kind');
 	const tImport = useTranslations('providers.import');
 	const tModal = useTranslations('providers.modal');
+	const tSupplier = useTranslations('providers.supplier');
+	const pendingSave = useRef<ProviderSaveAttempt | null>(null);
 	const tCommon = useTranslations('common');
 	const { notify, confirm } = useFeedback();
 	const searchParams = useSearchParams();
@@ -231,6 +235,7 @@ export function useProvidersPageState() {
 	}, [formData.api_key]);
 
 	const handleCreate = useCallback(() => {
+		pendingSave.current = null;
 		setIsApiKeyLoading(false);
 		apiKeyTouchedRef.current = false;
 		apiKeyLoadGenRef.current += 1;
@@ -253,6 +258,7 @@ export function useProvidersPageState() {
 		setIsApiKeyLoading(canReadSecret);
 		const loadGen = ++apiKeyLoadGenRef.current;
 		apiKeyTouchedRef.current = false;
+		pendingSave.current = null;
 		setEditingProvider(provider);
 		setDuplicateSourceId(null);
 		setFormData({
@@ -288,6 +294,7 @@ export function useProvidersPageState() {
 			apiKeyLoadGenRef.current += 1;
 			setEditingProvider(null);
 			setDuplicateSourceId(provider.id);
+			pendingSave.current = null;
 			setFormData({
 				...providerToFormData(provider),
 				id: provider.kind === CUSTOM_PROVIDER_KIND ? generateCustomProviderId() : '',
@@ -415,8 +422,8 @@ export function useProvidersPageState() {
 	}, [importSelected, locale, notify, refreshProviders, tImport]);
 
 	const handleSave = useCallback(async () => {
-		if (!editingProvider && !formData.api_key.trim()) {
-			setSaveError(tModal('apiKeyRequiredError'));
+		if (!editingProvider && !formData.api_key.trim() && !Object.keys(formDataToEndpointsMap(formData)).length) {
+			setSaveError(tSupplier('address'));
 			return;
 		}
 		if (!editingProvider && !formData.kind.trim()) {
@@ -426,24 +433,36 @@ export function useProvidersPageState() {
 		setSaveError('');
 		setIsSaving(true);
 		try {
-			const result = await saveProvider(formData, editingProvider?.id ?? null, {
-				// An untouched field may still be waiting for the reveal request, or its load may have failed.
-				// Omit it in that case; an explicit user edit sends the actual value, including an empty string.
+			const attempt = pendingSave.current ??= {
+				id: editingProvider?.id || formData.id.trim() || generateCustomProviderId(),
+				form: formData,
+				editingId: editingProvider?.id ?? null,
+				originalVersion: editingProvider?.version,
 				updateApiKey: !editingProvider || apiKeyTouchedRef.current,
-			});
-			if (result.success) {
-				setShowModal(false);
-				void refreshProviders();
-			} else {
-				setSaveError(result.message);
+			};
+			const result = await confirmProviderSave(attempt);
+			if (result.state === 'rejected') {
+				pendingSave.current = null;
+				setSaveError(result.conflict ? tSupplier('conflict') : result.message);
+				return;
 			}
-		} catch (error) {
-			console.error('Save error:', error);
-			setSaveError(tCommon('saveFailed'));
+			setProviders(result.rows);
+			if (attempt.form !== formData || result.state === 'conflict') {
+				setSaveError(tSupplier('conflict'));
+				return;
+			}
+			if (result.state === 'unconfirmed') {
+				setSaveError(tSupplier('unconfirmed'));
+				return;
+			}
+			pendingSave.current = null;
+			setShowModal(false);
+		} catch {
+			setSaveError(tSupplier('unconfirmed'));
 		} finally {
 			setIsSaving(false);
 		}
-	}, [editingProvider, formData, refreshProviders, tModal, tCommon]);
+	}, [editingProvider, formData, tModal, tSupplier]);
 
 	const closeProviderModal = useCallback(() => {
 		if (isSaving || isDeleting) return;

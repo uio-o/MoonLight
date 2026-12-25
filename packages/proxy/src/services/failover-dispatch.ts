@@ -8,12 +8,14 @@ import { DEFAULT_ROUTE_STRATEGY, fingerprintProviderApiKey } from '@octafuse/cor
 import { overlayClientHeadersOnRouteCustomParams } from '@octafuse/core/route-custom-params';
 import type { RoutePoolStickyRoutingConfig } from '@octafuse/core/db/route-pool-sticky-types';
 import type { ClientAbortPolicy } from '@octafuse/core/lib/client-abort-policy';
+import { MoonlightFailureResponse, moonlightFailureStatus } from './upstream-error-code';
 import { captureFailedUsage } from './moonlight-attempt-usage';
 import type { RouteResult } from './model-router';
 import type { UsageFromStream } from './proxy';
 import { EMPTY_USAGE } from './proxy';
 import { buildRouteAttemptPlan } from './route-attempt-planner';
 import {
+	circuitScope,
 	getProviderCircuitRemainingMs,
 	markProviderFailure,
 	markProviderSuccess,
@@ -450,7 +452,7 @@ export async function failoverDispatch(
 			.slice(fromIndex + 1)
 			.find(
 				(candidate) =>
-					getProviderCircuitRemainingMs(candidate.providerId, Date.now(), candidate.providerModelName) <= 0
+					getProviderCircuitRemainingMs(circuitScope(candidate), Date.now(), candidate.providerModelName) <= 0
 			) ?? null;
 
 	const finish = (result: ProxyFailoverResult): ProxyFailoverResult => ({
@@ -487,7 +489,7 @@ export async function failoverDispatch(
 			Boolean(stickyRoute) && route.targetId === stickyRoute!.targetId && attemptIndex === 0;
 
 		const circuitRemainingMs = getProviderCircuitRemainingMs(
-			route.providerId,
+			circuitScope(route),
 			Date.now(),
 			route.providerModelName
 		);
@@ -529,7 +531,7 @@ export async function failoverDispatch(
 				actual.failure = isUpstreamClientAbortError(err) ? 'client_cancelled' : 'fetch';
 				captureFailedUsage(actual, '');
 			}
-			const errMessage = err instanceof Error ? err.message : String(err);
+			const errMessage = actual ? 'Upstream connection failed' : err instanceof Error ? err.message : String(err);
 			// 只认调用方显式抛出的取消错误。客户端断连不会中途掐掉上游（要 drain usage 记账），
 			// 所以头超时 / 建连失败仍如实记为供应商故障；记录后按 499 收口。
 			if (isUpstreamClientAbortError(err)) {
@@ -610,6 +612,7 @@ export async function failoverDispatch(
 		}
 
 		if (actual) {
+			if (!isSuccessfulDispatchResponse(response)) upstreamRequestId = null;
 			actual.status = response.status;
 			actual.requestId = upstreamRequestId;
 			actual.size = dispatchMeta?.imageBillingSize;
@@ -621,7 +624,7 @@ export async function failoverDispatch(
 		if (isSuccessfulDispatchResponse(response)) {
 			if (actual) delete actual.initialUsage;
 			timing?.markFinalAttempt(timingAttempt);
-			markProviderSuccess(route.providerId, Date.now(), route.providerModelName);
+			markProviderSuccess(circuitScope(route), Date.now(), route.providerModelName);
 			if (stickySession) {
 				if (isStickyAttempt && stickySession.bindingToken) {
 					scheduleStickyTouchIfNeeded(repos, stickySession);
@@ -650,12 +653,13 @@ export async function failoverDispatch(
 		const imageAbort = shouldFailImmediatelyForImageAbort(dispatchMeta);
 		const rawErrorPrefix = imageAbort ? '' : await readErrorBodyPrefixSafe(response, requestSignal);
 		const contentType = response.headers.get('content-type');
+		const failureStatus = actual ? moonlightFailureStatus(response.status) : response.status;
 		const normalized = imageAbort
 			? null
 			: normalizeUpstreamError({
-					status: response.status,
+					status: failureStatus,
 					contentType,
-					bodyText: rawErrorPrefix,
+					bodyText: failureStatus === response.status ? rawErrorPrefix : '',
 				});
 		const configurableCode =
 			!imageAbort && normalized !== null && isFailoverConfigurableErrorCode(normalized.internalCode)
@@ -675,7 +679,7 @@ export async function failoverDispatch(
 		let circuit: FailoverCircuitNote = 'none';
 		if (classification.failureKind) {
 			const circuitResult = markProviderFailure(
-				route.providerId,
+				circuitScope(route),
 				classification.failureKind,
 				classification.failureKind === GatewayErrorCode.upstreamRateLimited
 					? parseRetryAfterMs(response.headers.get('retry-after'))
@@ -705,8 +709,19 @@ export async function failoverDispatch(
 		if (actual) {
 			actual.failure = dispatchMeta?.imageAbortReason ?? failureKind;
 			captureFailedUsage(actual, rawErrorPrefix, dispatchMeta);
+			// Failure bodies, status text and arbitrary headers may echo even an exchanged token.
+			// Keep the original classification and billing counts, never the upstream envelope.
+			discardErrorBody(response);
+			const protocol = route.moonlight?.pricing.trace.requestProtocol;
+			const classified = normalized ?? normalizeUpstreamError({ status: response.status, bodyText: '' });
+			const image = protocol === 'openai-images' || protocol === 'gemini-images'
+				? { prefix: rawErrorPrefix, credential: route.providerApiKey, gemini: protocol === 'gemini-images' }
+				: undefined;
+			response = new MoonlightFailureResponse(response.status, classified, image);
+			lastResponse = response;
+			dispatchMeta = { imageAbortReason: dispatchMeta?.imageAbortReason };
 		}
-		const reason = rawErrorPrefix
+		const reason = !actual && rawErrorPrefix
 			? formatHttpErrorTextForRequestLog(response.status, contentType, rawErrorPrefix)
 			: `HTTP ${response.status}`;
 		timing?.markAttemptFailure(timingAttempt, {

@@ -139,6 +139,7 @@ export const API_KEY_BUDGET_AUDIT_SOURCE_CHANNELS = [
 ] as const;
 
 export interface GatewayProvider {
+  version?: string;
   id: string;
   name: string;
   /** 导入模板英文名、`__custom__`，或空字符串（尚未分类）。 */

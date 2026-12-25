@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+	confirmProviderSave,
 	deleteProviderRoutes,
 	fetchProviderApiKeyPlaintext,
 	fetchProviderRoutes,
@@ -28,6 +29,56 @@ function route(id: string, providerId = 'provider-1'): RouteListRow {
 function json(body: unknown) {
 	return Response.json(body);
 }
+
+describe('provider write confirmation', () => {
+	const form = { ...EMPTY_PROVIDER_FORM, name: 'Site', kind: '__custom__', note: 'edited',
+		openai: { ...EMPTY_PROVIDER_FORM.openai, base: 'http://127.0.0.1/v1' } };
+	for (const editingId of [null, 'site']) {
+		const method = editingId ? 'PATCH' : 'POST';
+		const input = { id: 'site', editingId, originalVersion: editingId ? '10' : undefined, form, updateApiKey: false };
+		it(method + ' confirms only the returned version after a stale read or 503', async t => {
+			const attempt = { ...input };
+			const reads = ['stale', '503', '11'];
+			let writes = 0;
+			t.mock.method(globalThis, 'fetch', async (_url: string, init?: RequestInit) => {
+				if (init?.method) {
+					writes++;
+					assert.equal(init.method, method);
+					assert.equal(JSON.parse(String(init.body)).version, input.originalVersion);
+					return json({ success: true, data: { version: '11' } });
+				}
+				const next = reads.shift();
+				if (next === '503') return Response.json({ success: false }, { status: 503 });
+				const version = next === 'stale' ? input.originalVersion : next;
+				return json({ success: true, data: version ? [{ ...form, id: 'site', version }] : [] });
+			});
+			assert.equal((await confirmProviderSave(attempt)).state, 'unconfirmed');
+			await assert.rejects(confirmProviderSave(attempt));
+			assert.equal((await confirmProviderSave(attempt)).state, 'confirmed');
+			assert.equal(writes, 1);
+		});
+		for (const lost of [true, false]) {
+			it(method + ' protects concurrent edits after lost ' + (lost ? 'receipt' : 'readback'), async t => {
+				const attempt = { ...input };
+				let writes = 0;
+				let concurrent = false;
+				t.mock.method(globalThis, 'fetch', async (_url: string, init?: RequestInit) => {
+					if (init?.method) {
+						writes++;
+						if (lost) throw new Error('connection closed');
+						return json({ success: true, data: { version: '11' } });
+					}
+					if (!concurrent) throw new Error('read failed');
+					return json({ success: true, data: [{ ...form, id: 'site', note: 'concurrent', version: '12' }] });
+				});
+				await assert.rejects(confirmProviderSave(attempt));
+				concurrent = true;
+				assert.equal((await confirmProviderSave(attempt)).state, 'conflict');
+				assert.equal(writes, 1);
+			});
+		}
+	}
+});
 
 describe('provider related routes API', () => {
 	it('scopes the query to the encoded provider ID and forwards cancellation', async (context) => {

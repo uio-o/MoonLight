@@ -19,6 +19,7 @@ import {
   type SanitizedGeminiSignatures,
 } from './gemini-thought-signature';
 import { sanitizeRewrappedHeaders } from './response-headers';
+import { protectMoonlightStream } from './moonlight-stream';
 import { extractUpstreamRequestId, normalizeUpstreamId } from './upstream-request-id';
 import type { RequestTimingAttempt, RequestTimingCollector } from '../request-timing';
 import {
@@ -457,6 +458,7 @@ export async function dispatchGeminiRoute(
       }
     }
     timing?.markAttemptHeaders(attempt, response.status);
+    response = protectMoonlightStream(response, route, resolved.secret, action === 'streamGenerateContent');
     const upstreamRequestId = extractUpstreamRequestId(response.headers);
 
     if (response.ok && response.body) {

@@ -187,6 +187,64 @@ describe('dispatchOpenAiRoute', () => {
 		assert.equal(await result.response.text(), body);
 	});
 
+	for (const key of ['completion_tokens', 'content', 'event', 'hello', '2']) {
+		it(`keeps MoonLight SSE fields, text and usage for a credential matching ${key}`, async () => {
+			const route = openaiRoute({ targetId: 'moonlight:chat', providerApiKey: key });
+			const delta = { choices: [{ delta: { content: 'hello world' }, finish_reason: null }] };
+			const tail = { choices: [], usage: { prompt_tokens: 1, completion_tokens: 2 } };
+			const frames = [delta, tail].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n';
+			mock.method(globalThis, 'fetch', async () => new Response(frames, { headers: { 'Content-Type': 'text/event-stream' } }));
+			const result = await dispatchOpenAiRoute(route, { stream: true }, undefined, null, undefined, { firstEventTimeoutMs: 1000 });
+			const text = await result.response.text();
+			const usage = await result.usagePromise;
+			assert.equal(usage.output_tokens, 2);
+			assert.equal(usage.input_tokens, 1);
+			assert.equal(result.response.headers.get('content-type'), 'text/event-stream');
+			assert.equal(text, frames);
+		});
+	}
+
+	it('keeps SSE event and error types when a short key also occurs in a diagnostic', async () => {
+		const route = openaiRoute({ targetId: 'moonlight:chat', providerApiKey: 'error' });
+		const frames = 'data: {"choices":[{"delta":{"content":"error text"}}]}\n\n' +
+			'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error",\n' +
+			'data: "message":"Bearer error"},"usage":{"completion_tokens":2,"extra":"Bearer error"}}\n\n';
+		mock.method(globalThis, 'fetch', async () => new Response(frames, { headers: { 'Content-Type': 'text/event-stream' } }));
+		const result = await dispatchOpenAiRoute(route, { stream: true }, undefined, null, undefined, { firstEventTimeoutMs: 1000 });
+		const text = await result.response.text();
+		const usage = await result.usagePromise;
+		assert.match(text, /"content":"error text"/);
+		assert.match(text, /event: error\ndata: {"type":"error","error":{"type":"rate_limit_error"/);
+		assert.equal(usage.output_tokens, 2);
+		assert.equal(usage.stream_error, 'Bearer [redacted]');
+		assert.doesNotMatch(text + JSON.stringify(usage), /Bearer error/);
+	});
+
+	it('redacts a MoonLight error after the first event before forwarding and accounting', async () => {
+		const route = openaiRoute({ targetId: 'moonlight:chat', providerApiKey: 'fixture/stream+token' });
+		const delta = 'data: {"choices":[{"delta":{"content":"你好"}}]}\r\n\r\n';
+		const error = 'data: ' + JSON.stringify({
+			error: { message: 'failed ' + route.providerApiKey, code: 503 },
+			usage: { prompt_tokens: 2, completion_tokens: 1, detail: encodeURIComponent(route.providerApiKey) },
+		});
+		const bytes = new TextEncoder().encode(delta + error + '\r\n\r\n');
+		mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+			start(controller) {
+				for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+				controller.close();
+			},
+		}), { headers: { 'Content-Type': 'text/event-stream', 'x-request-id': route.providerApiKey } }));
+		const result = await dispatchOpenAiRoute(route, { stream: true }, undefined, null, undefined, { firstEventTimeoutMs: 1000 });
+		const text = await result.response.text();
+		const usage = await result.usagePromise;
+		assert.equal(result.upstreamRequestId, null);
+		assert.match(text, /你好/);
+		assert.match(text, /failed \[redacted\]/);
+		assert.equal(usage.stream_error, 'failed [redacted]');
+		assert.equal(usage.output_tokens, 1);
+		assert.doesNotMatch(text + JSON.stringify(usage), /fixture/);
+	});
+
 	it('parses SSE usage across chunk boundaries and strips mid-stream usage', async () => {
 		const encoder = new TextEncoder();
 		const delta = `data: ${JSON.stringify({

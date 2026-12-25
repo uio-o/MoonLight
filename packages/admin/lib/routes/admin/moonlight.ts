@@ -1,10 +1,52 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { mutateSupplier, readSupplier } from '@/lib/services/admin/supplier-service';
+import { isAdminServiceError } from '@/lib/services/admin/errors';
+import { jsonErr } from './error-response';
 import { validateMoonlightGatewayGroupInput } from '@octafuse/core';
 import type { AdminEnv } from '@/lib/admin-env';
 import { requireAdminPrincipal } from '@/lib/middleware/admin-auth';
 
 export const adminMoonlightRoutes = new Hono<AdminEnv>();
 adminMoonlightRoutes.use('*', requireAdminPrincipal);
+
+function supplierError(c: Context, error: unknown) {
+	if (isAdminServiceError(error)) return jsonErr(c, error.status, error.message);
+	// Database errors can contain bound credentials. Never forward or log their details.
+	const code = (error as { code?: string })?.code;
+	if (code === '23505') return jsonErr(c, 409, 'Duplicate account name or direct authorization');
+	if (code === '23503') return jsonErr(c, 400, 'Invalid supplier account or upstream group');
+	return jsonErr(c, 500, 'Supplier operation failed');
+}
+
+adminMoonlightRoutes.get('/sites/:site', async c => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+	try {
+		return c.json({ success: true, data: await readSupplier(client, c.req.param('site')) });
+	} catch (error) {
+		return supplierError(c, error);
+	}
+});
+
+for (const collection of ['accounts', 'groups', 'resources'] as const) {
+	const path = '/sites/:site/' + collection;
+	const write = async (c: Context<AdminEnv>) => {
+		const client = c.get('repositories').client;
+		if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+		try {
+			const body = await c.req.text();
+			const data = await mutateSupplier(client, c.req.param('site')!, c.get('principal').id, collection,
+				c.req.method, c.req.param('id'), body ? JSON.parse(body) : {});
+			return c.json({ success: true, data }, c.req.method === 'POST' ? 201 : 200);
+		} catch (error) {
+			if (error instanceof SyntaxError) return jsonErr(c, 400, 'Invalid JSON');
+			return supplierError(c, error);
+		}
+	};
+	adminMoonlightRoutes.post(path, write);
+	adminMoonlightRoutes.patch(path + '/:id', write);
+	adminMoonlightRoutes.delete(path + '/:id', write);
+}
 
 adminMoonlightRoutes.get('/groups', async (c) => {
 	const client = c.get('repositories').client;

@@ -7,6 +7,7 @@ import type { RouteResult } from '../model-router';
 import type { UsageFromStream } from '../proxy';
 import { buildRouteRequestBody } from '../route-default-params';
 import { sanitizeRewrappedHeaders } from './response-headers';
+import { protectMoonlightStream } from './moonlight-stream';
 import { extractUpstreamRequestId, normalizeUpstreamId } from './upstream-request-id';
 import type { RequestTimingAttempt, RequestTimingCollector } from '../request-timing';
 import {
@@ -348,7 +349,7 @@ export async function dispatchAnthropicRoute(
   };
   const isStreamRequest = (requestBody as { stream?: unknown }).stream === true;
   return withStreamDisconnect(options, isStreamRequest, requestSignal, async (control) => {
-    const response = await fetchUntilHeaders(
+    let response = await fetchUntilHeaders(
       url,
       {
         method: 'POST',
@@ -366,6 +367,7 @@ export async function dispatchAnthropicRoute(
       control.beforeFirstEvent
     );
     timing?.markAttemptHeaders(attempt, response.status);
+    response = protectMoonlightStream(response, route, secret);
     const upstreamRequestId = extractUpstreamRequestId(response.headers);
 
     if (response.ok && response.body) {

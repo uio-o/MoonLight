@@ -11,7 +11,7 @@ import {
 	type RoutePoolStickyRoutingConfig,
 } from '@octafuse/core/db/route-pool-sticky-types';
 import type { RouteResult } from './model-router';
-import { getProviderCircuitRemainingMs } from './provider-circuit-breaker';
+import { circuitScope, getProviderCircuitRemainingMs } from './provider-circuit-breaker';
 import type { UpstreamFailureClassification } from './upstream-error-normalizer';
 
 export { hashAffinityKey } from '@octafuse/core/db/route-affinity-key';
@@ -208,7 +208,7 @@ export async function resolveStickySession(
 			session.staleToken = row.binding_token;
 			return { session, stickyRoute: null };
 		}
-		if (getProviderCircuitRemainingMs(stickyRoute.providerId, nowMs, stickyRoute.providerModelName) > 0) {
+		if (getProviderCircuitRemainingMs(circuitScope(stickyRoute), nowMs, stickyRoute.providerModelName) > 0) {
 			session.lookup = 'invalid_circuit';
 			return { session, stickyRoute: null };
 		}
