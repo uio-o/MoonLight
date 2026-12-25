@@ -401,6 +401,7 @@ export async function runProxyPipeline<TBody>(
 		response,
 		errorBodyText,
 		internalErrorCode,
+		classification,
 		isGatewaySelfError,
 	} = await materializeNonOkResponse(proxyResult.response, {
 		requestSignal: c.req.raw.signal,
@@ -424,6 +425,7 @@ export async function runProxyPipeline<TBody>(
 			),
 			{
 				surfaceCategory: 'text',
+				classification,
 				isGatewaySelfError,
 			}
 		);

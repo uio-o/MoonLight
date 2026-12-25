@@ -383,7 +383,8 @@ export interface ProvidersRepository {
 		status?: string;
 		/** `providers.custom_params` JSON 文本（按协议分组的默认 headers/body），未传 = `null`。 */
 		customParams?: string | null;
-	}): Promise<void>;
+	}): Promise<string | void>;
+	updateProviderReturningVersion?(id: string, body: Record<string, unknown>, expectedVersion?: string): Promise<string | null>;
 	updateProviderByPatch(id: string, body: Record<string, unknown>): Promise<number>;
 	deleteProviderById(id: string): Promise<number>;
 	getProviderById(id: string): Promise<ProviderRow | null>;

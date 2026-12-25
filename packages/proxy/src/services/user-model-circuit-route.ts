@@ -49,6 +49,7 @@ export type UserModelCircuitTriggerOptions = {
 	surfaceCategory?: string;
 	/** 网关自造错误（`gateway.*` / `circuit.*`）不应写入 user+model 上游熔断。 */
 	isGatewaySelfError?: boolean;
+	classification?: ReturnType<typeof normalizeUpstreamError>;
 };
 
 /**
@@ -125,7 +126,7 @@ export function maybeTriggerUserModelCircuitFromUpstream(
 		return null;
 	}
 
-	const normalized = normalizeUpstreamError({
+	const normalized = options?.classification ?? normalizeUpstreamError({
 		status,
 		contentType,
 		bodyText: errorBodyText,

@@ -29,7 +29,7 @@ function fail(status: number, message: string, meta: ProxyDispatchMeta, abort?: 
 	meta.imageUsage ??= null;
 	if (abort) meta.imageAbortReason = abort;
 	return {
-		response: new Response(JSON.stringify(payload), {
+		response: new Response(status === 304 ? null : JSON.stringify(payload), {
 			status,
 			headers: { 'Content-Type': 'application/json' },
 		}),

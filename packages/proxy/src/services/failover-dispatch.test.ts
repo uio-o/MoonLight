@@ -10,6 +10,8 @@ import {
 	UpstreamHeadersTimeoutError,
 } from './egress/upstream-fetch-timeout';
 import { RequestTimingCollector } from './request-timing';
+import { MoonlightFailureResponse } from './upstream-error-code';
+import { normalizeUpstreamError } from './upstream-error-normalizer';
 import { GatewayErrorCode } from './gateway-error-codes';
 import {
 	isProviderCircuitOpen,
@@ -30,6 +32,14 @@ const defaultOptions = {
 beforeEach(() => {
 	resetProviderCircuitStateForTests();
 	setCircuitBreakerPolicyForTests(null);
+});
+
+it('builds a controlled MoonLight JSON failure for a bodyless upstream status', async () => {
+	const original = normalizeUpstreamError({ status: 304, bodyText: '' });
+	const failure = new MoonlightFailureResponse(304, original);
+	assert.equal(failure.status, 502);
+	assert.equal(failure.classification.clientStatus, 502);
+	assert.equal((await failure.json() as { error: { code: string } }).error.code, GatewayErrorCode.upstreamServerError);
 });
 
 describe('dispatch success response', () => {

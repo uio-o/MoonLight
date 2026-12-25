@@ -593,6 +593,44 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		}
 	});
 
+	await t.test('M1: bodyless 304 image failures are accounted before returning 502', async () => {
+		for (const upstream of ['gemini', 'openai'] as const) {
+			for (const path of [geminiPath, generationPath]) {
+				await reset();
+				const target = await resource(upstream, 'bodyless');
+				replies.set(target.path, res => res.writeHead(304, { 'x-request-id': 'mock-key' }).end());
+				const result = await send(path, path === geminiPath ? generate : openai);
+				const body = await result.response.text();
+				await result.accounted();
+				assert.equal(result.response.status, 502);
+				const requestId = result.response.headers.get('x-octafuse-request-id');
+				const [row] = await sql`SELECT l.*, s.calculation_snapshot FROM octafuse_gateway.api_key_request_logs l
+					JOIN octafuse_gateway.moonlight_settlements s ON s.request_id = l.id WHERE l.id = ${requestId}`;
+				assert.equal(row.status, 'error');
+				assert.equal(Number(row.charged_cost), 0);
+				assert.equal(row.calculation_snapshot.attempts[0].status, 304);
+				assert.doesNotMatch(body + JSON.stringify(row), /mock-key/);
+			}
+		}
+	});
+
+	await t.test('image errors discard reflected credentials while keeping the client protocol', async () => {
+		for (const upstream of ['gemini', 'openai'] as const) {
+			await reset();
+			const target = await resource(upstream, 'reflected');
+			replies.set(target.path, res => json(res, { error: { message: 'invalid mock-key', details: ['mock-key'] } }, 400));
+			for (const path of [geminiPath, generationPath]) {
+				const result = await send(path, path === geminiPath ? generate : openai);
+				const answer = await result.response.json();
+				await result.accounted();
+				assert.equal(result.response.status, 400);
+				assert.doesNotMatch(JSON.stringify(answer), /mock-key/);
+				if (path === geminiPath) assert.equal(answer.error.code, 400);
+				else assert.equal(answer.error.type, 'invalid_request_error');
+			}
+		}
+	});
+
 	await t.test('streaming, unsupported ratios and generation-only reference images are rejected before outbound', async () => {
 		await reset();
 		const target = await resource('openai', 'openai-image-model');
@@ -742,6 +780,43 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		await billed(generationPath, { ...openai, size: '1024x1024' }, 0.3, 0, 'error');
 		assert.deepEqual(calls.map(c => c.path), Array(4).fill(target.path));
 	});
+	await t.test('M1: a credential matching IMAGE preserves Gemini token pricing and modality', async () => {
+		await reset();
+		const target = await resource('gemini', 'image-usage');
+		await sql`UPDATE octafuse_gateway.providers SET api_key = 'IMAGE' WHERE id = ${target.id}`;
+		await price(target.id, perToken, perToken);
+		replies.set(target.streamPath, res => {
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.end('data: ' + JSON.stringify(geminiImage) + '\n\n');
+		});
+		const snapshot = await billed(streamPath, generate, 0.3, 0.8);
+		assert.equal(snapshot.attempts[0].imageUsage.image_output_tokens, 100);
+	});
+
+	await t.test('M1: Gemini late errors retain the delivered image and redact the wire key', async () => {
+		await reset();
+		const primary = await resource('gemini', 'late-error');
+		await price(primary.id, perImage, perImage);
+		replies.set(primary.streamPath, res => {
+			res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+			res.write('data: ' + JSON.stringify(geminiImage) + '\n\n');
+			res.end('data: {"error":{"message":"invalid mock-key","code":503}}\n\n');
+		});
+		const result = await send(streamPath, generate);
+		const body = await result.response.text();
+		await result.accounted();
+		assert.ok(body.includes(JSON.stringify(geminiImage)));
+		assert.match(body, /invalid \[redacted\]/);
+		const requestId = result.response.headers.get('x-octafuse-request-id');
+		const [row] = await sql`SELECT l.*, s.user_charge, s.upstream_cost, s.calculation_snapshot
+			FROM octafuse_gateway.api_key_request_logs l JOIN octafuse_gateway.moonlight_settlements s
+			ON s.request_id = l.id WHERE l.id = ${requestId}`;
+		assert.doesNotMatch(body + JSON.stringify(row), /mock-key/);
+		assert.equal(row.status, 'incomplete');
+		assert.equal(Number(row.user_charge), 0.8);
+		assert.equal(Number(row.upstream_cost), 0.3);
+	});
+
 	await t.test('A35: exclude thought images and never replay an interrupted Gemini image', async () => {
 		await reset();
 		const primary = await resource('gemini', 'image-primary');

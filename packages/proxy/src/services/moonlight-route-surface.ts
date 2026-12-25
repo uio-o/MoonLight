@@ -14,6 +14,7 @@ import {
 	type MoonlightModelAccessMode,
 	getUserChargedCostFactorMode,
 	fingerprintProviderApiKey,
+	PROVIDER_IMPORT_PENDING_API_KEY,
 	isRouteAdapterCompatible,
 	listConversionAdapters,
 	normalizeUpstreamProtocol,
@@ -120,7 +121,13 @@ interface MoonlightRouteRow {
 	resource_id: string;
 	resource_name: string;
 	resource_status: string;
-	credential_ref: string | null;
+	provider_id: string;
+	provider_name: string;
+	provider_kind: string;
+	custom_params: string | null;
+	endpoints: string | null;
+	provider_available: boolean;
+	api_key: string | null;
 	resource_capabilities: unknown;
 	mapping_id: string;
 	upstream_model_name: string;
@@ -412,18 +419,18 @@ function allowsModel(access: MoonlightKeyAccessRow, id: string) {
 	return isMoonlightModelAllowed(access.moonlight_model_access_mode, asStringArray(access.moonlight_model_ids), id, access.authorized === true);
 }
 
-type ListedRoute = MoonlightRouteRow & Pick<MoonlightGatewayModelRow, 'id' | 'name' | 'pricing_profile'> & {
-	endpoints: string | null;
-	provider_available: boolean | null;
-};
+type ListedRoute = MoonlightRouteRow & Pick<MoonlightGatewayModelRow, 'id' | 'name' | 'pricing_profile'>;
 
 async function loadGroupRoutes(client: PgClient, groupId: string, modelId: string | null) {
 	return (await client.raw`
 		SELECT gm.id, gm.name, COALESCE(gm.pricing_profile, local_model.pricing_profile) AS pricing_profile,
-			p.endpoints, (p.status <> 'disabled' AND p.api_key <> '') AS provider_available,
-			gr.priority, gr.weight, (gr.enabled AND a.status = 'active') AS group_resource_enabled,
+			p.id AS provider_id, p.name AS provider_name, p.kind AS provider_kind, p.endpoints, p.custom_params,
+			(p.status = 'active' AND btrim(auth.secret) NOT IN ('', ${PROVIDER_IMPORT_PENDING_API_KEY})) AS provider_available,
+			CASE WHEN ${modelId}::text IS NOT NULL THEN auth.secret END AS api_key,
+			gr.priority, gr.weight, (gr.enabled AND site.status = 'active' AND a.status = 'active'
+				AND (r.upstream_group_id IS NULL OR ug.status = 'active')) AS group_resource_enabled,
 			r.id AS resource_id, r.name AS resource_name, r.status AS resource_status, r.supplier_account_id,
-			r.credential_ref, r.capabilities AS resource_capabilities, r.cost_multiplier,
+			r.capabilities AS resource_capabilities, r.cost_multiplier,
 			COALESCE(m.upstream_pricing_profile, catalog.pricing_profile) AS upstream_pricing_profile,
 			m.id AS mapping_id, m.upstream_model_name, m.upstream_protocol, m.capabilities AS mapping_capabilities
 		FROM octafuse_gateway.moonlight_gateway_group_resources gr
@@ -433,7 +440,11 @@ async function loadGroupRoutes(client: PgClient, groupId: string, modelId: strin
 			ON m.resource_id = r.id AND m.enabled = TRUE
 		JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = m.gateway_model_id AND gm.enabled
 		LEFT JOIN octafuse_gateway.models local_model ON local_model.id = gm.id
-		LEFT JOIN octafuse_gateway.providers p ON p.id = r.credential_ref
+		JOIN octafuse_gateway.providers site ON site.id = a.provider_id
+		LEFT JOIN octafuse_gateway.moonlight_upstream_groups ug ON ug.id = r.upstream_group_id AND ug.supplier_account_id = a.id
+		LEFT JOIN octafuse_gateway.moonlight_resource_credentials rc ON rc.resource_id = r.id
+		LEFT JOIN octafuse_gateway.providers p ON p.id = COALESCE(r.credential_ref, CASE WHEN rc.resource_id IS NOT NULL THEN a.provider_id END)
+		CROSS JOIN LATERAL (SELECT CASE WHEN rc.resource_id IS NULL THEN p.api_key ELSE rc.api_key END AS secret) auth
 		LEFT JOIN octafuse_gateway.models catalog ON catalog.id = m.upstream_model_name
 		WHERE gr.gateway_group_id = ${groupId} AND (${modelId}::text IS NULL OR gm.id = ${modelId})
 		ORDER BY gr.priority DESC, r.id, m.created_at, m.id
@@ -476,10 +487,10 @@ export async function listMoonlightModels(repos: GatewayRepositories, keyId: str
 	const models = new Map<string, ListedModel>();
 	const rows = await loadGroupRoutes(repos.client, access.moonlight_group_id, null);
 	for (const row of rows) {
-		if (!row.group_resource_enabled || row.resource_status !== 'active' || !row.credential_ref || !row.provider_available) continue;
+		if (!row.group_resource_enabled || row.resource_status !== 'active' || !row.provider_available) continue;
 		if (!allowsModel(access, row.id)) continue;
 		for (const endpoint of endpointsOf(row)) {
-			if (!usableProviderEndpoints(row, row.credential_ref, endpoint)) continue;
+			if (!usableProviderEndpoints(row, row.provider_id, endpoint)) continue;
 			const direct = directIngressOf(endpoint);
 			const entries = access.allow_protocol_conversion ? convertibleIngressOf(endpoint) : [];
 			if (direct) entries.push({ protocol: direct, requestOperation: endpoint.operation, adapter: endpoint.adapter });
@@ -503,8 +514,7 @@ export async function listMoonlightModels(repos: GatewayRepositories, keyId: str
 	return [...models.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-async function buildRouteResult(
-	repos: GatewayRepositories,
+function buildRouteResult(
 	input: {
 		row: MoonlightRouteRow;
 		endpoint: MoonlightEndpoint;
@@ -513,14 +523,13 @@ async function buildRouteResult(
 		weight: number;
 		priority: number;
 	}
-): Promise<RouteResult | null> {
-	if (!input.row.credential_ref) return null;
-	const provider = await repos.providers.getProviderById(input.row.credential_ref);
-	if (!provider || provider.status === 'disabled' || !provider.api_key) return null;
-	const providerEndpoints = usableProviderEndpoints(provider, provider.id, input.endpoint);
+): RouteResult | null {
+	const provider = input.row;
+	if (!provider.provider_available || !provider.api_key) return null;
+	const providerEndpoints = usableProviderEndpoints(provider, provider.provider_id, input.endpoint);
 	if (!providerEndpoints) return null;
 	const customParamsLayers = resolveCustomParamsLayers(provider.custom_params, null, input.endpoint.protocol, {
-		providerId: provider.id,
+		providerId: provider.provider_id,
 		routeId: input.row.mapping_id,
 		modelId: input.row.resource_id,
 	});
@@ -528,9 +537,9 @@ async function buildRouteResult(
 		targetId: `moonlight:${input.row.mapping_id}:${input.endpoint.protocol}:${input.endpoint.operation}`,
 		modelSurfaceId: null,
 		routePoolId: null,
-		providerId: provider.id,
-		providerName: provider.name,
-		providerKind: provider.kind ?? '',
+		providerId: provider.provider_id,
+		providerName: provider.provider_name,
+		providerKind: provider.provider_kind ?? '',
 		providerModelName: input.row.upstream_model_name,
 		upstreamProtocol: input.endpoint.protocol,
 		upstreamOperation: input.endpoint.operation,
@@ -545,8 +554,8 @@ async function buildRouteResult(
 		routeGroup: input.groupName,
 		routePriority: input.priority,
 		routeWeight: input.weight,
-		providerKeyId: provider.id,
-		providerKeyLabel: provider.name,
+		providerKeyId: provider.resource_id,
+		providerKeyLabel: provider.resource_name,
 		providerKeyFingerprint: fingerprintProviderApiKey(provider.api_key),
 	};
 }
@@ -704,7 +713,7 @@ export async function resolveMoonlightRouteSurface(
 	const candidates: MoonlightResourceCandidate[] = [];
 	let unsupported: ConversionUnsupportedError | undefined;
 	for (const entry of prepared.values()) {
-		if (!entry.row.credential_ref) {
+		if (!entry.row.provider_available) {
 			trace.skipped.push({ resourceId: entry.row.resource_id, reason: 'missing_credential' });
 			continue;
 		}
@@ -718,7 +727,7 @@ export async function resolveMoonlightRouteSurface(
 				option.protocol === requestProtocol && option.requestOperation === input.requestOperation)
 				.map(({ adapter }) => ({ endpoint, adapter }))) : [];
 		for (const { endpoint, adapter } of [...direct, ...convertible]) {
-			const route = await buildRouteResult(repos, {
+			const route = buildRouteResult({
 				row: endpoint.row, endpoint, adapter, groupName: access.group_name,
 				priority: entry.priority, weight: Number(entry.row.weight) || 1,
 			});

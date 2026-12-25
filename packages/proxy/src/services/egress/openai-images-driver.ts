@@ -324,7 +324,7 @@ async function readJsonResponse(
 		body = { error: { message: text.slice(0, 500) || 'Invalid upstream JSON' } };
 	}
 	return {
-		response: new Response(JSON.stringify(body), {
+		response: new Response(response.status === 304 ? null : JSON.stringify(body), {
 			status: response.status,
 			statusText: response.statusText,
 			headers: {
@@ -451,7 +451,7 @@ export async function dispatchOpenAiImageGenerations(
 				};
 		console.error(
 			`[Gateway Images] upstream generations failed abortReason=${abortReason} elapsedMs=${Date.now() - startedAt} url=${url} err=${
-				err instanceof Error ? err.message : String(err)
+				route.moonlight ? 'upstream failed' : err instanceof Error ? err.message : String(err)
 			}`
 		);
 		const errorBody = { error };
@@ -656,7 +656,7 @@ export async function dispatchOpenAiImageEdits(
 				};
 		console.error(
 			`[Gateway Images] upstream edits failed abortReason=${abortReason} elapsedMs=${Date.now() - startedAt} url=${url} err=${
-				err instanceof Error ? err.message : String(err)
+				route.moonlight ? 'upstream failed' : err instanceof Error ? err.message : String(err)
 			}`
 		);
 		const errorBody = { error };

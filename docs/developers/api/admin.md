@@ -39,6 +39,25 @@ Authorization: Bearer sk-admin-<64 hex characters>
 
 PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模型内部 ID 数组），省略数组时沿用已存清单。白名单必须非空，空黑名单允许组内全部可用模型。`all` 关闭限制并保留清单，恢复限制时须指定模式。非法输入返回 400，找不到密钥或相应授权时返回 404。
 
+## MoonLight 供应商资源
+
+站点沿用供应商（Providers）及其协议端点。列表和详情返回行版本 `version`。站点创建和更新成功时返回 `data.version`。编辑时可在 `PATCH /admin/providers/:id` 请求体里带上打开表单时的版本，数据库按版本更新，冲突返回 409。页面按写入版本核对回读结果，回读失败后重试只查询。写入回执丢失或其他会话已更新该行时，需重新打开记录核对。
+
+下表路径相对 `/admin/moonlight/sites/:site`，`:site` 为供应商 ID。使用 PostgreSQL 16 并应用迁移 `0046`。
+
+| 方法与路径 | 权限 | 请求与结果 |
+|---|---|---|
+| `GET` 根路径 | `providers.read` | 同一快照返回 `provider`、`accounts`、`groups` 和 `resources`。资源仅返回调用凭据指纹、来源标记和有效映射数等信息 |
+| `POST /accounts` | `providers.write` | `name` 在站点内唯一，`account_kind` 可选 `new_api`、`sub2api` 或默认的 `custom` |
+| `POST /groups` | `providers.write` | 提交 `name` 和 `supplier_account_id` 创建上游分组。网关分组单独管理 |
+| `POST /resources` | `providers.write` | 提交 `name`、`supplier_account_id`、`api_key` 和 `resource_kind`。类型 `api_key` 需同账号的 `upstream_group_id`，`authorized_account` 跳过分组且每账号限一个。可选 `cost_multiplier` 默认 1 |
+| `PATCH /:collection/:id` | `providers.write` | 集合可选 `accounts`、`groups`、`resources`。可改名称和状态，账号可改接入类型，资源可改倍率或替换调用凭据。省略凭据时沿用原值，显式空值返回 400 |
+| `DELETE /:collection/:id` | `providers.write` | 一并移除下属资源、对应映射及资源引用。保留网关组内模型路由、下游密钥绑定与历史结算 |
+
+创建默认启用。停用时传 `status: "disabled"`，恢复时传 `status: "active"`。写入可带唯一 UUID `request_id`，同一操作重试时沿用该值。主体、站点、操作、目标和规范化后的请求内容均相同才重放回执。更换凭据等内容后复用原 ID 返回 409。回执保存请求摘要，凭据只写入资源凭据表。更新或删除可带上次读取的 `version`，版本冲突返回 409。创建和更新后按返回的 `id` 和 `version` 回读确认。
+
+新资源使用站点端点和各自的调用凭据。旧资源沿用 `credential_ref` 指向的供应商端点，替换密钥仅影响该资源。删除被引用的供应商会移除这些旧资源。账号接入类型用于标识后续发现方式。管理登录信息、模板占位密钥均不能用于 MoonLight 出站。实际调用还需资源加入网关组，并显式配置模型映射。
+
 ## 时间与时区约定
 
 存储 / 查询 / 业务日界 / `BUSINESS_TIMEZONE` 的完整约定见 **[time-and-timezone.md](../reference/time-and-timezone.md)**。摘要：库内 UTC；API 时间字段返回 ISO 8601 UTC（`Z`）；Admin 墙钟与业务日界按 `BUSINESS_TIMEZONE`。
@@ -733,14 +752,14 @@ curl "http://localhost:8789/api/admin/keys/uuid-here/logs?page=1&page_size=10" \
 
 ### Providers（`/admin/providers`）
 
-一个 Provider = **一把** `api_key` + **`status`**（`active` \| `disabled`）+ **`kind`**。**无** `/admin/providers/:id/keys*` 子资源（迁移 0015 已删除 `provider_api_keys`）。
+每个供应商保留一个默认 `api_key`、状态 `status` 和类型 `kind`。同一站点的多把调用密钥由 MoonLight 供应商资源管理。
 
 `name` 是账号别名。`kind` 取导入模板的稳定英文 `name`（如 `OpenCode Zen`），或显式自定义 `__custom__`。已有行默认 `''`，表示尚未分类。唯一约束是 `(name, kind)`：同一别名可以属于不同类型；同一类型下同名返回 **409**，正文为 `A provider with this name and type already exists`。列表与详情会附带运行时解析的 `kind_labels`、`kind_descriptions`（中、英、日、韩介绍，无模板时为 `null`）、`vendor_key`、`icon_key`、`catalog_links`（均不落库）；`GET /admin/providers` 顶层还会附带全量目录的 `kind_labels_by_kind` 映射（`kind -> { en, zh, ja, ko }`），供管理后台为存活供应商和已删除供应商的日志快照解析本地化类型名称。`note` 是运营手写备注。已设置 `kind` 时图标、介绍与链接只跟模板走；`__custom__` 使用通用图标且没有官方介绍；空 `kind` 仍按名称与 Endpoint 推断图标，介绍为 `null`。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/admin/providers` | 列表；`api_key` **脱敏**；每项含 `kind`、`kind_labels`、`endpoints`、`custom_params`、`status`、`has_pending_key`、`quota_supported`、`routes_count`、`active_routes_count`，顶层含 `kind_labels_by_kind` |
-| POST | `/admin/providers` | 创建；**`name` + `api_key` + `kind` 必填**；`kind` 须为已知模板英文名或 `__custom__`；管理后台不提交 `id`，由服务端生成 UUID。API 仍可传可选 `id`。另可传 `note`、`endpoints`、`custom_params`、`status` |
+| POST | `/admin/providers` | 创建时必填 `name` 和 `kind`（已知模板英文名或 `__custom__`）。默认必填 `api_key`，传 `resource_only: true` 并配置有效端点时可省略。管理后台生成 `id` 用于回读，接口省略时由服务端生成 UUID。另可传 `note`、`endpoints`、`custom_params`、`status` |
 | GET | `/admin/providers/:id` | 详情（脱敏 `api_key`） |
 | PATCH | `/admin/providers/:id` | 部分更新；省略 `kind` = 不改类型；`kind: ""` = 标为尚未分类；省略 `api_key` = **不改密钥**；显式 `api_key: ""`（或 `null`）= **清空密钥**；`status` 仅 `active` \| `disabled`。改 `kind` 不覆盖已有 `endpoints`；省略 `custom_params` = 不改，显式 `null` = 清空 |
 | DELETE | `/admin/providers/:id` | 删除；仍被 `model_routes` 引用时返回 **409**，须先删除或改绑对应 Target |

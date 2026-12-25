@@ -899,19 +899,44 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		assert.deepEqual(calls.map(c => c.path), [first.path('chat'), second.path('chat'), first.path('chat')]);
 	});
 
+	await t.test('M1: scrub late native stream errors and retain text and usage', async () => {
+		for (const operation of ['messages', 'responses'] as const) {
+			await reset();
+			const primary = await resource([operation], 10);
+			const error = { type: 'api_error', message: 'invalid mock-key' };
+			const frames = operation === 'messages'
+				? [...messagesFrames.slice(0, 2), event('error', { error })]
+				: [...responsesFrames.slice(0, 2), event('response.failed', {
+					response: { status: 'failed', error, usage: responsesUsage },
+				})];
+			replies.set(primary.path(operation), res => sse(res, frames.map(frame => frame.replace('mock-key', 'mock\\u002dkey'))));
+			const result = await send(operation, { stream: true });
+			const body = await result.response.text();
+			await result.accounted();
+			assert.match(body, /Weather/);
+			assert.match(body, operation === 'messages' ? /event: error/ : /event: response.failed/);
+			assert.match(body, /invalid \[redacted\]/);
+			const row = await settlement();
+			assert.doesNotMatch(JSON.stringify(row), /mock-key/);
+			assert.equal(row.status, 'incomplete');
+			check(row, 0.3, 0.8);
+		}
+	});
+
 	await t.test('A27: preserve partial upstream usage through a two-step SSE conversion', async () => {
 		await reset();
 		const primary = await resource(['responses'], 10);
 		await resource(['responses'], 1);
 		replies.set(primary.path('responses'), res => sse(res, [
 			responsesFrames[0], responsesFrames[1], event('response.failed', {
-				response: { status: 'failed', usage: { input_tokens: 13, output_tokens: 2 } },
+				response: { status: 'failed', error: { message: 'invalid mock-key' }, usage: { input_tokens: 13, output_tokens: 2 } },
 			}),
 		]));
 		const converted = await send('messages', { stream: true });
-		await converted.response.text();
+		const body = await converted.response.text();
 		await converted.accounted();
 		const partial = await settlement();
+		assert.doesNotMatch(body + JSON.stringify(partial), /mock-key/);
 		check(partial, 0.12, 0.32);
 		assert.equal(partial.status, 'incomplete');
 		assert.deepEqual(calls.map(call => call.path), [primary.path('responses')]);

@@ -4,7 +4,7 @@
  */
 import type { RouteStrategyName } from '@octafuse/core';
 import type { RouteResult } from './model-router';
-import { getProviderCircuitRemainingMs } from './provider-circuit-breaker';
+import { circuitScope, getProviderCircuitRemainingMs } from './provider-circuit-breaker';
 import { ROUTE_STRATEGIES } from './route-strategies';
 
 export type RouteAttemptPlan = {
@@ -54,7 +54,7 @@ export function buildRouteAttemptPlan(
 			tierKey: `${ctx.tierKeyPrefix}|${tier.priority}`,
 		});
 		for (const route of ordered) {
-			const remaining = getProviderCircuitRemainingMs(route.providerId, now, route.providerModelName);
+			const remaining = getProviderCircuitRemainingMs(circuitScope(route), now, route.providerModelName);
 			if (remaining > 0) {
 				skippedByCircuit += 1;
 				route.moonlight?.pricing.trace.skipped.push({ resourceId: route.moonlight.target.resourceId, reason: 'circuit_open' });

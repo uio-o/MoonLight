@@ -275,6 +275,20 @@ describe('dispatchGeminiRoute mid-stream error frame', () => {
 		vi.unstubAllGlobals();
 	});
 
+	it('retains Gemini text and usage but redacts an echoed MoonLight token', async () => {
+		const delta = { candidates: [{ content: { parts: [{ text: 'hello' }] } }], usageMetadata: { promptTokenCount: 2 } };
+		const error = { error: { message: 'invalid provider-key', status: 'UNAVAILABLE', code: 503 } };
+		const frames = [delta, error].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n');
+		vi.stubGlobal('fetch', async () => new Response(frames.join(''), { headers: { 'Content-Type': 'text/event-stream' } }));
+		const result = await dispatchGeminiRoute(minimalRoute({ targetId: 'moonlight:gemini' }), {}, 'streamGenerateContent', '?alt=sse');
+		const [usage, text] = await Promise.all([result.usagePromise, result.response.text()]);
+		assert.match(text, /hello/);
+		assert.match(text, /UNAVAILABLE/);
+		assert.doesNotMatch(text + JSON.stringify(usage), /provider-key/);
+		assert.equal(usage.stream_error, 'invalid [redacted]');
+		assert.equal(usage.input_tokens, 2);
+	});
+
 	it('emits gemini error frame and records stream_error when upstream stream errors mid-flight', async () => {
 		const encoder = new TextEncoder();
 		let pulled = 0;

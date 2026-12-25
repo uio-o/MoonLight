@@ -964,7 +964,7 @@ async function accountImageResponse(params: FinalizeImageParams, requestLogId: s
 	if (stickyMutationPromise) {
 		scheduleBackgroundWork(c, stickyMutationPromise);
 	}
-	const { response, errorBodyText, internalErrorCode, isGatewaySelfError } =
+	const { response, errorBodyText, internalErrorCode, classification, isGatewaySelfError } =
 		await materializeNonOkResponse(proxyResult.response);
 	await proxyResult.usagePromise.catch(() => undefined);
 
@@ -1016,6 +1016,7 @@ async function accountImageResponse(params: FinalizeImageParams, requestLogId: s
 			{
 				clientErrorCircuitEnabled: false,
 				surfaceCategory: 'images',
+				classification,
 				isGatewaySelfError,
 			}
 		);

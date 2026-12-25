@@ -124,8 +124,9 @@ function sseDataPayload(event: string): string | null {
 export function scanGeminiGenerateContentSse(
 	chunk: string,
 	carry: string,
-): { carry: string; imageCount: number; usageMetadata: unknown | null } {
+): { carry: string; imageCount: number; usageMetadata: unknown | null; interrupted?: boolean } {
 	const parts = (carry + chunk).split(/\r?\n\r?\n/);
+	let interrupted = false;
 	const nextCarry = parts.pop() ?? '';
 	let imageCount = 0;
 	let usageMetadata: unknown | null = null;
@@ -138,9 +139,10 @@ export function scanGeminiGenerateContentSse(
 		} catch {
 			continue;
 		}
+		if (parsed && typeof parsed === 'object' && 'error' in parsed && parsed.error) interrupted = true;
 		imageCount += countGeminiOutputImages(parsed);
 		const usage = usageMetadataOf(parsed);
 		if (usage) usageMetadata = usage;
 	}
-	return { carry: nextCarry, imageCount, usageMetadata };
+	return { carry: nextCarry, imageCount, usageMetadata, ...(interrupted ? { interrupted } : {}) };
 }

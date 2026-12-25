@@ -8,7 +8,7 @@ import {
 } from './gateway-error-codes';
 import { clientCancelledResponse } from './gateway-error-response';
 import { sanitizeRewrappedHeaders } from './egress/response-headers';
-import { classifyUpstreamErrorCode, withUpstreamErrorCodeHeader } from './upstream-error-code';
+import { MoonlightFailureResponse, classifyUpstreamErrorCode, withUpstreamErrorCodeHeader } from './upstream-error-code';
 
 /** 与 `InsertRequestLogParams.status` / 白名单一致。 */
 export type RequestLogRecordedStatus = 'success' | 'error' | 'incomplete' | 'cancelled';
@@ -145,6 +145,7 @@ export async function materializeNonOkResponse(
   response: Response;
   errorBodyText: string | null;
   internalErrorCode: GatewayErrorCodeValue | null;
+  classification?: MoonlightFailureResponse['classification'];
   isGatewaySelfError: boolean;
 }> {
   if (response.ok) {
@@ -172,9 +173,10 @@ export async function materializeNonOkResponse(
         existingCode.startsWith('circuit.') ||
         existingCode.startsWith('responses.'))
   );
+  const classification = response instanceof MoonlightFailureResponse ? response.classification : undefined;
   const internalErrorCode = existingCode
     ? (existingCode as GatewayErrorCodeValue)
-    : classifyUpstreamErrorCode(
+    : classification?.internalCode ?? classifyUpstreamErrorCode(
         response.status,
         response.headers.get('content-type'),
         errorBodyText
@@ -187,8 +189,9 @@ export async function materializeNonOkResponse(
         headers: sanitizeRewrappedHeaders(response.headers),
       }),
       errorBodyText,
-      options
+      { ...options, classification }
     ),
+    classification,
     errorBodyText,
     internalErrorCode,
     isGatewaySelfError,

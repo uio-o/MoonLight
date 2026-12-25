@@ -59,6 +59,13 @@ allow('GET', '/admin/models /admin/models/sync/diff /admin/models/:id', 'models.
 allow('POST', '/admin/models /admin/models/import /admin/models/sync/apply', 'models.write');
 allow('PATCH', '/admin/models/:id', 'models.write');
 allow('DELETE', '/admin/models/:id', 'models.write');
+allow('GET', '/admin/moonlight/sites/:site', 'providers.read');
+for (const collection of ['accounts', 'groups', 'resources']) {
+	const base = '/admin/moonlight/sites/:site/' + collection;
+	allow('POST', base, 'providers.write');
+	allow('PATCH', base + '/:id', 'providers.write');
+	allow('DELETE', base + '/:id', 'providers.write');
+}
 allow('GET', '/admin/moonlight/groups', 'routes.read');
 allow('POST', '/admin/moonlight/groups', 'routes.write');
 allow('PUT', '/admin/moonlight/users/:userId/groups/:groupId', 'users.write');

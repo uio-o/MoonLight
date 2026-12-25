@@ -1,5 +1,79 @@
 # MoonLight 2.0 本机进度与复验
 
+## 2026-12-25 M1 供应商管理
+
+### M1 最终验收
+
+2026-12-25 在 Solid-Ryzen-Lax 主仓复验。`v2/develop`、`origin/v2/develop` 和远端分支均为 `e1c2fd95`。使用同一工作区、Node.js 24.24.0、npm 11.21.3 和 PostgreSQL 16.16。A01 与 A04 的账号接入部分通过。
+
+1. 按下方隔离环境说明启动回环集群（本轮端口 46220）。分别为联测、升级和管理页面建库。空库连续两次运行 `npm run db:migrate:pg`，执行数与跳过数依次为 46/0、0/46。升级库先按文件名顺序执行至 0045 并登记版本，写入两个地址不同的账号、跨站凭据引用、错误归组、失效引用、映射、下游绑定和结算，再跑同一命令，结果为 1/45。旧地址、有效引用与分组保留，错组和失效引用被清空且对应资源停用。删除被引用站点再以同 ID 重建，旧资源及映射均为 0，组内模型、下游绑定与 0.90 的历史结算保留。
+2. 按下方命令准备官网目录 `c65a788`，用临时夹具让管理端目录请求读取其中的 `catalog/providers.json`。启动本轮构建的管理端（18791），经回环测试入口（18792）用临时管理员登录。在 Kettu 浏览器打开供应商（Providers），导入 DeepSeek，核对聊天和 Responses 预填地址。再向 `/api/admin/providers/import` 提交全部 93 个英文目录键、一个重复键和一个未知键。新增 93 条，仅未知键失败。连同页面导入共 94 条，端点、启用状态和占位密钥逐条匹配，重名项为 `DeepSeek (2)`。修改其两个协议后，差异报告列出两项。仅同步 `endpoints.openai`，实测更新一条，本地 Anthropic 地址、名称、备注、停用状态和密钥均保留。
+3. 手动添加自定义站点。缺地址时保留输入，补齐模拟上游地址后可省略站点密钥，创建后默认停用。启用站点，在「账号与资源」（Accounts & resources）中为 New API 和 Sub2API 各建一个账号和同名上游组。让新增首个账号后的首次 GET 返回 503，页面保留草稿。点击「重试并核对」（Retry and verify）后重放同一请求再回读，两个账号合计两条创建回执。管理接口写入两把随机测试密钥和一个独立授权资源。浏览器分别在 1366 和 390 像素宽度检查，账号面板内容宽度与可视宽度分别为 846/846、324/324 像素。
+4. 按[管理与代理联测](../packages/admin/lib/routes/admin/supplier.integration.test.ts)的方式，用夹具建立一个网关组、一把下游密钥及一个计价模型。三项资源均加入该组，只映射第一把密钥和独立账号，第一把优先。用 `node packages/proxy/dist/runtime/node.js` 启动本轮代理，按下方示例限定回环监听（18794）。HTTP 模拟上游（18793）逐次校验鉴权、路径和模型，返回 1 个输入和 2 个输出 token。每次页面操作回读后，用同一把下游密钥请求 `GET /v1/models` 和 `POST /v1/chat/completions`。
+
+| 页面操作 | 模型列表与聊天结果 | 累计出站次数 |
+|---|---|---|
+| 窄屏将第一把密钥改名为「工作主线」，凭据留空 | 列出模型，200，命中第一把。两把指纹及第二把名称均保留 | 1 |
+| 停用第一把 | 列出模型，200，命中独立账号 | 2 |
+| 停用独立授权 | 空列表，404。未映射的备用密钥仍启用 | 2 |
+| 恢复独立授权 | 列出模型，200，再次命中独立账号 | 3 |
+| 删除独立授权 | 空列表，404 | 3 |
+| 重新启用第一把 | 列出模型，200，命中改名后的密钥 | 4 |
+| 删除含两把密钥的上游组 | 空列表，404 | 4 |
+
+核对四次成功请求的资源 ID、实际模型、用量与结算，每次计费 1.00，合计 4.00。日志可见改名后的别名及脱敏指纹。三次 404 均无新增出站和扣费。继续从页面删除账号和站点，核对账号、资源和资源凭据均为 0，组内模型关系 1 条，下游绑定和历史结算保留。测试结束已停止集群和服务，释放五个端口并清理临时夹具。
+
+构建 `npm run build -w @octafuse/core` 后，设置 `MOONLIGHT_TEST_DATABASE_URL` 与 `OCTAFUSE_WEBSITE_ROOT`，运行 `npm run test:unit`，通过 2,771 项，零跳过（部署脚本 15、文档 4、数据库 46、关键写入 10、core 712、工具 17、proxy 849、admin 1,118）。联测还覆盖未认证 401、越权读写和明文读取 403、并发冲突、跨组复用、旧供应商凭据、流内错误脱敏和计费。`npm run typecheck`、`npm run build -w @octafuse/proxy`、`npm run verify:proxy-bundle`、`npm run build:docker -w @octafuse/admin` 通过。`npm run lint -w @octafuse/admin` 零错误，路由 1 条、模拟器 2 条、Worker 1 条既有警告。文档更新后 `npm run test:docs` 4 项通过，`git diff --check` 通过。
+
+本轮使用合成升级样本、固定模板及模拟授权和计费。外部供应商实际授权、实扣、部署与恢复尚未验证。旧版 `model_routes` 直接引用仍会阻止删除供应商。M2 负责只读发现，M3 验收页面映射和候选展示，M4 验收空路由编辑。
+
+### 第三次独立复核退回复验
+
+在 `v2/develop`（`e1c2fd95`）使用 Node.js 24.24.0、隔离 PostgreSQL 16.16（46219，空库迁移 46 项）、回环 HTTP 上游与固定目录 `c65a788`。
+
+- [Chat 驱动](../packages/proxy/src/services/egress/openai-driver.test.ts)开启首事件预读。修复前 Key 与 `completion_tokens` 同名时，2 个输出 token 读成 0。`content` 和 `hello` 分别导致正文键和文本被替换。修复后这三种取值以及 `event`、`2` 都通过逐字比对，输入 1、输出 2。多行错误事件中，Key 为 `error` 时事件名、错误类型和正常文本保留，错误消息和用量附带的鉴权值已脱敏。
+- [管理与代理联测](../packages/admin/lib/routes/admin/supplier.integration.test.ts)通过 PATCH 依次换用 `completion_tokens`、`content`、`hello`，实测 `/v1/chat/completions` 返回 `hello world`，每次日志和结算记录 2 个输出 token，测试扣费 1.00。响应、日志和结算均通过回显检查。直接 Key、换出令牌的迟到错误及 304 失败用例再次通过。
+- [Gemini 图片联测](../packages/proxy/src/routes/v1/moonlight-image.integration.test.ts)用 `IMAGE` 作为调用密钥时，原脱敏逻辑会改写模态字段，实测上游成本变为 0。修复后按 100 个图片输出 token 计费，上游成本 0.30，用户扣费 0.80。
+
+构建 `@octafuse/core` 后设置 `MOONLIGHT_TEST_DATABASE_URL` 和 `OCTAFUSE_WEBSITE_ROOT`，`npm run test:unit` 通过 2,771 项，零跳过（部署脚本 15、文档 4、数据库 46、关键写入 10、core 712、工具 17、proxy 849、admin 1,118）。补齐新增联测的响应正文类型后，`npm run typecheck` 和供应商联测复跑通过。`npm run build -w @octafuse/proxy`、`npm run verify:proxy-bundle`、`npm run build:docker -w @octafuse/admin`、`npm run test:docs` 与 `git diff --check` 通过。`npm run lint -w @octafuse/admin` 零错误，4 条既有警告。浏览器、0045 升级和模板比对沿用前轮记录，外部授权、实际付费及部署恢复待验证。
+
+### 第二次独立复核退回复验
+
+本轮在 `v2/develop`（`e1c2fd95`）使用 Node.js 24.24.0、隔离 PostgreSQL 16.16（46218，空库迁移 46 项）、固定官网目录 `c65a788` 与回环 HTTP 上游。
+
+- [管理与代理联测](../packages/admin/lib/routes/admin/supplier.integration.test.ts)让上游返回 HTTP 200，先输出文本，再跨网络分块回显资源 Key 或临时服务账号换出的令牌。响应头、正文、请求日志、结算快照和控制台均无明文。两次均保留普通文本、错误类型和 2 个输出 token，记录为 `incomplete`，各计费 1.00。按现行告警规则，未完成请求没有触发错误 Webhook。
+- [Chat 驱动](../packages/proxy/src/services/egress/openai-driver.test.ts)开启首事件预读，逐字节发送中文、CRLF、原文及 URL 编码令牌，验证转发和 `stream_error` 脱敏。[文本联测](../packages/proxy/src/routes/v1/moonlight-text.integration.test.ts)覆盖 Responses、Anthropic 原生错误事件、JSON 转义与两步转换，核对部分用量和扣费。[Gemini 文本驱动](../packages/proxy/src/services/egress/gemini-driver.test.ts)保留错误状态及已有用量。[图片联测](../packages/proxy/src/routes/v1/moonlight-image.integration.test.ts)验证 Gemini 已输出图片后收到错误帧仍计一张图，成本 0.30、用户扣费 0.80，状态为 `incomplete`。
+- 聊天和 OpenAI、Gemini 图片直连及双向转换收到 304 时均返回 502，日志记为失败，结算保留上游 304，用户扣费为零。聊天还核对了 `upstream.server_error` 分类与回环 Webhook 脱敏。
+
+`npm run build -w @octafuse/core` 后设置 `MOONLIGHT_TEST_DATABASE_URL` 和 `OCTAFUSE_WEBSITE_ROOT`，`npm run test:unit` 通过 2,764 项，零跳过（部署脚本 15、文档 4、数据库 46、关键写入 10、core 712、工具 17、proxy 842、admin 1,118）。`npm run typecheck`、`npm run build -w @octafuse/proxy`、`npm run verify:proxy-bundle`、`npm run build:docker -w @octafuse/admin`、`npm run test:docs` 与 `git diff --check` 通过。`npm run lint -w @octafuse/admin` 零错误，4 条既有警告。浏览器、0045 升级与模板比对沿用下方实测。外部授权、实际付费、部署恢复待验证。
+
+### 第一次独立复核退回复验
+
+在同一主仓和基线上，使用 Node.js 24.24.0、隔离 PostgreSQL 16.16（46217，空库迁移 46 项）、管理端 18790 和随机回环端口。固定官网目录仍为 `c65a788`。
+
+- [代理与管理联测](../packages/admin/lib/routes/admin/supplier.integration.test.ts)让上游在 400 中回显调用密钥、在 503 中回显由临时服务账号经本地令牌接口换出的实际令牌。核对了响应正文、状态文本、响应头、请求日志、结算快照、控制台及回环告警。两次均无明文，保留错误分类与失败用量，用户扣费为零。[图片联测](../packages/proxy/src/routes/v1/moonlight-image.integration.test.ts)覆盖 OpenAI、Gemini 直连与双向转换，400 回显已脱敏，正常错误保留协议字段。
+- 并发创建同一资源、并发轮换同一把密钥各只写一条回执。省略和显式填写默认值可重放，修改名称、归属、倍率或密钥后沿用原请求 ID 返回 409。回执与审计通过明文检查。
+- 两次站点修改使用同一原版本，接口分别返回 200 和 409，获胜版本与回读一致。[页面请求测试](../packages/admin/app/gateway/providers/provider-api.test.ts)覆盖创建及编辑遇旧快照、丢回执、回读失败和并发更新。丢失写入版本时需重新打开核对。
+- Kettu 浏览器（1366 × 900）只修改站点协议地址，注入保存前的旧列表快照。弹窗保留新地址并提示待确认，重试只发 GET，版本一致后关闭。编辑回读 503 后用另一数据库会话更新备注，重试只读并提示冲突，核对备注和版本均保留。另建自定义站点并注入首次回读 503，重试后列表与数据库各有一条该站点。
+
+构建 `@octafuse/core` 后设置 `MOONLIGHT_TEST_DATABASE_URL` 和 `OCTAFUSE_WEBSITE_ROOT`，`npm run test:unit` 通过 2,758 项，零跳过（部署脚本 15、文档 4、数据库 46、关键写入 10、core 712、工具 17、proxy 836、admin 1,118）。`npm run typecheck`、`npm run build -w @octafuse/proxy`、`npm run verify:proxy-bundle`、`npm run build:docker -w @octafuse/admin`、`npm run test:docs` 和 `git diff --check` 通过。`npm run lint -w @octafuse/admin` 零错误，路由、模拟器与 Worker 共 4 条既有警告。0045 样本升级和 93 项模板逐条比对沿用下方首轮记录。外部令牌服务、实际付费及部署恢复待独立验证。
+
+### 首轮实现复验
+
+基于 `v2/develop` 的 `e1c2fd95` 在主仓验证。使用 Node.js 24.24.0、npm 11.21.3、隔离 PostgreSQL 16.16（46216）、管理端（18789）和随机回环端口的 HTTP 模拟上游。目录取 `octafuse-website` 的 `c65a788`，通过本地测试夹具返回固定的 `catalog/providers.json`。所有账号和密钥均为临时测试数据。
+
+| 验证项 | 实测结果 |
+|---|---|
+| 数据升级 | `npm run db:migrate:pg` 空库执行 46 项，重复运行跳过 46 项。另建 0045 样本库升级，执行 1 项、跳过 45 项。两个旧账号各自的地址和跨站点凭据引用保留。删除被引用的供应商后以同 ID 重建，旧资源未重绑，组内模型、下游密钥绑定与 0.90 历史结算保留。 |
+| A01 模板 | 管理接口按英文名核对 93 个模板。一次提交全部模板、一个重复项和一个未知项，创建 93 条，仅未知项失败。逐条比对端点、启用状态和占位密钥。再次导入 DeepSeek 自动区分重名。修改两个协议后仅同步 OpenAI，保留本地 Anthropic 端点、名称、备注、停用状态和密钥。 |
+| A01 页面 | Kettu 浏览器在 390 像素宽度导入 DeepSeek，核对聊天与 Responses 预填地址。手动创建自定义站点，缺地址时保留输入，补齐端点后可省略默认密钥，列表显示已停用。分别添加 New API、Sub2API 账号及同名组，重名冲突保留草稿。通过管理接口填入两把测试密钥及独立授权账号，在页面改名其中一把，核对两者指纹与另一把名称，停用再启用独立授权。 |
+| 回读失败 | 在 1366 像素宽度，夹具让新增账号后的首次读取返回 503。页面保留草稿，点击「重试并核对」后查到一个账号、一条创建回执，确认删除后回读为空。两种宽度的账号面板均无横向溢出。 |
+| A04 接入 | [管理与代理联测](../packages/admin/lib/routes/admin/supplier.integration.test.ts)覆盖 401、403、越账号归组、占位密钥、并发重试、版本冲突、轮换与旧凭据引用。两把密钥仅映射一把，同一资源跨两组复用。请求 `/v1/models` 和 `/v1/chat/completions`，核对出站路径、凭据、实际模型、日志与结算。成功请求测试计费 1.00。逐级停用时列表为空、聊天 404、零出站和零扣费。删除首把密钥后独立账号可接替，移除账号后给另一把密钥补映射可恢复。删除上游后两组模型关系与下游绑定保留。 |
+
+构建 `npm run build -w @octafuse/core` 后设置 `MOONLIGHT_TEST_DATABASE_URL` 和 `OCTAFUSE_WEBSITE_ROOT`。`npm run test:unit` 通过 2,751 项，零跳过（部署脚本 15、文档 4、数据库 46、关键写入 10、core 712、工具 17、proxy 835、admin 1,112）。`npm run typecheck`、`npm run build -w @octafuse/proxy`、`npm run verify:proxy-bundle`、`npm run build:docker -w @octafuse/admin` 通过。`npm run lint -w @octafuse/admin` 零错误，路由、模拟器和 Worker 有 4 条既有警告。`npm run test:docs` 与 `git diff --check` 通过。
+
+验证范围限于固定目录、隔离库与模拟上游。新资源使用站点端点，旧引用沿用对应供应商端点。旧版 `model_routes` 仍会阻止直接删除被引用的供应商。发现同步留待 M2，联测由夹具写入模型映射和网关组资源关系，候选展示、路由编辑与空路由补配分别随 M3、M4 验收。外部供应商授权、实际扣款、部署恢复待独立验证。
+
 ## 2026-12-25 分组授权与模型可见性
 
 从 `20bc6135` 复核首期 PRD 1.2，代码提交 `acf1c75b`。逐项证据、缺口及复验步骤见[A01–A36 验收进度](ACCEPTANCE.md)。

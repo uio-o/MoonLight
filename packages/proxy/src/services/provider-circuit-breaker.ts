@@ -95,6 +95,10 @@ export function parseRetryAfterMs(retryAfterHeader: string | null | undefined, n
 	return null;
 }
 
+export function circuitScope(route: import('./model-router').RouteResult): string {
+	return route.moonlight ? 'moonlight:resource:' + route.moonlight.target.resourceId : route.providerId;
+}
+
 /**
  * 记录一次供应商失败，按策略决定是否打开或延长熔断。
  * @param retryAfterMs 上游建议的恢复时间（仅 `respect_retry_after` 为 true 时生效；来自 `parseRetryAfterMs`）

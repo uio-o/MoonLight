@@ -83,9 +83,9 @@ function isProviderNameKindConflict(error: unknown): boolean {
 	);
 }
 
-async function writeProvider(write: () => Promise<void>): Promise<void> {
+async function writeProvider<T>(write: () => Promise<T>): Promise<T> {
 	try {
-		await write();
+		return await write();
 	} catch (error) {
 		if (isProviderNameKindConflict(error)) {
 			throw conflict('A provider with this name and type already exists');
@@ -135,25 +135,24 @@ export async function listProviderKindLabelsByKindService(env?: CatalogEnv): Pro
 }
 
 /**
- * 创建供应商；可指定 `id`，冲突抛 `conflict`；`api_key` 必填；协议 endpoints 均可为空。
+ * 创建供应商；可指定 `id`，冲突抛 `conflict`；资源站点可仅配协议地址；协议 endpoints 均可为空。
  */
 export async function createProviderService(
 	repos: GatewayRepositories,
 	body: AdminProviderMutationInput,
 	env?: CatalogEnv,
 	catalog?: ProviderCatalog
-): Promise<AdminCreatedIdOutput> {
+): Promise<AdminCreatedIdOutput & { version?: string }> {
 	const customId = String(body.id ?? '').trim();
 	const name = String(body.name ?? '');
 	const apiKey = String(body.api_key ?? '').trim();
 	if (!name) {
 		throw badRequest('name is required');
 	}
-	if (!apiKey) {
+	const endpointsJson = resolveEndpointsFromMutation(body);
+	if (!apiKey && !(body.resource_only === true && endpointsJson)) {
 		throw badRequest('api_key is required');
 	}
-
-	const endpointsJson = resolveEndpointsFromMutation(body);
 	const customParamsJson = resolveCustomParamsFromMutation(body);
 	const status = normalizeProviderStatus(body.status);
 	const kind = await normalizeProviderKind(body.kind, true, env, catalog);
@@ -163,7 +162,7 @@ export async function createProviderService(
 		throw conflict('Provider ID already exists');
 	}
 
-	await writeProvider(() =>
+	const version = await writeProvider(() =>
 		repos.providers.insertProvider({
 			id,
 			name,
@@ -176,7 +175,7 @@ export async function createProviderService(
 		})
 	);
 
-	return { id };
+	return version ? { id, version } : { id };
 }
 
 /** 单条供应商（脱敏）；不存在抛 `notFound`。 */
@@ -206,7 +205,7 @@ export async function updateProviderService(
 	id: string,
 	body: AdminProviderMutationInput,
 	env?: CatalogEnv
-): Promise<void> {
+): Promise<string | undefined> {
 	const existing = await repos.providers.getProviderRowById(id);
 	if (!existing) throw notFound('Provider not found');
 
@@ -238,7 +237,15 @@ export async function updateProviderService(
 
 	if (Object.keys(patch).length === 0) return;
 
-	await writeProvider(async () => {
+	const expected = body.version;
+	if (expected !== undefined && (typeof expected !== 'string' || !expected)) throw badRequest('Invalid provider version');
+	return writeProvider(async () => {
+		if (repos.providers.updateProviderReturningVersion) {
+			const version = await repos.providers.updateProviderReturningVersion(id, patch, expected);
+			if (version) return version;
+			if (expected) throw conflict('Provider changed. Reload and retry.');
+			throw notFound('Provider not found');
+		}
 		const updated = await repos.providers.updateProviderByPatch(id, patch);
 		if (updated === 0) {
 			throw notFound('Provider not found');

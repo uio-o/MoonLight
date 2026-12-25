@@ -86,7 +86,12 @@ function row(input: { resource: string; priority: number; operation: string; pro
 		resource_status: 'active',
 		resource_id: input.resource,
 		resource_name: input.resource,
-		credential_ref: input.provider,
+		provider_id: input.provider,
+		provider_name: PROVIDERS[input.provider].name,
+		provider_kind: PROVIDERS[input.provider].kind,
+		provider_available: true,
+		api_key: PROVIDERS[input.provider].api_key,
+		endpoints: PROVIDERS[input.provider].endpoints,
 		resource_capabilities: null,
 		mapping_id: `map-${input.resource}`,
 		upstream_model_name: `up-${input.resource}`,
@@ -100,7 +105,6 @@ function makeRepos(input: {
 	access?: Row[];
 	models?: Row[];
 	routes?: Row[];
-	providers?: Record<string, ProviderRow>;
 } = {}): { repos: GatewayRepositories; queries: string[] } {
 	const queries: string[] = [];
 	const raw = ((strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -117,9 +121,6 @@ function makeRepos(input: {
 	const repos = {
 		systemConfig: { getConfig: async () => null },
 		client: { driver: input.driver ?? 'postgres', raw },
-		providers: {
-			getProviderById: async (id: string) => (input.providers ?? PROVIDERS)[id] ?? null,
-		},
 	};
 	return { repos: repos as unknown as GatewayRepositories, queries };
 }

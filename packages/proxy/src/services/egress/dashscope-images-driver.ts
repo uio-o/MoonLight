@@ -508,7 +508,7 @@ export async function dispatchDashScopeImageGenerations(
 				};
 		console.error(
 			`[Gateway Images] DashScope ${family} failed abortReason=${abortReason} elapsedMs=${Date.now() - startedAt} url=${url} err=${
-				err instanceof Error ? err.message : String(err)
+				route.moonlight ? 'upstream failed' : err instanceof Error ? err.message : String(err)
 			}`
 		);
 		return imageDispatchResult(

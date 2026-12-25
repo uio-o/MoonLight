@@ -1,7 +1,7 @@
 /**
  * Postgres：`providers` 表（Drizzle）。
  */
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { ProviderRow } from '../../types';
 import type { PostgresDatabaseClient } from '../../storage/database-client';
 import type { ProvidersRepository } from '../../storage/gateway-repository-interfaces';
@@ -41,11 +41,29 @@ function mapPgProviderRow(r: {
 export function createPostgresProvidersRepository(db: PostgresDatabaseClient): ProvidersRepository {
 	const drizzle = db.drizzle;
 	const pg = db.raw;
+
+	async function updateProviderReturningVersion(id: string, body: Record<string, unknown>, expectedVersion?: string) {
+		const set: Record<string, unknown> = {};
+		for (const [key, value] of Object.entries(body)) {
+			if (value !== undefined && PROVIDER_PATCH_COLS.has(key) && key !== 'id') set[snakeToCamel(key)] = value;
+		}
+		if (Object.keys(set).length === 0) return null;
+		const [updated] = await drizzle.update(pgProvidersTable)
+			.set(set as Record<string, never>)
+			.where(and(
+				eq(pgProvidersTable.id, id),
+				expectedVersion === undefined ? undefined : sql`xmin::text = ${expectedVersion}`,
+			))
+			.returning({ version: sql<string>`xmin::text` });
+		return updated?.version ?? null;
+	}
+
 	return {
 		async listProviders(): Promise<ProviderAdminRow[]> {
 			const rows = await pg<
 				Array<{
 					id: string;
+					version: string;
 					name: string;
 					kind: string;
 					endpoints: string | null;
@@ -58,13 +76,14 @@ export function createPostgresProvidersRepository(db: PostgresDatabaseClient): P
 					active_routes_count: number;
 				}>
 			>`
-		SELECT p.id, p.name, p.kind, p.endpoints, p.api_key, p.status, p.note, p.custom_params, p.created_at::text,
+		SELECT p.id, p.xmin::text AS version, p.name, p.kind, p.endpoints, p.api_key, p.status, p.note, p.custom_params, p.created_at::text,
 			(SELECT COUNT(*)::int FROM model_routes WHERE provider_id = p.id) AS routes_count,
 			(SELECT COUNT(*)::int FROM model_routes WHERE provider_id = p.id AND status = 'active') AS active_routes_count
 		FROM providers p ORDER BY p.created_at DESC
 	`;
 			return rows.map((r) => ({
 				id: r.id,
+				version: r.version,
 				name: r.name,
 				kind: r.kind,
 				endpoints: r.endpoints,
@@ -92,9 +111,9 @@ export function createPostgresProvidersRepository(db: PostgresDatabaseClient): P
 			apiKey?: string;
 			status?: string;
 			customParams?: string | null;
-		}): Promise<void> {
+		}): Promise<string> {
 			const now = new Date().toISOString();
-			await drizzle.insert(pgProvidersTable).values({
+			const [inserted] = await drizzle.insert(pgProvidersTable).values({
 				id: params.id,
 				name: params.name,
 				kind: params.kind ?? '',
@@ -104,24 +123,13 @@ export function createPostgresProvidersRepository(db: PostgresDatabaseClient): P
 				note: params.note == null ? null : String(params.note),
 				customParams: params.customParams ?? null,
 				createdAt: now,
-			});
+			}).returning({ version: sql<string>`xmin::text` });
+			return inserted.version;
 		},
 
-		async updateProviderByPatch(id: string, body: Record<string, unknown>): Promise<number> {
-			const set: Record<string, unknown> = {};
-			for (const [key, value] of Object.entries(body)) {
-				if (key === 'id' || value === undefined) continue;
-				if (!PROVIDER_PATCH_COLS.has(key)) continue;
-				const camel = snakeToCamel(key);
-				set[camel] = value;
-			}
-			if (Object.keys(set).length === 0) return 0;
-			const updated = await drizzle
-				.update(pgProvidersTable)
-				.set(set as Record<string, never>)
-				.where(eq(pgProvidersTable.id, id))
-				.returning({ id: pgProvidersTable.id });
-			return updated.length;
+		updateProviderReturningVersion,
+		async updateProviderByPatch(id, body) {
+			return (await updateProviderReturningVersion(id, body)) === null ? 0 : 1;
 		},
 
 		async deleteProviderById(id: string): Promise<number> {
@@ -138,6 +146,7 @@ export function createPostgresProvidersRepository(db: PostgresDatabaseClient): P
 			const rows = await pg<
 				Array<{
 					id: string;
+					version: string;
 					name: string;
 					kind: string;
 					endpoints: string | null;
@@ -150,7 +159,7 @@ export function createPostgresProvidersRepository(db: PostgresDatabaseClient): P
 					active_routes_count: number;
 				}>
 			>`
-		SELECT p.id, p.name, p.kind, p.endpoints, p.api_key, p.status, p.note, p.custom_params, p.created_at::text,
+		SELECT p.id, p.xmin::text AS version, p.name, p.kind, p.endpoints, p.api_key, p.status, p.note, p.custom_params, p.created_at::text,
 			(SELECT COUNT(*)::int FROM model_routes WHERE provider_id = p.id) AS routes_count,
 			(SELECT COUNT(*)::int FROM model_routes WHERE provider_id = p.id AND status = 'active') AS active_routes_count
 		FROM providers p WHERE p.id = ${id}
@@ -159,6 +168,7 @@ export function createPostgresProvidersRepository(db: PostgresDatabaseClient): P
 			if (!r) return null;
 			return {
 				id: r.id,
+				version: r.version,
 				name: r.name,
 				kind: r.kind,
 				endpoints: r.endpoints,
