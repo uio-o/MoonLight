@@ -21,6 +21,7 @@ import { adminModelRoutes } from '@/lib/routes/admin/model-routes';
 import { adminModelsRoutes } from '@/lib/routes/admin/models';
 import { adminPlaygroundRoutes } from '@/lib/routes/admin/playground';
 import { adminProvidersRoutes } from '@/lib/routes/admin/providers';
+import { adminMoonlightRoutes } from '@/lib/routes/admin/moonlight';
 import { adminRequestLogsRoutes } from '@/lib/routes/admin/request-logs';
 import { adminStatsRoutes } from '@/lib/routes/admin/stats';
 import { adminAccessKeysRoutes } from '@/lib/routes/admin/access-keys';
@@ -82,6 +83,7 @@ export function createAdminApp(): Hono<AdminEnv> {
 	app.route('/admin/oauth-access-tokens', adminOAuthAccessTokensRoutes);
 	app.route('/admin/oauth', adminOAuthRoutes);
 	app.route('/admin/providers', adminProvidersRoutes);
+	app.route('/admin/moonlight', adminMoonlightRoutes);
 	app.route('/admin/models', adminModelsRoutes);
 	app.route('/admin/routes', adminModelRoutes);
 	app.route('/admin/playground', adminPlaygroundRoutes);

@@ -10,6 +10,8 @@
  */
 import {
 	getBusinessTimezone,
+	isMoonlightModelAllowed,
+	type MoonlightModelAccessMode,
 	getUserChargedCostFactorMode,
 	fingerprintProviderApiKey,
 	isRouteAdapterCompatible,
@@ -29,6 +31,8 @@ import {
 import { countGeminiReferenceImages } from '@octafuse/core/gemini-image-native';
 import { resolveCustomParamsLayers } from '@octafuse/core/provider-custom-params';
 import { pricingUnit, type MoonlightPricing } from './moonlight-settlement';
+import type { InboundSurface } from './inbound-surfaces';
+import type { ModelsKindFilter } from '../lib/model-list-parse';
 import type { ApiKeyContext } from '../middleware/auth';
 import { GatewayErrorCode, NO_AVAILABLE_ROUTE_MESSAGE, type GatewayErrorCodeValue } from './gateway-error-codes';
 import type { LoadedProxyRoutes } from './proxy-pipeline';
@@ -83,7 +87,7 @@ export interface MoonlightRouteTrace {
 interface MoonlightKeyAccessRow {
 	moonlight_enabled: boolean;
 	moonlight_group_id: string | null;
-	moonlight_model_access_mode: string;
+	moonlight_model_access_mode: MoonlightModelAccessMode;
 	moonlight_model_ids: string[] | string | null;
 	group_name: string | null;
 	group_enabled: boolean | null;
@@ -377,6 +381,128 @@ function syntheticModelRow(model: MoonlightGatewayModelRow, requestProtocol: Moo
 	};
 }
 
+type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
+
+async function loadKeyAccess(client: PgClient, keyId: string) {
+	const accessRows = await client.raw`
+		SELECT k.moonlight_enabled, k.moonlight_group_id, k.moonlight_model_access_mode, k.moonlight_model_ids,
+			g.name AS group_name, g.enabled AS group_enabled, g.selection_strategy,
+			g.prefer_request_protocol, g.allow_protocol_conversion, g.billing_mode, g.billing_multiplier,
+			g.break_even_enabled, g.sticky_idle_ttl_seconds, g.policy_version,
+			(u.status = 'active') AS user_active,
+			(a.user_id IS NOT NULL) AS authorized
+		FROM octafuse_gateway.api_keys k
+		JOIN octafuse_gateway.users u ON u.id = k.user_id
+		LEFT JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = k.moonlight_group_id
+		LEFT JOIN octafuse_gateway.moonlight_user_group_authorizations a
+			ON a.user_id = k.user_id AND a.gateway_group_id = k.moonlight_group_id
+		WHERE k.id = ${keyId}
+	`;
+	return accessRows[0] as MoonlightKeyAccessRow | undefined;
+}
+
+function hasGroupAccess(access: MoonlightKeyAccessRow): access is MoonlightKeyAccessRow & {
+	moonlight_group_id: string;
+	group_name: string;
+} {
+	return Boolean(access.moonlight_group_id && access.group_name && access.group_enabled && access.user_active && access.authorized);
+}
+
+function allowsModel(access: MoonlightKeyAccessRow, id: string) {
+	return isMoonlightModelAllowed(access.moonlight_model_access_mode, asStringArray(access.moonlight_model_ids), id, access.authorized === true);
+}
+
+type ListedRoute = MoonlightRouteRow & Pick<MoonlightGatewayModelRow, 'id' | 'name' | 'pricing_profile'> & {
+	endpoints: string | null;
+	provider_available: boolean | null;
+};
+
+async function loadGroupRoutes(client: PgClient, groupId: string, modelId: string | null) {
+	return (await client.raw`
+		SELECT gm.id, gm.name, COALESCE(gm.pricing_profile, local_model.pricing_profile) AS pricing_profile,
+			p.endpoints, (p.status <> 'disabled' AND p.api_key <> '') AS provider_available,
+			gr.priority, gr.weight, (gr.enabled AND a.status = 'active') AS group_resource_enabled,
+			r.id AS resource_id, r.name AS resource_name, r.status AS resource_status, r.supplier_account_id,
+			r.credential_ref, r.capabilities AS resource_capabilities, r.cost_multiplier,
+			COALESCE(m.upstream_pricing_profile, catalog.pricing_profile) AS upstream_pricing_profile,
+			m.id AS mapping_id, m.upstream_model_name, m.upstream_protocol, m.capabilities AS mapping_capabilities
+		FROM octafuse_gateway.moonlight_gateway_group_resources gr
+		JOIN octafuse_gateway.moonlight_resources r ON r.id = gr.resource_id
+		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
+		JOIN octafuse_gateway.moonlight_resource_model_mappings m
+			ON m.resource_id = r.id AND m.enabled = TRUE
+		JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = m.gateway_model_id AND gm.enabled
+		LEFT JOIN octafuse_gateway.models local_model ON local_model.id = gm.id
+		LEFT JOIN octafuse_gateway.providers p ON p.id = r.credential_ref
+		LEFT JOIN octafuse_gateway.models catalog ON catalog.id = m.upstream_model_name
+		WHERE gr.gateway_group_id = ${groupId} AND (${modelId}::text IS NULL OR gm.id = ${modelId})
+		ORDER BY gr.priority DESC, r.id, m.created_at, m.id
+	`) as unknown as ListedRoute[];
+}
+
+function usableProviderEndpoints(provider: { endpoints?: string | null }, providerId: string, endpoint: MoonlightEndpoint) {
+	const providerEndpoints = parseProviderEndpoints(provider);
+	try {
+		resolveUpstreamEndpoint(
+			endpoint.protocol,
+			endpoint.operation as ProviderEndpointCapability,
+			providerEndpoints,
+			{
+				providerId,
+				model: endpoint.row.upstream_model_name,
+				...(endpoint.protocol === 'gemini' ? { action: 'generateContent' } : {}),
+			}
+		);
+	} catch {
+		return null;
+	}
+	return providerEndpoints;
+}
+
+type ListedModel = {
+	name: string;
+	group: string;
+	profile: string | null;
+	inbound: InboundSurface[];
+};
+
+/** Only null selects the legacy catalogue. A bound key can legitimately have zero models. */
+export async function listMoonlightModels(repos: GatewayRepositories, keyId: string, kind: ModelsKindFilter): Promise<ListedModel[] | null> {
+	if (repos.client.driver !== 'postgres') return null;
+	const access = await loadKeyAccess(repos.client, keyId);
+	if (!access?.moonlight_enabled) return null;
+	if (!hasGroupAccess(access)) return [];
+	const requireCost = access.break_even_enabled || access.billing_mode === 'upstream_cost';
+	const models = new Map<string, ListedModel>();
+	const rows = await loadGroupRoutes(repos.client, access.moonlight_group_id, null);
+	for (const row of rows) {
+		if (!row.group_resource_enabled || row.resource_status !== 'active' || !row.credential_ref || !row.provider_available) continue;
+		if (!allowsModel(access, row.id)) continue;
+		for (const endpoint of endpointsOf(row)) {
+			if (!usableProviderEndpoints(row, row.credential_ref, endpoint)) continue;
+			const direct = directIngressOf(endpoint);
+			const entries = access.allow_protocol_conversion ? convertibleIngressOf(endpoint) : [];
+			if (direct) entries.push({ protocol: direct, requestOperation: endpoint.operation, adapter: endpoint.adapter });
+			for (const entry of entries) {
+				const image = entry.protocol === 'openai-images' || entry.protocol === 'gemini-images';
+				if (kind !== 'all' && kind !== (image ? 'image' : 'llm')) continue;
+				const operation = entry.requestOperation;
+				if (requireCost && !pricingUnit(row.upstream_pricing_profile, image, operation === 'images.edits')) continue;
+				const protocol = entry.protocol === 'anthropic-messages' ? 'anthropic' : entry.protocol === 'gemini-images' ? 'gemini' : 'openai';
+				let model = models.get(row.id);
+				if (!model) {
+					model = { name: row.name, group: access.group_name, profile: row.pricing_profile, inbound: [] };
+					models.set(row.id, model);
+				}
+				if (!model.inbound.some(surface => surface.protocol === protocol && surface.operation === operation)) {
+					model.inbound.push({ protocol, operation });
+				}
+			}
+		}
+	}
+	return [...models.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 async function buildRouteResult(
 	repos: GatewayRepositories,
 	input: {
@@ -391,21 +517,8 @@ async function buildRouteResult(
 	if (!input.row.credential_ref) return null;
 	const provider = await repos.providers.getProviderById(input.row.credential_ref);
 	if (!provider || provider.status === 'disabled' || !provider.api_key) return null;
-	const providerEndpoints = parseProviderEndpoints(provider);
-	try {
-		resolveUpstreamEndpoint(
-			input.endpoint.protocol,
-			input.endpoint.operation as ProviderEndpointCapability,
-			providerEndpoints,
-			{
-				providerId: provider.id,
-				model: input.row.upstream_model_name,
-				...(input.endpoint.protocol === 'gemini' ? { action: 'generateContent' } : {}),
-			}
-		);
-	} catch {
-		return null;
-	}
+	const providerEndpoints = usableProviderEndpoints(provider, provider.id, input.endpoint);
+	if (!providerEndpoints) return null;
 	const customParamsLayers = resolveCustomParamsLayers(provider.custom_params, null, input.endpoint.protocol, {
 		providerId: provider.id,
 		routeId: input.row.mapping_id,
@@ -459,21 +572,7 @@ export async function resolveMoonlightRouteSurface(
 	if (repos.client.driver !== 'postgres') return { kind: 'not_moonlight' };
 
 	const client = repos.client;
-	const accessRows = await client.raw`
-		SELECT k.moonlight_enabled, k.moonlight_group_id, k.moonlight_model_access_mode, k.moonlight_model_ids,
-			g.name AS group_name, g.enabled AS group_enabled, g.selection_strategy,
-			g.prefer_request_protocol, g.allow_protocol_conversion, g.billing_mode, g.billing_multiplier,
-			g.break_even_enabled, g.sticky_idle_ttl_seconds, g.policy_version,
-			(u.status = 'active') AS user_active,
-			(a.user_id IS NOT NULL) AS authorized
-		FROM octafuse_gateway.api_keys k
-		JOIN octafuse_gateway.users u ON u.id = k.user_id
-		LEFT JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = k.moonlight_group_id
-		LEFT JOIN octafuse_gateway.moonlight_user_group_authorizations a
-			ON a.user_id = k.user_id AND a.gateway_group_id = k.moonlight_group_id
-		WHERE k.id = ${input.apiKey.keyId}
-	`;
-	const access = accessRows[0] as MoonlightKeyAccessRow | undefined;
+	const access = await loadKeyAccess(client, input.apiKey.keyId);
 	if (!access || !access.moonlight_enabled) return { kind: 'not_moonlight' };
 
 	const deny = (status: 400 | 403 | 404, code: GatewayErrorCodeValue, message: string): MoonlightResolution => ({
@@ -483,10 +582,7 @@ export async function resolveMoonlightRouteSurface(
 		message,
 	});
 
-	if (!access.moonlight_group_id || !access.group_name || access.group_enabled !== true) {
-		return deny(403, GatewayErrorCode.scopeDenied, 'Model not allowed for this key');
-	}
-	if (access.user_active !== true || access.authorized !== true) {
+	if (!hasGroupAccess(access)) {
 		return deny(403, GatewayErrorCode.scopeDenied, 'Model not allowed for this key');
 	}
 
@@ -503,11 +599,7 @@ export async function resolveMoonlightRouteSurface(
 		return deny(404, GatewayErrorCode.modelNotFound, 'Model not found');
 	}
 
-	const mode = access.moonlight_model_access_mode;
-	const keyModelIds = asStringArray(access.moonlight_model_ids);
-	const allowedByList =
-		mode === 'allowlist' ? keyModelIds.includes(gatewayModel.id) : mode === 'denylist' ? !keyModelIds.includes(gatewayModel.id) : true;
-	if (!allowedByList) {
+	if (!allowsModel(access, gatewayModel.id)) {
 		return deny(403, GatewayErrorCode.scopeDenied, 'Model not allowed for this key');
 	}
 
@@ -526,21 +618,7 @@ export async function resolveMoonlightRouteSurface(
 		}
 	}
 
-	const routeRows = (await client.raw`
-		SELECT gr.priority, gr.weight, (gr.enabled AND a.status = 'active') AS group_resource_enabled,
-			r.id AS resource_id, r.name AS resource_name, r.status AS resource_status, r.supplier_account_id,
-			r.credential_ref, r.capabilities AS resource_capabilities, r.cost_multiplier,
-			COALESCE(m.upstream_pricing_profile, catalog.pricing_profile) AS upstream_pricing_profile,
-			m.id AS mapping_id, m.upstream_model_name, m.upstream_protocol, m.capabilities AS mapping_capabilities
-		FROM octafuse_gateway.moonlight_gateway_group_resources gr
-		JOIN octafuse_gateway.moonlight_resources r ON r.id = gr.resource_id
-		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
-		JOIN octafuse_gateway.moonlight_resource_model_mappings m
-			ON m.resource_id = r.id AND m.gateway_model_id = ${gatewayModel.id} AND m.enabled = TRUE
-		LEFT JOIN octafuse_gateway.models catalog ON catalog.id = m.upstream_model_name
-		WHERE gr.gateway_group_id = ${access.moonlight_group_id}
-		ORDER BY gr.priority DESC, r.id, m.created_at, m.id
-	`) as unknown as MoonlightRouteRow[];
+	const routeRows = await loadGroupRoutes(client, access.moonlight_group_id, gatewayModel.id);
 
 	const preferRequestProtocol = access.prefer_request_protocol !== false;
 	const allowProtocolConversion = access.allow_protocol_conversion !== false;

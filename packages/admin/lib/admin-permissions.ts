@@ -59,6 +59,12 @@ allow('GET', '/admin/models /admin/models/sync/diff /admin/models/:id', 'models.
 allow('POST', '/admin/models /admin/models/import /admin/models/sync/apply', 'models.write');
 allow('PATCH', '/admin/models/:id', 'models.write');
 allow('DELETE', '/admin/models/:id', 'models.write');
+allow('GET', '/admin/moonlight/groups', 'routes.read');
+allow('POST', '/admin/moonlight/groups', 'routes.write');
+allow('PUT', '/admin/moonlight/users/:userId/groups/:groupId', 'users.write');
+allow('DELETE', '/admin/moonlight/users/:userId/groups/:groupId', 'users.write');
+allow('PATCH', '/admin/moonlight/keys/:keyId/access', 'user_keys.write');
+
 allow('GET', '/admin/routes /admin/routes/options /admin/routes/:id /admin/routes/pools/:id/sticky/bindings /admin/routes/pools/:id/sticky/bindings/summary /admin/routes/pools/:id/sticky/bindings/lookup', 'routes.read');
 allow('POST', '/admin/routes /admin/routes/pools/:id/sticky/reset', 'routes.write');
 allow('PATCH', '/admin/routes/:id /admin/routes/pools/:id', 'routes.write');

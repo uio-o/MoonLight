@@ -187,6 +187,21 @@ export const requireApiKey = createMiddleware<Env>(async (c, next) => {
   }
   console.log(`[Gateway Auth] key valid keyId=${authResult.keyId} userId=${authResult.userId}`);
 
+  // Vendor-specific and audio handlers resolve legacy routes directly, outside the shared model pipeline.
+  const path = c.req.path;
+  const usesGroupRouting = isAnthropicMessagesPath(path) || path.startsWith('/v1beta/models/') ||
+    ['/v1/chat/completions', '/v1/responses', '/v1/models', '/v1/images/generations', '/v1/images/edits'].includes(path);
+  if (!usesGroupRouting && path !== '/v1/me' && !path.startsWith('/v1/tools/') && repos.client?.driver === 'postgres') {
+    const [keyAccess] = await repos.client.raw`SELECT moonlight_enabled FROM octafuse_gateway.api_keys WHERE id = ${authResult.keyId}`;
+    if (keyAccess?.moonlight_enabled) {
+      return gatewayErrorJson(c, {
+        status: 403,
+        code: GatewayErrorCode.scopeDenied,
+        message: 'Model endpoint not available for this key',
+      });
+    }
+  }
+
   const ingressHost = resolveIngressHost(c.req.header('Host'), c.req.url);
 
   // Allow GET /v1/me even when budget is 0 or rate-limited, so clients can show key / budget state

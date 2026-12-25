@@ -1,0 +1,130 @@
+import { Hono } from 'hono';
+import { validateMoonlightGatewayGroupInput } from '@octafuse/core';
+import type { AdminEnv } from '@/lib/admin-env';
+import { requireAdminPrincipal } from '@/lib/middleware/admin-auth';
+
+export const adminMoonlightRoutes = new Hono<AdminEnv>();
+adminMoonlightRoutes.use('*', requireAdminPrincipal);
+
+adminMoonlightRoutes.get('/groups', async (c) => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') {
+		return c.json({ success: false, message: 'MoonLight routing data requires PostgreSQL' }, 501);
+	}
+	const rows = await client.raw`
+		SELECT id, name, description, enabled, selection_strategy,
+			prefer_request_protocol, allow_protocol_conversion, policy_version, billing_mode, billing_multiplier,
+			break_even_enabled, sticky_idle_ttl_seconds, created_at, updated_at
+		FROM octafuse_gateway.moonlight_gateway_groups ORDER BY name, id
+	`;
+	return c.json({ success: true, data: rows, count: rows.length });
+});
+
+adminMoonlightRoutes.post('/groups', async (c) => {
+	let body: unknown;
+	try { body = await c.req.json(); } catch {
+		return c.json({ success: false, message: 'Invalid JSON body' }, 400);
+	}
+	const parsed = validateMoonlightGatewayGroupInput(body);
+	if (!parsed.ok) return c.json({ success: false, message: parsed.message }, 400);
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') {
+		return c.json({ success: false, message: 'MoonLight routing data requires PostgreSQL' }, 501);
+	}
+	const group = parsed.value;
+	const [data] = await client.raw`
+		INSERT INTO octafuse_gateway.moonlight_gateway_groups
+			(id, name, description, enabled, selection_strategy, prefer_request_protocol, allow_protocol_conversion)
+		VALUES (${crypto.randomUUID()}, ${group.name}, ${group.description}, ${group.enabled}, ${group.selection_strategy},
+			${group.prefer_request_protocol}, ${group.allow_protocol_conversion})
+		ON CONFLICT (name) DO NOTHING
+		RETURNING id, name, description, enabled, selection_strategy, prefer_request_protocol,
+			allow_protocol_conversion, policy_version, billing_mode, billing_multiplier,
+			break_even_enabled, sticky_idle_ttl_seconds, created_at, updated_at
+	`;
+	if (!data) return c.json({ success: false, message: 'Group name already exists' }, 409);
+	return c.json({ success: true, data }, 201);
+});
+
+adminMoonlightRoutes.put('/users/:userId/groups/:groupId', async (c) => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
+	const userId = c.req.param('userId');
+	const groupId = c.req.param('groupId');
+	const [row] = await client.raw`
+		INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id, granted_by)
+		SELECT ${userId}, g.id, ${c.get('principal').id}
+		FROM octafuse_gateway.moonlight_gateway_groups g
+		JOIN octafuse_gateway.users u ON u.id = ${userId}
+		WHERE g.id = ${groupId}
+		FOR KEY SHARE OF g, u
+		ON CONFLICT (user_id, gateway_group_id) DO UPDATE SET granted_by = EXCLUDED.granted_by
+		RETURNING user_id, gateway_group_id, granted_by, created_at
+	`;
+	if (!row) return c.json({ success: false, message: 'User or gateway group not found' }, 404);
+	return c.json({ success: true, data: row }, 201);
+});
+
+adminMoonlightRoutes.delete('/users/:userId/groups/:groupId', async (c) => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
+	const userId = c.req.param('userId');
+	const groupId = c.req.param('groupId');
+	// A fresh statement after acquiring the grant lock sees any binding that committed while we waited.
+	const detached = await client.raw.begin(async (tx) => {
+		const [grant] = await tx`DELETE FROM octafuse_gateway.moonlight_user_group_authorizations
+			WHERE user_id = ${userId} AND gateway_group_id = ${groupId} RETURNING user_id`;
+		if (!grant) return 0;
+		const keys = await tx`UPDATE octafuse_gateway.api_keys SET moonlight_group_id = NULL, updated_at = NOW()
+			WHERE user_id = ${userId} AND moonlight_group_id = ${groupId}`;
+		return keys.count;
+	});
+	return c.json({ success: true, data: { user_id: userId, gateway_group_id: groupId, detached_keys: detached } });
+});
+
+function parseAccess(value: unknown) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+	if (Object.keys(value).some(key => !['group_id', 'mode', 'model_ids'].includes(key))) return null;
+	const { group_id: groupId, mode, model_ids: ids } = value as Record<string, unknown>;
+	if (typeof groupId !== 'string' || !groupId.trim()) return null;
+	if (mode !== undefined && mode !== 'all' && mode !== 'allowlist' && mode !== 'denylist') return null;
+	if (mode === 'all' && Array.isArray(ids) && !ids.length) return { groupId, mode, ids: undefined };
+	if (ids !== undefined) {
+		if (mode !== 'allowlist' && mode !== 'denylist') return null;
+		if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim() || id !== id.trim())) return null;
+		if (mode === 'allowlist' && !ids.length) return null;
+	}
+	return { groupId, mode, ids };
+}
+
+adminMoonlightRoutes.patch('/keys/:keyId/access', async (c) => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
+	const access = parseAccess(await c.req.json().catch(() => null));
+	if (!access) return c.json({ success: false, message: 'Invalid group or model access settings' }, 400);
+	const { groupId, mode, ids } = access;
+	const keyId = c.req.param('keyId');
+	const row = await client.raw.begin(async (tx) => {
+		// Lock group and grant before the key so revoke/delete cannot leave a stale binding.
+		const [grant] = await tx`SELECT a.user_id FROM octafuse_gateway.moonlight_gateway_groups g
+			JOIN octafuse_gateway.moonlight_user_group_authorizations a ON a.gateway_group_id = g.id
+			JOIN octafuse_gateway.api_keys k ON k.user_id = a.user_id
+			WHERE g.id = ${groupId} AND k.id = ${keyId} FOR KEY SHARE OF g, a`;
+		if (!grant) return null;
+		const [key] = await tx`SELECT moonlight_model_ids FROM octafuse_gateway.api_keys
+			WHERE id = ${keyId} AND user_id = ${grant.user_id} FOR UPDATE`;
+		if (!key) return null;
+		if (mode === 'allowlist' && !(ids ?? key.moonlight_model_ids).length) return 'empty';
+		const [updated] = await tx`UPDATE octafuse_gateway.api_keys
+			SET moonlight_enabled = TRUE, moonlight_group_id = ${groupId},
+				moonlight_model_access_mode = COALESCE(${mode ?? null}, moonlight_model_access_mode),
+				moonlight_model_ids = COALESCE(${ids ? JSON.stringify(ids) : null}::text::jsonb, moonlight_model_ids),
+				updated_at = NOW()
+			WHERE id = ${keyId}
+			RETURNING id, user_id, moonlight_group_id, moonlight_model_access_mode, moonlight_model_ids`;
+		return updated;
+	});
+	if (row === 'empty') return c.json({ success: false, message: 'Allowlist requires model IDs' }, 400);
+	if (!row) return c.json({ success: false, message: 'Key or user group authorization not found' }, 404);
+	return c.json({ success: true, data: row });
+});

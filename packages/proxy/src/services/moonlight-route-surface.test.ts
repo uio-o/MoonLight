@@ -107,10 +107,10 @@ function makeRepos(input: {
 		const sql = strings.join(' ? ');
 		queries.push(sql);
 		if (sql.includes('moonlight_enabled')) return Promise.resolve(input.access ?? [accessRow()]);
-		if (sql.includes('moonlight_gateway_models')) return Promise.resolve(input.models ?? [MODEL_ROW]);
 		if (sql.includes('moonlight_gateway_group_resources')) {
 			return Promise.resolve(input.routes ?? routeRows());
 		}
+		if (sql.includes('moonlight_gateway_models')) return Promise.resolve(input.models ?? [MODEL_ROW]);
 		throw new Error(`unexpected moonlight query: ${sql}`);
 	}) as unknown;
 

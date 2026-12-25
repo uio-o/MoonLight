@@ -2,7 +2,9 @@
 
 ## MoonLight 2.0
 
-[产品与范围](PRODUCT.md) · [架构与验收](ARCHITECTURE.md) · [路线图](ROADMAP.md) · [本机进度与复验](PROGRESS.md) · [决策记录](DECISIONS.md) · [上游与发布](UPSTREAM.md)
+[首期 PRD 正式版 1.2](PRD-PHASE1.md) · MoonLight 的资源调度、维护范围与阶段安排以本 PRD 为准。按 [D7](DECISIONS.md)，长期仅维护 PostgreSQL。开发、迁移、测试、部署和发版统一使用 PostgreSQL，默认版本为 16。下方多后端说明供查阅上游行为。
+
+[产品与范围](PRODUCT.md) · [架构与跨模块断言](ARCHITECTURE.md) · [A01–A36 验收进度](ACCEPTANCE.md) · [路线图](ROADMAP.md) · [本机进度与复验](PROGRESS.md) · [决策记录](DECISIONS.md) · [上游与发布](UPSTREAM.md)
 
 ## OctaFuse 上游文档
 

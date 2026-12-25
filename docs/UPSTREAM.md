@@ -11,7 +11,7 @@
 | `moonlight/` | 2.0 主仓，`upstream` 指向 [OctaFuse](https://github.com/OctaFuse/octafuse-gateway)，完整克隆。`v2/main` 固定开发起点 [v2.23.0](https://github.com/OctaFuse/octafuse-gateway/releases/tag/v2.23.0)（`a07fb87219b5`），`v2/develop` 用于集成。克隆生成的 `main` 跟踪 `upstream/main`，其指针可继续前移 |
 | `references/moonlight-v1/` | [旧版仓库](https://github.com/uio-o/MoonLight) 的 `feat/channel-probe` 单分支，分离 HEAD 固定于 `86dd4fe`。已发布 `v1.0.0-rc15` 指向 `fcca929`。候选提交尚未发布，登录角色隔离等事项待完善 |
 
-2.0 的 `origin` 指向 `https://github.com/uio-o/MoonLight.git`，仅预留新分支。抓取规则为 `+refs/heads/v2/*:refs/remotes/origin/v2/*`，`tagOpt` 为 `--no-tags`。旧版历史仅在参考目录查阅。避免对 origin 执行带全部标签的抓取、镜像推送或重写历史。发布用的默认分支与镜像仍待决定。
+2.0 的 `origin` 指向 `https://github.com/uio-o/MoonLight.git`，日常集成目标为 `v2/develop`。抓取规则为 `+refs/heads/v2/*:refs/remotes/origin/v2/*`，`tagOpt` 为 `--no-tags`。旧版历史仅在参考目录查阅。避免对 origin 执行带全部标签的抓取、镜像推送或重写历史。发布用的默认分支与镜像仍待决定。
 
 在主仓执行以下只读核对。
 
@@ -44,7 +44,7 @@ git merge --no-ff --no-commit "$TARGET_TAG"
 
 ## 数据库与发布回退
 
-- 新增迁移采用追加文件方式，核对 [PostgreSQL 迁移目录](../packages/core/migrations-postgres/) 和其他支持驱动。记录最后编号与 `schema_migrations`。先测空库和重复执行，再用脱敏旧库副本检验升级及回读。核对模型、绑定、日志、余额、账单及回滚兼容性。
+- 按 [D7](DECISIONS.md)，MoonLight 仅维护 PostgreSQL，默认版本为 16。新增迁移采用追加文件方式，核对 [PostgreSQL 迁移目录](../packages/core/migrations-postgres/) 的编号和依赖。记录最后编号与 `schema_migrations`。先测空库和重复执行，再用脱敏旧库副本检验升级及回读。核对模型、绑定、日志、余额、账单及回滚兼容性。
 - 发布候选保留应用提交、镜像摘要、配置版本与独立数据库备份，先完成恢复演练。控制写入后执行迁移和应用切换，回测健康、管理鉴权、路由与计费，失败时暂停流量。
 - 若迁移向后兼容，切回上一应用和配置并复验。若存在破坏性变更，先冻结写入并保存增量，在独立库恢复发布前备份，核对增量和账目后切回匹配的应用与库。保留失败现场待复盘。
 

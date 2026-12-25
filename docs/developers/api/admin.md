@@ -25,6 +25,20 @@ Authorization: Bearer sk-admin-<64 hex characters>
 
 登录成功 / 失败、登出与 `401` 未认证不落库，而是以结构化 JSON 写入日志流（Cloudflare Logs / 容器 stdout），`event` 取值 `admin.auth.login`、`admin.auth.login_failed`、`admin.auth.logout`、`admin.auth.unauthorized`，附带 `client_ip`、`user_agent`，Bearer 场景另附 `key_prefix`（前 12 位）。请在日志平台按 `event` 建立告警规则（例如同一 IP 的 `admin.auth.login_failed` 频次）。
 
+## MoonLight 分组与密钥
+
+以下路径相对 `/admin/moonlight`，使用 PostgreSQL。撤权或删除分组会让关联密钥被动解绑。重新授权或同名建组后须手动绑定。
+
+| 方法与路径 | 权限 | 请求与结果 |
+|---|---|---|
+| `GET /groups` | `routes.read` | 返回分组列表和数量，包含计费、保本、粘性等配置 |
+| `POST /groups` | `routes.write` | JSON 必填 `name`，可选 `description`、`enabled`、`selection_strategy`、`prefer_request_protocol`、`allow_protocol_conversion`。创建成功返回 201，重名返回 409 |
+| `PUT /users/:userId/groups/:groupId` | `users.write` | 授权并记录操作人 |
+| `DELETE /users/:userId/groups/:groupId` | `users.write` | 撤销授权并返回解绑数量 `detached_keys` |
+| `PATCH /keys/:keyId/access` | `user_keys.write` | JSON 必填已授权的 `group_id`。只传该字段会保留原模式和模型清单 |
+
+PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模型内部 ID 数组），省略数组时沿用已存清单。白名单必须非空，空黑名单允许组内全部可用模型。`all` 关闭限制并保留清单，恢复限制时须指定模式。非法输入返回 400，找不到密钥或相应授权时返回 404。
+
 ## 时间与时区约定
 
 存储 / 查询 / 业务日界 / `BUSINESS_TIMEZONE` 的完整约定见 **[time-and-timezone.md](../reference/time-and-timezone.md)**。摘要：库内 UTC；API 时间字段返回 ISO 8601 UTC（`Z`）；Admin 墙钟与业务日界按 `BUSINESS_TIMEZONE`。
