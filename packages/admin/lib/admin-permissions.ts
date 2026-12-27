@@ -60,6 +60,11 @@ allow('POST', '/admin/models /admin/models/import /admin/models/sync/apply', 'mo
 allow('PATCH', '/admin/models/:id', 'models.write');
 allow('DELETE', '/admin/models/:id', 'models.write');
 allow('GET', '/admin/moonlight/sites/:site', 'providers.read');
+allow('GET', '/admin/moonlight/discovery-counts /admin/moonlight/sites/:site/discovery-groups', 'providers.read');
+const discovery = '/admin/moonlight/sites/:site/accounts/:account/discovery';
+allow('GET', discovery, 'providers.read');
+allow('POST', discovery, 'providers.write');
+allow('PATCH', discovery + '/:item', 'providers.write');
 for (const collection of ['accounts', 'groups', 'resources']) {
 	const base = '/admin/moonlight/sites/:site/' + collection;
 	allow('POST', base, 'providers.write');

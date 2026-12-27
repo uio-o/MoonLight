@@ -72,6 +72,8 @@ type ProviderModalProps = {
 	catalogLoading: boolean;
 	catalogError: string;
 	initialTab?: "basic" | "endpoints" | "params" | "routes" | "supplier";
+	initialAccount?: string;
+	initialResource?: string;
 	editingProvider: GatewayProvider | null;
 	duplicateSourceId: string | null;
 	formData: ProviderFormData;
@@ -595,6 +597,8 @@ export function ProviderModal(props: ProviderModalProps) {
 		catalogLoading,
 		catalogError,
 		initialTab = "basic",
+		initialAccount,
+		initialResource,
 		editingProvider,
 		duplicateSourceId,
 		formData,
@@ -1319,7 +1323,9 @@ export function ProviderModal(props: ProviderModalProps) {
 						{editingProvider && (
 							<section hidden={activeTab !== "supplier"} role="tabpanel"
 								id={`${tabsId}-supplier-panel`} aria-labelledby={`${tabsId}-supplier`}>
-								<SupplierResources key={editingProvider.id} siteId={editingProvider.id}
+								<SupplierResources key={editingProvider.id} siteId={editingProvider.id} endpoints={editingProvider.endpoints}
+									initialAccount={initialAccount}
+									initialResource={initialResource}
 									visible={activeTab === "supplier"} canWrite={canWrite} setBusy={setSupplierBusy} />
 							</section>
 						)}

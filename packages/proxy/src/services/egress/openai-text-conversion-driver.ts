@@ -318,7 +318,7 @@ export const TEXT_CONVERSION_DISPATCH = {
 	'openai-chat-to-messages': dispatchOpenAiTextConversion.bind(null, 'chat-to-messages'),
 	'openai-responses-to-messages': dispatchOpenAiTextConversion.bind(null, 'responses-to-messages'),
 	'messages-to-responses': dispatchOpenAiTextConversion.bind(null, 'messages-to-responses'),
-};
+} satisfies Record<typeof import('@octafuse/core').MOONLIGHT_TEXT_ADAPTERS[number], unknown>;
 
 export type TextConversionDispatch = typeof TEXT_CONVERSION_DISPATCH[keyof typeof TEXT_CONVERSION_DISPATCH];
 

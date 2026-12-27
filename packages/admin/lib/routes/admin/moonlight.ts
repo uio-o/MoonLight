@@ -1,6 +1,9 @@
 import { Hono, type Context } from 'hono';
 import { mutateSupplier, readSupplier } from '@/lib/services/admin/supplier-service';
 import { isAdminServiceError } from '@/lib/services/admin/errors';
+import { hasAdminPermission } from '@/lib/admin-principal';
+import { readDiscovery, syncDiscovery, updateDiscovery } from '@/lib/services/admin/discovery-service';
+import { discoveryGroups } from '@/lib/services/admin/discovery-groups';
 import { jsonErr } from './error-response';
 import { validateMoonlightGatewayGroupInput } from '@octafuse/core';
 import type { AdminEnv } from '@/lib/admin-env';
@@ -17,6 +20,41 @@ function supplierError(c: Context, error: unknown) {
 	if (code === '23503') return jsonErr(c, 400, 'Invalid supplier account or upstream group');
 	return jsonErr(c, 500, 'Supplier operation failed');
 }
+
+const discovery = '/sites/:site/accounts/:account/discovery';
+for (const path of ['/discovery-counts', '/sites/:site/discovery-groups']) {
+	adminMoonlightRoutes.get(path, async c => {
+		const client = c.get('repositories').client;
+		if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+		try {
+			const data = await discoveryGroups(client, c.req.param('site') ?? null, c.req.query(), hasAdminPermission(c.get('principal'), 'routes.read'));
+			return c.json({ success: true, data });
+		} catch (error) { return supplierError(c, error); }
+	});
+}
+async function discoveryRequest(c: Context<AdminEnv>) {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+	const principal = c.get('principal');
+	const target = { site: c.req.param('site')!, account: c.req.param('account')!, actor: principal.id };
+	try {
+		if (c.req.method === 'GET') {
+			const data = await readDiscovery(client, target, c.req.query(), hasAdminPermission(principal, 'routes.read'));
+			return c.json({ success: true, data });
+		}
+		const body = await c.req.json().catch(() => null);
+		if (c.req.method === 'PATCH') {
+			return c.json({ success: true, data: await updateDiscovery(client, target, c.req.param('item')!, body) });
+		}
+		const data = await syncDiscovery(client, target, body);
+		return c.json({ success: !data.failure, data }, data.failure ? 422 : 200);
+	} catch (error) {
+		return supplierError(c, error);
+	}
+}
+adminMoonlightRoutes.get(discovery, discoveryRequest);
+adminMoonlightRoutes.post(discovery, discoveryRequest);
+adminMoonlightRoutes.patch(discovery + '/:item', discoveryRequest);
 
 adminMoonlightRoutes.get('/sites/:site', async c => {
 	const client = c.get('repositories').client;

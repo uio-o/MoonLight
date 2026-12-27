@@ -19,6 +19,7 @@ import {
 } from './components/provider-card';
 import { ProviderImportModal } from './components/provider-import-modal';
 import { ProviderModal } from './components/provider-modal';
+import { DiscoveryGroups, useDiscoveryCounts } from './components/discovery-groups';
 import { ProviderSyncCheckButton } from './components/provider-sync-check-button';
 import { ProviderSyncBanner } from './components/provider-sync-banner';
 import { ProviderSyncModal } from './components/provider-sync-modal';
@@ -35,7 +36,11 @@ function ProvidersContent() {
 	const canWrite = permissions.includes('providers.write');
 	const tCommon = useTranslations('common');
 	const state = useProvidersPageState();
-	const [initialTab, setInitialTab] = useState<'basic' | 'endpoints' | 'routes'>('basic');
+	const [initialTab, setInitialTab] = useState<'basic' | 'endpoints' | 'routes' | 'supplier'>('basic');
+	const [initialAccount, setInitialAccount] = useState('');
+	const [initialResource, setInitialResource] = useState<string>();
+	const [site, setSite] = useState<(typeof state.providers)[number]>();
+	const counts = useDiscoveryCounts(state.providers, state.showModal || !!site);
 	const [view, setView] = useCatalogView('octafuse.admin.providers.view');
 	const sync = useProviderSync({
 		onChanged: state.refreshProviders,
@@ -153,6 +158,8 @@ function ProvidersContent() {
 							key={provider.id}
 							view={view}
 							provider={provider}
+							discoveryCount={counts[provider.id]}
+							onDiscovery={() => setSite(provider)}
 							copiedId={state.copiedId}
 							statusTogglingId={state.statusTogglingId}
 							onEdit={(provider) => {
@@ -205,6 +212,14 @@ function ProvidersContent() {
 			) : null}
 
 			<ProviderSyncModal sync={sync} />
+			{site && <DiscoveryGroups site={site} canWrite={canWrite} onClose={() => setSite(undefined)}
+				canReadRoutes={permissions.includes('routes.read')} onOpen={(account, resource) => {
+					setInitialAccount(account);
+					setInitialResource(resource);
+					setInitialTab('supplier');
+					state.handleEdit(site);
+					setSite(undefined);
+				}} />}
 
 			<ProviderImportModal
 				open={state.showImportModal}
@@ -230,6 +245,8 @@ function ProvidersContent() {
 				catalogError={state.importCatalogError}
 				open={state.showModal}
 				initialTab={initialTab}
+				initialAccount={initialTab === 'supplier' ? initialAccount : undefined}
+				initialResource={initialTab === 'supplier' ? initialResource : undefined}
 				editingProvider={state.editingProvider}
 				duplicateSourceId={state.duplicateSourceId}
 				formData={state.formData}

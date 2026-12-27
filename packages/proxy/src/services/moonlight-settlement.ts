@@ -1,7 +1,7 @@
 import {
 	computeImageTokenMeteredCost,
 	parsePricingProfile,
-	profileHasImagePerImagePricing,
+	moonlightPricingUnit as pricingUnit,
 	resolveDailyScheduleFactor,
 	resolveImageCatalogUnitPrice,
 	resolveStandardBillingPrices,
@@ -49,17 +49,7 @@ export type MoonlightPricing = {
 	attempts: MoonlightAttempt[];
 };
 
-export function pricingUnit(json: string | null, image: boolean, edit = false) {
-	const profile = parsePricingProfile(json);
-	if (!profile) return null;
-	if (image && profileHasImagePerImagePricing(profile)) return 'image';
-	if (!profile.tiers.length || profile.tiers.some(t => t.input_price < 0 || t.output_price < 0 ||
-		(t.cache_read_price ?? 0) < 0 || (t.cache_write_price ?? 0) < 0)) return null;
-	if (!image) return 'million_tokens';
-	if (profile.image_billing_mode === 'per_image' || profile.tiers.some(t =>
-		t.image_output_price == null || (edit && t.image_input_price == null))) return null;
-	return 'million_image_tokens';
-}
+export { pricingUnit };
 
 type ImageDetails = {
 	count: number;
