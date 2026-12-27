@@ -1,0 +1,121 @@
+import {
+	discoveryClient, DiscoveryError, identifier, label, numeric, record, readKeyPages,
+	type DiscoveryItem, type DiscoverySnapshot,
+} from './discovery-client';
+
+// QuantumNous/new-api v1.0.0-rc.53. Never call the token reveal or inference endpoints.
+type Read = (path: string, scope: string) => Promise<unknown>;
+
+function balance(status: Record<string, unknown>, quota: number) {
+	const display = label(status.quota_display_type, 'status.quota_display_type');
+	const source = '/api/user/self.quota + /api/status';
+	if (display === 'TOKENS') return { quota, value: quota, unit: display, source };
+	if (!['USD', 'CNY', 'CUSTOM'].includes(display)) throw new DiscoveryError('status.quota_display_type', 'unsupported');
+	const perUnit = numeric(status.quota_per_unit, 'status.quota_per_unit');
+	if (perUnit <= 0) throw new DiscoveryError('status.quota_per_unit');
+	const unit = display === 'CUSTOM' ? label(status.custom_currency_symbol, 'status.custom_currency_symbol') : display;
+	const field = display === 'CNY' ? 'usd_exchange_rate' : 'custom_currency_exchange_rate';
+	const rate = display === 'USD' ? 1 : numeric(status[field], 'status.' + field);
+	if (rate <= 0) throw new DiscoveryError('status.' + field);
+	return { quota, value: numeric(quota / perUnit * rate, 'balance'), unit, display, perUnit, rate, source };
+}
+
+function strings(value: unknown, scope: string) {
+	if (!Array.isArray(value)) throw new DiscoveryError(scope);
+	return [...new Set(value.map(entry => label(entry, scope)))].sort();
+}
+
+async function groups(read: Read) {
+	const data = record(await read('/api/user/self/groups', 'groups'), 'groups');
+	const items: DiscoveryItem[] = [];
+	const names = Object.keys(data).sort();
+	if (names.length > 256) throw new DiscoveryError('groups', 'limit');
+	for (const name of names) {
+		const group = label(name, 'groups.name');
+		const scope = 'groups.' + group;
+		const info = record(data[group], scope);
+		const ratio = info.ratio === 'auto' ? 'auto' : numeric(info.ratio, scope + '.ratio');
+		if (ratio !== 'auto' && ratio < 0) throw new DiscoveryError(scope + '.ratio');
+		const models = strings(await read('/api/user/models?group=' + encodeURIComponent(group), scope + '.models'), scope + '.models');
+		items.push({ kind: 'group', external_id: group, group_key: group, scope: '', metadata: {
+			name: label(info.desc, scope + '.desc', true) || group, ratio, ratioSource: '/api/user/self/groups.ratio',
+			modelSource: '/api/user/models', modelCount: models.length || null,
+			// New API may return an empty list on query failure.
+			modelScopes: models.length ? [group] : [],
+		} });
+		for (const model of models) {
+			items.push({ kind: 'model', external_id: model, group_key: group, scope: group, metadata: {} });
+		}
+		if (items.length > 50000) throw new DiscoveryError(scope, 'limit');
+	}
+	return items;
+}
+
+function keyItem(raw: unknown, scope: string, subject: string, fallback: string): DiscoveryItem {
+	const item = record(raw, scope);
+	if (identifier(item.user_id, scope + '.user_id') !== subject) throw new DiscoveryError(scope + '.user_id', 'identity');
+	const id = identifier(item.id, scope + '.id');
+	const group = label(item.group, scope + '.group', true);
+	const status = numeric(item.status, scope + '.status', true);
+	if (![1, 2, 3, 4].includes(status)) throw new DiscoveryError(scope + '.status');
+	const expires = numeric(item.expired_time, scope + '.expired_time', true);
+	if (expires < -1 || expires > 8640000000000) throw new DiscoveryError(scope + '.expired_time');
+	if (typeof item.unlimited_quota !== 'boolean') throw new DiscoveryError(scope + '.unlimited_quota');
+	if (typeof item.model_limits_enabled !== 'boolean') throw new DiscoveryError(scope + '.model_limits_enabled');
+	if (typeof item.model_limits !== 'string' || item.model_limits.includes('\0')) throw new DiscoveryError(scope + '.model_limits');
+	return { kind: 'key', external_id: id, group_key: group || fallback, scope: '', metadata: {
+		name: label(item.name, scope + '.name', true), status: ['active', 'disabled', 'expired', 'quota_exhausted'][status - 1],
+		expires, inherited: !group, autoGroups: item.auto_groups === null ? [] : strings(item.auto_groups, scope + '.auto_groups'),
+		remaining: numeric(item.remain_quota, scope + '.remain_quota', true), unlimited: item.unlimited_quota,
+		modelLimitsEnabled: item.model_limits_enabled, modelLimits: item.model_limits,
+	} };
+}
+
+export async function discoverNewApi(base: string, token: string, expected: string | null): Promise<DiscoverySnapshot> {
+	const get = discoveryClient(base, token);
+	const read: Read = async (path, scope) => {
+		const envelope = await get(path, scope);
+		if (envelope.success !== true) throw new DiscoveryError(scope, 'access');
+		return envelope.data;
+	};
+	async function profile() {
+		const self = record(await read('/api/user/self', 'self'), 'self');
+		const subject = identifier(self.id, 'self.id');
+		if (expected && expected !== subject) throw new DiscoveryError('self.id', 'identity');
+		if (self.status !== 1) throw new DiscoveryError('self.status', 'access');
+		return { subject, group: label(self.group, 'self.group'), quota: numeric(self.quota, 'self.quota', true) };
+	}
+	const first = await profile();
+	const status = record(await read('/api/status', 'status'), 'status');
+	const version = label(status.version, 'status.version');
+	const inventory = async () => {
+		const catalog = await groups(read);
+		const tokens = await readKeyPages(read, 'new_api', (raw, scope) => keyItem(raw, scope, first.subject, first.group));
+		const visible = new Set(catalog.filter(i => i.kind === 'group').map(i => i.external_id));
+		for (const item of tokens) {
+			// Tokens can outlive access to a group. Preserve the reported binding without granting access.
+			item.metadata.bindingVisible = visible.has(item.group_key!);
+		}
+		return [...catalog, ...tokens];
+	};
+	// There is no snapshot cursor. Re-read membership and bindings before committing any removals.
+	const before = await inventory();
+	const items = await inventory();
+	const last = await profile();
+	if (first.subject !== last.subject || first.group !== last.group) throw new DiscoveryError('self', 'identity');
+	if (items.length !== before.length) throw new DiscoveryError('inventory', 'drift');
+	for (const [index, item] of items.entries()) {
+		const prior = before[index];
+		if (item.kind !== prior.kind || item.external_id !== prior.external_id || item.group_key !== prior.group_key ||
+			item.metadata.ratio !== prior.metadata.ratio || item.metadata.status !== prior.metadata.status ||
+			item.metadata.expires !== prior.metadata.expires || item.metadata.modelLimits !== prior.metadata.modelLimits ||
+			item.metadata.modelLimitsEnabled !== prior.metadata.modelLimitsEnabled || item.metadata.inherited !== prior.metadata.inherited ||
+			JSON.stringify(item.metadata.autoGroups) !== JSON.stringify(prior.metadata.autoGroups)) {
+			throw new DiscoveryError(item.kind + '.' + item.external_id, 'drift');
+		}
+	}
+	const summary = { version, group: last.group, balance: balance(status, last.quota), adapter: 'new_api@v1.0.0-rc.53' };
+	// Reject reflected credentials even in a nominally public field.
+	if (JSON.stringify({ items, summary }).includes(JSON.stringify(token).slice(1, -1))) throw new DiscoveryError('inventory');
+	return { subject: last.subject, items, summary };
+}

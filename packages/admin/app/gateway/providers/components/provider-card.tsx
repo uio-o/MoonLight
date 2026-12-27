@@ -31,6 +31,8 @@ type ProviderCardProps = {
 	provider: GatewayProvider;
 	copiedId: string | null;
 	statusTogglingId: string | null;
+	discoveryCount?: number;
+	onDiscovery?: () => void;
 	onEdit: (provider: GatewayProvider) => void;
 	onViewRoutes: (provider: GatewayProvider) => void;
 	onViewEndpoints: (provider: GatewayProvider) => void;
@@ -88,6 +90,7 @@ export function ProviderCard(props: ProviderCardProps) {
 
 	const isList = view === 'list';
 	const t = useTranslations('providers.card');
+	const discovery = useTranslations('providers.discovery');
 	const tKind = useTranslations('providers.kind');
 	const tFilters = useTranslations('providers.filters');
 	const tList = useTranslations('providers.list');
@@ -198,6 +201,10 @@ export function ProviderCard(props: ProviderCardProps) {
 					<div className="provider-account-meta mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5">
 						{showKind ? <span className="min-w-0 truncate text-slate-500" title={kindLabel ?? undefined}>{kindLabel}</span> : null}
 						{statusControl()}
+						{typeof props.discoveryCount === 'number' && <button type="button" onClick={props.onDiscovery}
+							className="pointer-events-auto rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
+							{discovery('count', { count: props.discoveryCount })}
+						</button>}
 					</div>
 				</div>
 				{officialUpdateButton}

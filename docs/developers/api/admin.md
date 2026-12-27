@@ -58,6 +58,22 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 
 新资源使用站点端点和各自的调用凭据。旧资源沿用 `credential_ref` 指向的供应商端点，替换密钥仅影响该资源。删除被引用的供应商会移除这些旧资源。账号接入类型用于标识后续发现方式。管理登录信息、模板占位密钥均不能用于 MoonLight 出站。实际调用还需资源加入网关组，并显式配置模型映射。
 
+### MoonLight 上游账号发现
+
+在 PostgreSQL 16 应用迁移 `0047` 后可用。路径相对 `/admin/moonlight`。账号须属于所指定的站点；接入类型为 `new_api` 或 `sub2api`。
+
+| 方法与路径 | 权限 | 请求与结果 |
+|---|---|---|
+| `GET /sites/:site/accounts/:account/discovery` | `providers.read` | 返回最近成功时间、同步状态、余额及单位、分页条目和各类移除数。`kind` 可选 `group`（默认）、`key`、`model`，`page` 从 1 开始，每页 20 条。 |
+| `POST /sites/:site/accounts/:account/discovery` | `providers.write` | 提交 UUID `request_id` 和回读的 `version`，首次同步或轮换凭据时另提交 `base_url` 和 `management_token`。首次成功后固定站点管理地址和账号主体。成功返回 200，含 `version` 和 `removed`。 |
+| `PATCH /sites/:site/accounts/:account/discovery/:item` | `providers.write` | 提交 `request_id`、条目 `version`，对分组传 `ignored`，或对密钥传 `resource_id` 关联本地资源（传 `null` 解除）。关联资源须属于同账号，且已配置为独立的本地调用密钥。 |
+| `GET /discovery-counts` | `providers.read` | 返回以站点 ID 为键的未启用数。 |
+| `GET /sites/:site/discovery-groups` | `providers.read` | 支持 `view=unused`（默认）或 `all`、`account`、`q`、`status` 和 `page`。状态可选 `all`、`missing`、`unmapped`、`unrouted`、`removed`、`ignored`、`disabled`、`unknown`、`used`；每页 20 条。 |
+
+两种发现查询只有同时具备 `routes.read` 才返回网关分组、模型与资源引用。同步请求只读上游。首次提交使用 HTTPS 管理地址，隔离测试可用回环 HTTP。读取响应不返回管理令牌、上游密钥正文或调用凭据。管理令牌与调用凭据分别维护。重复提交相同操作可用原请求 ID 核对结果；输入变化、版本不匹配或同步正在进行时可能返回 409。
+
+不完整结果返回 422，并在 `data.failure` 给出 `code` 和 `scope`；原快照、余额和最近成功时间保留。完整结果确认缺项才标记移除并保留人工设置及引用。Sub2API 从已开启变为关闭渠道时，以及仍可见的组缺少原有模型分区时，均保留上次快照；明确空分区可确认模型移除，渠道开启且两次读取均确认组消失时可移除末组。见 [A02/A03 复验](../../PROGRESS.md#m2-双上游发现与分组弹窗)。
+
 ## 时间与时区约定
 
 存储 / 查询 / 业务日界 / `BUSINESS_TIMEZONE` 的完整约定见 **[time-and-timezone.md](../reference/time-and-timezone.md)**。摘要：库内 UTC；API 时间字段返回 ISO 8601 UTC（`Z`）；Admin 墙钟与业务日界按 `BUSINESS_TIMEZONE`。

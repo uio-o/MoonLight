@@ -114,6 +114,12 @@ export async function mutateSupplier(client: PgClient, site: string, actor: stri
 			if (!before) throw notFound('Supplier item not found');
 			if (input.version && before.version !== input.version) throw conflict('Item changed. Reload and retry.');
 		}
+		if (itemId && collection === 'accounts' && input.kind) {
+			const [bound] = await sql`SELECT a.id FROM octafuse_gateway.moonlight_supplier_accounts a
+				JOIN octafuse_gateway.moonlight_discovery_accounts d ON d.account_id = a.id
+				WHERE a.id = ${id} AND a.account_kind <> ${input.kind} AND (d.subject IS NOT NULL OR d.running)`;
+			if (bound) throw conflict('Discovery is bound to this account type');
+		}
 		if (input.account) {
 			const [parent] = await sql`SELECT id FROM octafuse_gateway.moonlight_supplier_accounts
 				WHERE provider_id = ${site} AND id = ${input.account}`;

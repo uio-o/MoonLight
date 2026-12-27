@@ -15,13 +15,15 @@ import {
 	getUserChargedCostFactorMode,
 	fingerprintProviderApiKey,
 	PROVIDER_IMPORT_PENDING_API_KEY,
-	isRouteAdapterCompatible,
-	listConversionAdapters,
-	normalizeUpstreamProtocol,
-	parseProviderEndpoints,
-	resolveUpstreamEndpoint,
+	moonlightDirectIngress as directIngressOf,
+	moonlightEndpoints as endpointsOf,
+	usableMoonlightEndpoints as usableProviderEndpoints,
+	parseMoonlightObject as parseJson,
+	type MoonlightEndpoint as MappingEndpoint,
+	moonlightRequestProtocolOf,
+	moonlightConvertibleIngress as convertibleIngressOf,
+	moonlightAvailableIngresses,
 	planMoonlightResourceAttempts,
-	type ProviderEndpointCapability,
 	type GatewayRepositories,
 	type ModelRow,
 	type MoonlightRequestProtocol,
@@ -46,6 +48,8 @@ import {
 	validateOpenAiImageGenerationToGemini,
 	validateOpenAiImageEditToGemini,
 } from './gemini-openai-image-conversion';
+
+export { moonlightRequestProtocolOf, moonlightTextProtocolOf } from '@octafuse/core';
 
 export type MoonlightResolution =
 	| { kind: 'not_moonlight' }
@@ -135,66 +139,7 @@ interface MoonlightRouteRow {
 	mapping_capabilities: unknown;
 }
 
-interface MoonlightEndpoint {
-	row: MoonlightRouteRow;
-	protocol: UpstreamProtocol;
-	operation: string;
-	adapter: string;
-}
-
-/** 客户端入口协议 → MoonLight 文本协议 ID。 */
-export function moonlightTextProtocolOf(
-	protocol: UpstreamProtocol,
-	operation: string
-): MoonlightRequestProtocol | null {
-	if (protocol === 'openai' && operation === 'chat') return 'openai-chat';
-	if (protocol === 'openai' && operation === 'responses') return 'openai-responses';
-	if (protocol === 'anthropic' && operation === 'messages') return 'anthropic-messages';
-	return null;
-}
-
-/** 客户端入口协议/操作 → MoonLight 请求协议（文本或图片）。 */
-export function moonlightRequestProtocolOf(
-	protocol: UpstreamProtocol,
-	operation: string,
-	imageRequest = false
-): MoonlightRequestProtocol | null {
-	const text = moonlightTextProtocolOf(protocol, operation);
-	if (text) return text;
-	if (protocol === 'openai' && (operation === 'images.generations' || operation === 'images.edits')) {
-		return 'openai-images';
-	}
-	if (imageRequest && protocol === 'gemini' && operation === 'models.generate') return 'gemini-images';
-	return null;
-}
-
-const IMAGE_CONVERSION_ADAPTERS = new Set([
-	'gemini-image',
-	'gemini-to-openai-images',
-	'gemini-image-edit',
-	'gemini-to-openai-image-edits',
-]);
-
-const DEFAULT_UPSTREAM_OPERATION: Record<string, string> = {
-	openai: 'chat',
-	anthropic: 'messages',
-	gemini: 'models.generate',
-};
-
-function parseJson(value: unknown): Record<string, unknown> | null {
-	if (value == null) return null;
-	if (typeof value === 'string') {
-		try {
-			const parsed: unknown = JSON.parse(value);
-			return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-				? (parsed as Record<string, unknown>)
-				: null;
-		} catch {
-			return null;
-		}
-	}
-	return typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
+type MoonlightEndpoint = MappingEndpoint<MoonlightRouteRow>;
 
 function asStringArray(value: unknown): string[] {
 	if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
@@ -207,130 +152,6 @@ function asStringArray(value: unknown): string[] {
 		}
 	}
 	return [];
-}
-
-/** 一条映射声明了哪些上游端点；缺省按上游协议给一个原生端点。 */
-function endpointsOf(row: MoonlightRouteRow): MoonlightEndpoint[] {
-	const caps = parseJson(row.mapping_capabilities);
-	const declared = caps && Array.isArray(caps.endpoints) ? caps.endpoints : null;
-	const build = (protocolRaw: unknown, operationRaw: unknown, adapterRaw: unknown): MoonlightEndpoint | null => {
-		if (typeof protocolRaw !== 'string') return null;
-		let protocol: UpstreamProtocol;
-		try { protocol = normalizeUpstreamProtocol(protocolRaw); } catch { return null; }
-		const operation =
-			typeof operationRaw === 'string' && operationRaw.trim() !== ''
-				? operationRaw.trim()
-				: DEFAULT_UPSTREAM_OPERATION[protocol];
-		if (!operation) return null;
-		return {
-			row,
-			protocol,
-			operation,
-			adapter: typeof adapterRaw === 'string' && adapterRaw.trim() !== '' ? adapterRaw.trim() : 'passthrough',
-		};
-	};
-	if (declared) {
-		const endpoints: MoonlightEndpoint[] = [];
-		for (const entry of declared) {
-			if (!entry || typeof entry !== 'object') continue;
-			const record = entry as Record<string, unknown>;
-			const endpoint = build(record.protocol, record.operation, record.adapter);
-			if (endpoint) endpoints.push(endpoint);
-		}
-		return endpoints;
-	}
-	if (caps && typeof caps.upstream_operation === 'string') {
-		const endpoint = build(row.upstream_protocol, caps.upstream_operation, caps.adapter);
-		if (endpoint) return [endpoint];
-	}
-	const fallback = build(row.upstream_protocol, undefined, undefined);
-	return fallback ? [fallback] : [];
-}
-
-/** 端点原生可处理的客户端入口。 */
-function directIngressOf(endpoint: MoonlightEndpoint): MoonlightRequestProtocol | null {
-	if (endpoint.adapter !== 'passthrough') return null;
-	if (
-		isRouteAdapterCompatible({
-			adapter: endpoint.adapter,
-			requestProtocol: 'openai',
-			requestOperation: 'chat',
-			upstreamProtocol: endpoint.protocol,
-			upstreamOperation: endpoint.operation,
-		})
-	) {
-		return 'openai-chat';
-	}
-	if (
-		isRouteAdapterCompatible({
-			adapter: endpoint.adapter,
-			requestProtocol: 'openai',
-			requestOperation: 'responses',
-			upstreamProtocol: endpoint.protocol,
-			upstreamOperation: endpoint.operation,
-		})
-	) {
-		return 'openai-responses';
-	}
-	if (
-		isRouteAdapterCompatible({
-			adapter: endpoint.adapter,
-			requestProtocol: 'anthropic',
-			requestOperation: 'messages',
-			upstreamProtocol: endpoint.protocol,
-			upstreamOperation: endpoint.operation,
-		})
-	) {
-		return 'anthropic-messages';
-	}
-	if (
-		isRouteAdapterCompatible({
-			adapter: endpoint.adapter,
-			requestProtocol: 'openai',
-			requestOperation: 'images.generations',
-			upstreamProtocol: endpoint.protocol,
-			upstreamOperation: endpoint.operation,
-		})
-	) {
-		return 'openai-images';
-	}
-	if (
-		isRouteAdapterCompatible({
-			adapter: endpoint.adapter,
-			requestProtocol: 'openai',
-			requestOperation: 'images.edits',
-			upstreamProtocol: endpoint.protocol,
-			upstreamOperation: endpoint.operation,
-		})
-	) {
-		return 'openai-images';
-	}
-	if (
-		isRouteAdapterCompatible({
-			adapter: endpoint.adapter,
-			requestProtocol: 'gemini',
-			requestOperation: 'models.generate',
-			upstreamProtocol: endpoint.protocol,
-			upstreamOperation: endpoint.operation,
-		})
-	) {
-		return 'gemini-images';
-	}
-	return null;
-}
-
-/** 通过已注册转换适配器，该端点可以承接的客户端入口。 */
-function convertibleIngressOf(endpoint: MoonlightEndpoint): Array<{ protocol: MoonlightRequestProtocol; adapter: string; requestOperation: string }> {
-	if (endpoint.adapter !== 'passthrough') return [];
-	const out: Array<{ protocol: MoonlightRequestProtocol; adapter: string; requestOperation: string }> = [];
-	for (const adapter of listConversionAdapters()) {
-		if (!Object.hasOwn(TEXT_CONVERSION_DISPATCH, adapter.id) && !IMAGE_CONVERSION_ADAPTERS.has(adapter.id)) continue;
-		if (adapter.upstream.protocol !== endpoint.protocol) continue;
-		if (!adapter.upstream.operations.includes(endpoint.operation)) continue;
-		const protocol = moonlightRequestProtocolOf(adapter.request.protocol, adapter.request.operation, true);
-		if (protocol) out.push({ protocol, adapter: adapter.id, requestOperation: adapter.request.operation });
-	}
-	return out;
 }
 
 /** 出站前校验转换请求；不可表达的字段抛 ConversionUnsupportedError。 */
@@ -451,25 +272,6 @@ async function loadGroupRoutes(client: PgClient, groupId: string, modelId: strin
 	`) as unknown as ListedRoute[];
 }
 
-function usableProviderEndpoints(provider: { endpoints?: string | null }, providerId: string, endpoint: MoonlightEndpoint) {
-	const providerEndpoints = parseProviderEndpoints(provider);
-	try {
-		resolveUpstreamEndpoint(
-			endpoint.protocol,
-			endpoint.operation as ProviderEndpointCapability,
-			providerEndpoints,
-			{
-				providerId,
-				model: endpoint.row.upstream_model_name,
-				...(endpoint.protocol === 'gemini' ? { action: 'generateContent' } : {}),
-			}
-		);
-	} catch {
-		return null;
-	}
-	return providerEndpoints;
-}
-
 type ListedModel = {
 	name: string;
 	group: string;
@@ -491,14 +293,11 @@ export async function listMoonlightModels(repos: GatewayRepositories, keyId: str
 		if (!allowsModel(access, row.id)) continue;
 		for (const endpoint of endpointsOf(row)) {
 			if (!usableProviderEndpoints(row, row.provider_id, endpoint)) continue;
-			const direct = directIngressOf(endpoint);
-			const entries = access.allow_protocol_conversion ? convertibleIngressOf(endpoint) : [];
-			if (direct) entries.push({ protocol: direct, requestOperation: endpoint.operation, adapter: endpoint.adapter });
+			const entries = moonlightAvailableIngresses(endpoint, access.allow_protocol_conversion === true, requireCost, row.upstream_pricing_profile);
 			for (const entry of entries) {
 				const image = entry.protocol === 'openai-images' || entry.protocol === 'gemini-images';
 				if (kind !== 'all' && kind !== (image ? 'image' : 'llm')) continue;
 				const operation = entry.requestOperation;
-				if (requireCost && !pricingUnit(row.upstream_pricing_profile, image, operation === 'images.edits')) continue;
 				const protocol = entry.protocol === 'anthropic-messages' ? 'anthropic' : entry.protocol === 'gemini-images' ? 'gemini' : 'openai';
 				let model = models.get(row.id);
 				if (!model) {

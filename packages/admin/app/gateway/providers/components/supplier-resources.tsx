@@ -1,11 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { KeyIcon, UserCircleIcon } from '@heroicons/react/24/outline';
 import { useFeedback } from '@/components/feedback';
 import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
+import { AccountDiscovery } from './account-discovery';
 import { deferQuery } from '@/lib/defer-query';
 
 type Collection = 'accounts' | 'groups' | 'resources';
@@ -35,7 +36,10 @@ type Mutation = { collection: Collection; method: 'POST' | 'PATCH' | 'DELETE'; i
 const button = 'rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50';
 const input = 'mt-1 block w-full rounded-md border bg-white px-3 py-2 text-sm';
 
-export function SupplierResources({ siteId, visible, canWrite, setBusy }: {
+export function SupplierResources({ siteId, endpoints, visible, canWrite, setBusy, initialAccount, initialResource }: {
+	initialAccount?: string;
+	initialResource?: string;
+	endpoints?: string | null;
 	siteId: string; visible: boolean; canWrite: boolean; setBusy: (busy: boolean) => void;
 }) {
 	const t = useTranslations('providers.supplier');
@@ -43,7 +47,14 @@ export function SupplierResources({ siteId, visible, canWrite, setBusy }: {
 	const { confirm } = useFeedback();
 	const url = '/api/admin/moonlight/sites/' + encodeURIComponent(siteId);
 	const [site, setSite] = useState<Site>();
-	const [selected, setSelected] = useState('');
+	const [selected, setSelected] = useState(initialAccount ?? '');
+	const focused = useRef<HTMLDivElement>(null);
+	const loaded = Boolean(site);
+	useEffect(() => {
+		if (!loaded || !visible || !focused.current) return;
+		focused.current.focus({ preventScroll: true });
+		focused.current.scrollIntoView({ block: 'center' });
+	}, [loaded, visible, initialResource]);
 	const [draft, setDraft] = useState<Draft>();
 	const [pending, setPending] = useState<(Mutation & { requestId: string })>();
 	const [saving, setSaving] = useState(false);
@@ -147,7 +158,9 @@ export function SupplierResources({ siteId, visible, canWrite, setBusy }: {
 
 	function row(resource: Resource) {
 		const Icon = resource.resource_kind === 'authorized_account' ? UserCircleIcon : KeyIcon;
-		return <div key={resource.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-4 py-3">
+		const targeted = resource.id === initialResource;
+		return <div key={resource.id} ref={targeted ? focused : undefined} tabIndex={targeted ? -1 : undefined}
+			className={`flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-4 py-3 ${targeted ? 'bg-blue-50 outline-offset-[-2px]' : ''}`}>
 			<div className="flex min-w-0 items-center gap-2">
 				<Icon className="h-5 w-5 shrink-0 text-slate-400" aria-hidden />
 				<div className="min-w-0 break-all">
@@ -160,6 +173,12 @@ export function SupplierResources({ siteId, visible, canWrite, setBusy }: {
 		</div>;
 	}
 
+	const showResourceFirst = initialResource && account?.id === initialAccount;
+	const discovery = account && account.account_kind !== 'custom' && <AccountDiscovery key={account.id} endpoints={endpoints} sub2={account.account_kind === 'sub2api'}
+		url={url + '/accounts/' + encodeURIComponent(account.id) + '/discovery'} canWrite={canWrite}
+		refresh={load} onBusy={busy => { setBusy(busy); setSaving(busy); }}
+		choices={resources.filter(r => r.resource_kind === 'api_key').map(r => ({ id: r.id,
+			label: [groups.find(g => g.id === r.upstream_group_id)?.name, r.name, r.fingerprint].filter(Boolean).join(' · ') }))} />;
 	const heading = draft?.item ? t('edit') : draft?.collection === 'resources'
 		? t(draft.groupId ? 'addKey' : 'addDirect') : t(draft?.collection === 'groups' ? 'addGroup' : 'addAccount');
 	return <div className="space-y-4 pb-5 text-sm text-gray-800" aria-busy={saving}>
@@ -216,6 +235,7 @@ export function SupplierResources({ siteId, visible, canWrite, setBusy }: {
 					</div>}
 				</div>}
 			</div>
+			{!showResourceFirst && discovery}
 			{resources.some(r => !r.upstream_group_id) && <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
 				{resources.filter(r => !r.upstream_group_id).map(row)}
 			</div>}
@@ -229,6 +249,7 @@ export function SupplierResources({ siteId, visible, canWrite, setBusy }: {
 				</div>
 				{resources.filter(r => r.upstream_group_id === group.id).map(row)}
 			</section>)}
+			{showResourceFirst && discovery}
 		</fieldset>}
 	</div>;
 }
