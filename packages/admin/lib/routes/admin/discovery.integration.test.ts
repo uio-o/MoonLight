@@ -21,8 +21,8 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		close();
 		try {
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`;
-			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${site}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${site}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${site}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
 		} finally { await sql.end(); }
 	});

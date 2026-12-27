@@ -251,13 +251,35 @@ async function readModelPresentation(env?: CatalogEnv) {
 export async function listModelsService(repos: GatewayRepositories, env?: CatalogEnv): Promise<AdminModelRow[]> {
 	const rows = await repos.models.listModelsWithRouteCounts();
 	if (rows.length === 0) return [];
+	const associationByModel = await readSupplierAssociations(repos);
 	const presentation = await readModelPresentation(env);
 	return rows.map((m) => ({
 		...m,
+		...associationByModel.get(m.id),
 		tags: parseTagsJson(m.tags as string | null),
 		retired_at: presentation?.retiredByModelId.get(m.id.trim()) ?? null,
 		catalog_i18n: presentation?.copyByModelId.get(m.id.trim()) ?? null,
 	})) as AdminModelRow[];
+}
+
+async function readSupplierAssociations(repos: GatewayRepositories) {
+	if (repos.client?.driver !== 'postgres') return new Map<string, Record<string, unknown>>();
+	const associations = await repos.client.raw`
+		SELECT m.gateway_model_id, COUNT(DISTINCT a.provider_id)::int AS supplier_count,
+			COUNT(DISTINCT r.id)::int AS resource_count,
+			COALESCE(jsonb_agg(DISTINCT jsonb_build_object('site', p.name, 'resource', r.name, 'fingerprint',
+				CASE WHEN rc.api_key IS NOT NULL THEN '…' || right(rc.api_key, 4)
+				ELSE '…' || right(COALESCE(p.api_key, ''), 4) END))
+				FILTER (WHERE r.id IS NOT NULL), '[]'::jsonb) AS supplier_resources
+		FROM octafuse_gateway.moonlight_resource_model_mappings m
+		JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = m.gateway_model_id AND gm.enabled
+		JOIN octafuse_gateway.moonlight_resources r ON r.id = m.resource_id AND r.status = 'active'
+		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
+		JOIN octafuse_gateway.providers p ON p.id = a.provider_id AND p.status = 'active'
+		LEFT JOIN octafuse_gateway.moonlight_resource_credentials rc ON rc.resource_id = r.id
+		WHERE m.enabled GROUP BY m.gateway_model_id
+	`;
+	return new Map(associations.map(row => [row.gateway_model_id, row]));
 }
 
 /**
@@ -325,9 +347,11 @@ export async function createModelService(repos: GatewayRepositories, body: Admin
 export async function getModelService(repos: GatewayRepositories, id: string, env?: CatalogEnv): Promise<AdminModelRow> {
 	const model = await repos.models.getModelDetailWithRouteCounts(id);
 	if (!model) throw notFound('Model not found');
+	const association = (await readSupplierAssociations(repos)).get(model.id);
 	const presentation = await readModelPresentation(env);
 	return {
 		...model,
+		...association,
 		tags: parseTagsJson(model.tags as string | null),
 		retired_at: presentation?.retiredByModelId.get(model.id.trim()) ?? null,
 		catalog_i18n: presentation?.copyByModelId.get(model.id.trim()) ?? null,
@@ -402,8 +426,27 @@ export async function updateModelService(repos: GatewayRepositories, id: string,
 export async function deleteModelService(repos: GatewayRepositories, id: string): Promise<void> {
 	const routes = await repos.routes.listModelRoutesWithJoins({ modelId: id });
 	if (routes.length) throw conflict(`Cannot delete model: ${routes.length} route(s) still reference it. Delete those routes first.`);
+	if (repos.client?.driver === 'postgres') {
+		const references = await repos.client.raw`
+			SELECT EXISTS (SELECT 1 FROM octafuse_gateway.moonlight_resource_model_mappings WHERE gateway_model_id = ${id})
+				OR EXISTS (SELECT 1 FROM octafuse_gateway.moonlight_group_models WHERE gateway_model_id = ${id}) AS referenced
+		`;
+		if (references[0]?.referenced) {
+			throw conflict('Cannot delete model: MoonLight mappings or gateway groups still reference it. Remove those references first.');
+		}
+	}
 	// The condition is checked again in the DELETE statement to cover concurrent route creation.
-	const changes = await repos.models.deleteModelIfUnrouted(id);
+	let changes: number;
+	try {
+		changes = await repos.models.deleteModelIfUnrouted(id);
+	} catch (error) {
+		const databaseError = error as { code?: unknown; constraint?: unknown; constraint_name?: unknown };
+		const constraint = databaseError?.constraint ?? databaseError?.constraint_name;
+		if (databaseError?.code === '23503' && constraint === 'moonlight_gateway_model_referenced') {
+			throw conflict('Cannot delete model: MoonLight mappings or gateway groups still reference it. Remove those references first.');
+		}
+		throw error;
+	}
 	if (!changes) {
 		if (await repos.models.getModelDetailWithRouteCounts(id))
 			throw conflict('Cannot delete model: routes still reference it. Refresh the routes and try again.');

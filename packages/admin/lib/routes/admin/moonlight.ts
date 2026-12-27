@@ -4,6 +4,7 @@ import { isAdminServiceError } from '@/lib/services/admin/errors';
 import { hasAdminPermission } from '@/lib/admin-principal';
 import { readDiscovery, syncDiscovery, updateDiscovery } from '@/lib/services/admin/discovery-service';
 import { discoveryGroups } from '@/lib/services/admin/discovery-groups';
+import { disableSupplierMapping, listSupplierMappings, saveSupplierMapping } from '@/lib/services/admin/supplier-mappings';
 import { jsonErr } from './error-response';
 import { validateMoonlightGatewayGroupInput } from '@octafuse/core';
 import type { AdminEnv } from '@/lib/admin-env';
@@ -64,6 +65,31 @@ adminMoonlightRoutes.get('/sites/:site', async c => {
 	} catch (error) {
 		return supplierError(c, error);
 	}
+});
+
+adminMoonlightRoutes.get('/sites/:site/resources/:resource/mappings', async c => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+	try {
+		return c.json({ success: true, data: await listSupplierMappings(client, c.req.param('site'), c.req.param('resource')) });
+	} catch (error) { return supplierError(c, error); }
+});
+adminMoonlightRoutes.post('/sites/:site/resources/:resource/mappings', async c => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+	try {
+		const body = await c.req.json().catch(() => null);
+		return c.json({ success: true, data: await saveSupplierMapping(client, c.req.param('site'), c.get('principal').id, c.req.param('resource'), body) }, 201);
+	} catch (error) { return supplierError(c, error); }
+});
+adminMoonlightRoutes.patch('/sites/:site/resources/:resource/mappings/:id', async c => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+	try {
+		const body = await c.req.json().catch(() => null);
+		if (!body || typeof body !== 'object' || (body as { enabled?: unknown }).enabled !== false) return jsonErr(c, 400, 'Only disabling a mapping is supported');
+		return c.json({ success: true, data: await disableSupplierMapping(client, c.req.param('site'), c.get('principal').id, c.req.param('resource'), c.req.param('id')) });
+	} catch (error) { return supplierError(c, error); }
 });
 
 for (const collection of ['accounts', 'groups', 'resources'] as const) {

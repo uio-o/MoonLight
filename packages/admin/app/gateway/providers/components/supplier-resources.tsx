@@ -8,6 +8,7 @@ import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
 import { AccountDiscovery } from './account-discovery';
 import { deferQuery } from '@/lib/defer-query';
+import { SupplierMappingEditor } from './supplier-mapping-editor';
 
 type Collection = 'accounts' | 'groups' | 'resources';
 type Item = { id: string; name: string; status: string; version: string };
@@ -18,8 +19,8 @@ type Resource = Group & {
 	upstream_group_id: string | null;
 	fingerprint: string | null;
 	inherited: boolean;
-	mapping_count: number;
 	cost_multiplier: string;
+	mapping_count: number;
 };
 type Site = { provider: { status: string }; accounts: Account[]; groups: Group[]; resources: Resource[] };
 type Draft = {
@@ -169,7 +170,10 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 					<p className="mt-1 text-xs text-gray-500">{resource.inherited ? t('inherited') : t(resource.resource_kind)} · {t('mapped', { count: resource.mapping_count })}</p>
 				</div>
 			</div>
-			{actions('resources', resource)}
+			<div className="flex items-center gap-3">
+				{canWrite && <SupplierMappingEditor siteId={siteId} resourceId={resource.id} reload={load} />}
+				{actions('resources', resource)}
+			</div>
 		</div>;
 	}
 

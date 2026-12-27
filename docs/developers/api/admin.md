@@ -48,6 +48,9 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 | 方法与路径 | 权限 | 请求与结果 |
 |---|---|---|
 | `GET` 根路径 | `providers.read` | 同一快照返回 `provider`、`accounts`、`groups` 和 `resources`。资源仅返回调用凭据指纹、来源标记和有效映射数等信息 |
+| `GET /resources/:resource/mappings` | `providers.read` | 返回 MoonLight 网关模型表中已启用的模型及该资源的映射。不存在于 MoonLight 网关模型表中的目录模型不可映射。映射包含上游协议、模型名、启用状态和按网关模型筛选的引用分组 |
+| `POST /resources/:resource/mappings` | `providers.write` | 提交 `gateway_model_id`、`upstream_model_name`、`upstream_protocol` 和布尔 `enabled`。同一资源、网关模型、上游模型和协议重复提交时更新该映射 |
+| `PATCH /resources/:resource/mappings/:id` | `providers.write` | 仅接受 `{"enabled":false}` 停用。响应包含该映射网关模型当前引用的网关分组及数量，重新启用可用 POST 写入同一映射 |
 | `POST /accounts` | `providers.write` | `name` 在站点内唯一，`account_kind` 可选 `new_api`、`sub2api` 或默认的 `custom` |
 | `POST /groups` | `providers.write` | 提交 `name` 和 `supplier_account_id` 创建上游分组。网关分组单独管理 |
 | `POST /resources` | `providers.write` | 提交 `name`、`supplier_account_id`、`api_key` 和 `resource_kind`。类型 `api_key` 需同账号的 `upstream_group_id`，`authorized_account` 跳过分组且每账号限一个。可选 `cost_multiplier` 默认 1 |
@@ -56,7 +59,7 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 
 创建默认启用。停用时传 `status: "disabled"`，恢复时传 `status: "active"`。写入可带唯一 UUID `request_id`，同一操作重试时沿用该值。主体、站点、操作、目标和规范化后的请求内容均相同才重放回执。更换凭据等内容后复用原 ID 返回 409。回执保存请求摘要，凭据只写入资源凭据表。更新或删除可带上次读取的 `version`，版本冲突返回 409。创建和更新后按返回的 `id` 和 `version` 回读确认。
 
-新资源使用站点端点和各自的调用凭据。旧资源沿用 `credential_ref` 指向的供应商端点，替换密钥仅影响该资源。删除被引用的供应商会移除这些旧资源。账号接入类型用于标识后续发现方式。管理登录信息、模板占位密钥均不能用于 MoonLight 出站。实际调用还需资源加入网关组，并显式配置模型映射。
+新资源使用站点端点和各自的调用凭据。旧资源沿用 `credential_ref` 指向的供应商端点，替换密钥仅影响该资源。删除被引用的供应商会移除这些旧资源。账号接入类型用于标识后续发现方式。管理登录信息、模板占位密钥均不能用于 MoonLight 出站。实际调用还需资源加入网关组，并显式配置映射。映射 `upstream_protocol` 接受 `openai`、`anthropic` 或 `gemini`。列表结果含 `models`（可映射的启用网关模型）和 `mappings`，每条映射含 `groups` 及 `group_reference_count`，只统计同时引用该网关模型并启用此资源的网关分组。停用映射后，代理排除该映射。某模型在当前授权分组内没有任何可用映射时，`/v1/models` 不再列出该模型。对应路由仍保留，引用分组可在供应商映射列表查看。模型目录详情只读展示有效映射关联的供应商和资源摘要。
 
 ### MoonLight 上游账号发现
 
@@ -928,6 +931,7 @@ curl "http://localhost:8789/api/admin/keys/uuid-here/logs?page=1&page_size=10" \
 
 - **请求体**：`{ "ids": ["glm-5", "gpt-5.2", ...] }`（**`ids` 必填**；须为非空字符串数组；重复 id 会去重；顺序保留）。介绍留在模型目录，不写入 `note`。
 - **行为**：仅处理 `ids` 中在模型目录存在的 id；根据当前 **`BILLING_CURRENCY`**（`USD` → `usd` 分支，`CNY` → `cny` 分支；库内为其他历史值时按 **`USD`** 分支取价）优先使用该币种的静态目录价，若目录缺少该币种则按 **`USD_TO_CNY_RATE`**（默认 `7`）从另一币种换算后**整段**写入 `models.pricing_profile`（含 `tiers` / 图音频单价，以及可选官方时段 `schedule`）；**已存在同 `id` 的不导入、不覆盖**，该 id 记入 **`skipped_existing`**；否则 **INSERT** 新建。标签由运营在导入后自行维护，导入**不**写入 `model_tags`。未知 id 或校验失败记入 **`failed`**，其余仍处理。
+- **MoonLight 映射目录**：POST 创建和导入的模型会自动登记为 MoonLight 网关模型候选。迁移 `0048_moonlight_model_catalog_sync.sql` 还会回填迁移前已有的 `models.id`；`moonlight_gateway_models.id` 与主目录模型 ID 一致，默认名称也使用该 ID。若既有 MoonLight 自定义名称与待回填 ID 冲突，迁移保留自定义名称，并给目录模型分配带稳定序号的唯一显示名称，事务级 advisory lock 串行化检查和插入。模型删除与逐资源映射写入通过网关模型行锁序列化；仍被映射或网关分组引用时，`DELETE /admin/models/:id` 返回 **409**，需先清理 MoonLight 引用。
 - **响应** `data`：`{ "billing_currency_used", "created", "updated"（恒为 0）, "skipped_existing": string[], "failed": [{ "id", "message" }] }`。
 
 ### 运维验收：文生图模型 `gpt-image-2`

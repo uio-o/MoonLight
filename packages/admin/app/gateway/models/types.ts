@@ -8,6 +8,9 @@ export type ModelListItem = Omit<GatewayModel, 'tags'> & {
 	tags: string[];
 	routes_count: number;
 	active_routes_count: number;
+	supplier_count?: number;
+	resource_count?: number;
+	supplier_resources?: Array<{ site: string; resource: string; fingerprint: string }>;
 	/** 与官方目录存在差异的字段数；仅在管理员手动「检查官方更新」后由前端合并，不来自列表接口。 */
 	official_update_count?: number;
 };

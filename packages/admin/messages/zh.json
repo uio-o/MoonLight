@@ -786,7 +786,16 @@
 			"conflict": "名称或授权重复，或记录已更新。请重新加载后核对。",
 			"retry": "重试并核对",
 			"unconfirmed": "保存结果待确认，请重试。",
-			"address": "请填写默认 Key，或在协议端点中配置站点地址。"
+			"address": "请填写默认 Key，或在协议端点中配置站点地址。",
+			"configureMappings": "配置模型映射",
+			"resourceMappings": "资源模型映射",
+			"noRouteReferences": "尚无网关分组引用",
+			"disableMapping": "停用映射",
+			"upstreamModel": "上游模型名称",
+			"protocol": "协议",
+			"addMapping": "添加映射",
+			"noGatewayModels": "当前没有可映射的已启用网关模型。",
+			"manageGatewayModels": "前往网关模型"
 		},
 		"modal": {
 			"editTitle": "编辑供应商",
@@ -1229,6 +1238,8 @@
 			"modalities": "输入与输出",
 			"backToForm": "返回表单",
 			"pricingViewLabel": "定价视图",
+			"associatedResources": "关联供应商与资源",
+			"noAssociatedResources": "暂无映射资源",
 			"pricingFormView": "表单",
 			"pricingJsonView": "JSON",
 			"metadataHint": "可选的模型附加 JSON 数据，留空则移除。",
@@ -1324,7 +1335,9 @@
 			"viewRoutes": "查看 {name} 的关联路由",
 			"inputOutputPricing": "输入 / 输出 · 百万 Token",
 			"textImagePricing": "文本输入 / 图像输出 · 百万 Token",
-			"inputOnlyPricing": "仅输入 · 百万 Token"
+			"inputOnlyPricing": "仅输入 · 百万 Token",
+			"supplierResources": "{suppliers} 个供应商 · {resources} 个资源",
+			"noMappedResources": "暂无已映射资源"
 		},
 		"sync": {
 			"title": "与官方目录同步",
