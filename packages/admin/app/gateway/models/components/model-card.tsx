@@ -94,6 +94,8 @@ export function ModelCard(props: {
 		billingCurrency,
 		t('pricingNoData')
 	);
+	const supplierCount = Number(model.supplier_count ?? 0);
+	const resourceCount = Number(model.resource_count ?? 0);
 	const pricingRows = kind === 'llm' ? getCatalogPricingTierRows(model, billingCurrency) : [];
 	const pricingTitle = pricingRows.length
 		? pricingRows.map((row) => [
@@ -240,6 +242,10 @@ export function ModelCard(props: {
 						{specs}
 					</span>
 				) : null}
+				<span className={`min-w-0 truncate text-xs text-gray-500 ${isList ? 'w-full' : ''}`}
+					title={supplierCount ? (model.supplier_resources ?? []).map(item => `${item.site} · ${item.resource} ${item.fingerprint}`).join('\n') : undefined}>
+					{supplierCount ? t('supplierResources', { suppliers: supplierCount, resources: resourceCount }) : t('noMappedResources')}
+				</span>
 			</div>
 
 			<div

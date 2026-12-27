@@ -50,8 +50,8 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${site}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${site}`;
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`;
-			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${site}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id IN (${site}, ${site + '-b'})`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${site}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
 		} finally { await sql.end(); }
 	});

@@ -587,6 +587,8 @@
 			"disabled": "Disabled",
 			"noEndpoint": "No endpoint configured",
 			"noRoutes": "No routes",
+			"supplierResources": "{suppliers} suppliers · {resources} resources",
+			"noMappedResources": "No mapped resources",
 			"routes": "{count} route",
 			"routesPlural": "{count} routes",
 			"activeRoutes": "{count} active",
@@ -786,7 +788,16 @@
 			"conflict": "Duplicate name, authorization or concurrent change. Reload to check.",
 			"retry": "Retry and verify",
 			"unconfirmed": "Save unconfirmed. Retry to verify.",
-			"address": "Enter a default key or configure a site endpoint."
+			"address": "Enter a default key or configure a site endpoint.",
+			"configureMappings": "Map models",
+			"resourceMappings": "Resource model mappings",
+			"noRouteReferences": "No gateway group references",
+			"disableMapping": "Disable mapping",
+			"upstreamModel": "Upstream model name",
+			"protocol": "Protocol",
+			"addMapping": "Add mapping",
+			"noGatewayModels": "No enabled gateway models are available for mapping.",
+			"manageGatewayModels": "Open gateway models"
 		},
 		"modal": {
 			"editTitle": "Edit Provider",
@@ -1229,6 +1240,8 @@
 			"modalities": "Modalities",
 			"backToForm": "Back to form",
 			"pricingViewLabel": "Pricing view",
+			"associatedResources": "Associated suppliers and resources",
+			"noAssociatedResources": "No mapped resources",
 			"pricingFormView": "Form",
 			"pricingJsonView": "JSON",
 			"metadataHint": "Optional JSON data stored with this model. Leave blank to remove it.",
@@ -1324,7 +1337,9 @@
 			"viewRoutes": "View routes for {name}",
 			"inputOutputPricing": "Input / output · million tokens",
 			"textImagePricing": "Text input / image output · million tokens",
-			"inputOnlyPricing": "Input only · million tokens"
+			"inputOnlyPricing": "Input only · million tokens",
+			"supplierResources": "{suppliers} suppliers · {resources} resources",
+			"noMappedResources": "No mapped resources"
 		},
 		"sync": {
 			"title": "Sync with official catalog",

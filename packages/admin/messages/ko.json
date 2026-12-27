@@ -786,7 +786,16 @@
 			"conflict": "이름이나 인증이 중복되거나 데이터가 변경되었습니다. 다시 불러오세요.",
 			"retry": "다시 시도 및 확인",
 			"unconfirmed": "저장 확인에 실패했습니다. 다시 시도하세요.",
-			"address": "기본 키를 입력하거나 엔드포인트를 설정하세요."
+			"address": "기본 키를 입력하거나 엔드포인트를 설정하세요.",
+			"configureMappings": "모델 매핑",
+			"resourceMappings": "리소스 모델 매핑",
+			"noRouteReferences": "게이트웨이 그룹 참조 없음",
+			"disableMapping": "매핑 비활성화",
+			"upstreamModel": "업스트림 모델 이름",
+			"protocol": "프로토콜",
+			"addMapping": "매핑 추가",
+			"noGatewayModels": "매핑할 수 있는 활성 게이트웨이 모델이 없습니다.",
+			"manageGatewayModels": "게이트웨이 모델 열기"
 		},
 		"modal": {
 			"editTitle": "Provider 편집",
@@ -1229,6 +1238,8 @@
 			"modalities": "입력 및 출력",
 			"backToForm": "양식으로 돌아가기",
 			"pricingViewLabel": "요금 보기",
+			"associatedResources": "연결된 공급업체 및 리소스",
+			"noAssociatedResources": "매핑된 리소스 없음",
 			"pricingFormView": "양식",
 			"pricingJsonView": "JSON",
 			"metadataHint": "모델에 저장하는 선택적 JSON 데이터입니다. 비워 두면 삭제됩니다.",
@@ -1324,7 +1335,9 @@
 			"viewRoutes": "{name}의 연결 라우트 보기",
 			"inputOutputPricing": "입력 / 출력 · 백만 토큰",
 			"textImagePricing": "텍스트 입력 / 이미지 출력 · 백만 토큰",
-			"inputOnlyPricing": "입력 전용 · 백만 토큰"
+			"inputOnlyPricing": "입력 전용 · 백만 토큰",
+			"supplierResources": "공급업체 {suppliers}곳 · 리소스 {resources}개",
+			"noMappedResources": "매핑된 리소스 없음"
 		},
 		"sync": {
 			"title": "공식 카탈로그와 동기화",

@@ -461,6 +461,10 @@ export function ModelModal(props: ModelModalProps) {
 							{activeTab === 'basic' ? (
 								<div className={styles.basicLayout}>
 									<div className={styles.mainColumn}>
+							{editingModel && <section className={`${styles.section} space-y-2`}>
+								<h3 className="text-xs font-medium text-gray-700">{t('associatedResources')}</h3>
+								{editingModel.supplier_resources?.length ? editingModel.supplier_resources.map((item, index) => <p key={`${item.site}-${item.resource}-${index}`} className="break-all text-xs text-gray-600">{item.site} · {item.resource} {item.fingerprint}</p>) : <p className="text-xs text-gray-500">{t('noAssociatedResources')}</p>}
+							</section>}
 										<section className={styles.section}>
 											{!editingModel ? (
 												<div className="space-y-2">

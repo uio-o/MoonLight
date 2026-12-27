@@ -786,7 +786,16 @@
 			"conflict": "名前・認証の重複または変更の競合です。再読み込みしてください。",
 			"retry": "再試行して確認",
 			"unconfirmed": "保存を確認できません。再試行してください。",
-			"address": "キーを入力するか、エンドポイントを設定してください。"
+			"address": "キーを入力するか、エンドポイントを設定してください。",
+			"configureMappings": "モデルをマッピング",
+			"resourceMappings": "リソースのモデルマッピング",
+			"noRouteReferences": "ゲートウェイグループ参照なし",
+			"disableMapping": "マッピングを無効化",
+			"upstreamModel": "上流モデル名",
+			"protocol": "プロトコル",
+			"addMapping": "マッピングを追加",
+			"noGatewayModels": "マッピング可能な有効なゲートウェイモデルがありません。",
+			"manageGatewayModels": "ゲートウェイモデルを開く"
 		},
 		"modal": {
 			"editTitle": "Provider を編集",
@@ -1229,6 +1238,8 @@
 			"modalities": "入力と出力",
 			"backToForm": "フォームに戻る",
 			"pricingViewLabel": "料金表示",
+			"associatedResources": "関連サプライヤーとリソース",
+			"noAssociatedResources": "マッピング済みリソースなし",
 			"pricingFormView": "フォーム",
 			"pricingJsonView": "JSON",
 			"metadataHint": "モデルに保存する任意の JSON データです。空欄にすると削除されます。",
@@ -1324,7 +1335,9 @@
 			"viewRoutes": "{name} の関連ルートを表示",
 			"inputOutputPricing": "入力 / 出力 · 100万トークン",
 			"textImagePricing": "テキスト入力 / 画像出力 · 100万トークン",
-			"inputOnlyPricing": "入力のみ · 100万トークン"
+			"inputOnlyPricing": "入力のみ · 100万トークン",
+			"supplierResources": "{suppliers} 件のサプライヤー · {resources} 件のリソース",
+			"noMappedResources": "マッピング済みリソースなし"
 		},
 		"sync": {
 			"title": "公式カタログと同期",

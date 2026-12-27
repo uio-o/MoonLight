@@ -221,8 +221,8 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id LIKE ${`${prefix}-%`}`;
-			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${modelId}`;
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id LIKE ${`${prefix}-%`}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${modelId}`;
 		} finally {
 			await sql.end();
 		}
