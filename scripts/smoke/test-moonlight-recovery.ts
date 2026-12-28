@@ -1,8 +1,8 @@
 /** A16. Run on a dedicated loopback PostgreSQL instance with CREATEDB and pg_dump/pg_restore on PATH. */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
-import { createServer, type Server } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { host, listen, options, target, withServices } from './moonlight-services.js';
+import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,11 +11,6 @@ import { join } from 'node:path';
 import postgres from 'postgres';
 import { runPostgresMigrations } from '../../packages/core/src/migrate/postgres-runner.js';
 
-const target = new URL(process.env.MOONLIGHT_TEST_DATABASE_URL ?? '');
-assert.ok(['postgres:', 'postgresql:'].includes(target.protocol));
-assert.ok(target.username, 'Use an explicit PostgreSQL test role');
-assert.ok(['localhost', '127.0.0.1'].includes(target.hostname) && !target.search && !target.hash);
-const options = { max: 1, connection: { search_path: 'octafuse_gateway,public', timezone: 'UTC' } };
 const cutoff = '0049_moonlight_group_route_editor.sql';
 
 // Synthetic M5 history. No network requests or credentials from an existing instance.
@@ -131,15 +126,6 @@ async function reconcile(sql: postgres.Sql, calls: number) {
 	console.log('reconciled', row, wallet);
 }
 
-const host = '127.0.0.1';
-async function listen(server: Server) {
-	server.listen(0, host);
-	await once(server, 'listening');
-	const address = server.address();
-	assert.ok(address && typeof address === 'object');
-	return address.port;
-}
-
 const calls: string[] = [];
 let expectedCredential: string;
 const upstream = createServer(async (request, response) => {
@@ -163,47 +149,9 @@ async function verifyServices(url: string, sql: postgres.Sql) {
 	const [client] = await sql`SELECT key FROM api_keys WHERE id='client'`;
 	const [credential] = await sql`SELECT api_key FROM moonlight_resource_credentials WHERE resource_id='r'`;
 	expectedCredential = credential.api_key;
-	const username = 'recovery';
-	const password = randomUUID();
-	const children: ChildProcess[] = [];
-	async function start(entry: string, health: string, extra: Record<string, string> = {}) {
-		const probe = createServer();
-		const port = await listen(probe);
-		await new Promise<void>(resolve => probe.close(() => resolve()));
-		const base = 'http://' + host + ':' + port;
-		const child = spawn(process.execPath, [entry], {
-			env: {
-				PATH: process.env.PATH, NODE_ENV: 'production', HOSTNAME: host, PORT: String(port),
-				DATABASE_DRIVER: 'postgres', DATABASE_URL: url, ...extra,
-			},
-			stdio: 'ignore',
-		});
-		children.push(child);
-		await once(child, 'spawn');
-		for (let attempt = 0; attempt < 100; attempt++) {
-			assert.equal(child.exitCode, null, entry + ' exited. Check the standalone and Proxy builds.');
-			const ready = await fetch(base + health, { signal: AbortSignal.timeout(1000) }).catch(() => null);
-			await ready?.body?.cancel();
-			if (ready?.ok) return base;
-			await delay(150);
-		}
-		throw new Error(entry + ' failed readiness');
-	}
-
-	try {
-		const admin = await start('packages/admin/.next/standalone/packages/admin/node-server.mjs', '/', {
-			ADMIN_USERNAME: username, ADMIN_PASSWORD: password,
-		});
-		const proxy = await start('scripts/smoke/moonlight-recovery-proxy.mjs', '/health');
-		const login = await fetch(admin + '/api/auth/login', {
-			method: 'POST', headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ username, password }), signal: AbortSignal.timeout(10000),
-		});
-		assert.equal(login.status, 200, 'Admin login');
-		const cookie = login.headers.getSetCookie().find(value => value.startsWith('admin_session='));
-		assert.ok(cookie);
+	await withServices(url, async ({admin, proxy, cookie}) => {
 		const routes = await fetch(admin + '/api/admin/moonlight/groups/g/routes', {
-			headers: { cookie: cookie.split(';')[0] }, signal: AbortSignal.timeout(10000),
+			headers: { cookie }, signal: AbortSignal.timeout(10000),
 		});
 		assert.equal(routes.status, 200, 'Admin route read');
 		const { data } = await routes.json();
@@ -234,16 +182,7 @@ async function verifyServices(url: string, sql: postgres.Sql) {
 			AND w.resource_id='r' AND w.kind='usage' AND w.quantity=-0.3`;
 		assert.deepEqual([...usage], [{ status: 'success' }]);
 		console.log('Proxy restored key: 200, one authenticated upstream call, log, settlement and usage matched');
-	} finally {
-		await Promise.all(children.map(async child => {
-			if (!child.pid || child.exitCode !== null || child.signalCode) return;
-			const exited = once(child, 'exit');
-			child.kill('SIGTERM');
-			const timer = setTimeout(() => child.kill('SIGKILL'), 3000);
-			await exited;
-			clearTimeout(timer);
-		}));
-	}
+	});
 }
 
 const root = postgres(target.href, options);

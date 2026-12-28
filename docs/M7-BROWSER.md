@@ -1,4 +1,20 @@
-# M7 浏览器断言摘录（2026-12-28）
+# M7 浏览器复验（2026-12-28）
+
+## 独立复跑 A01 和 A17
+
+在仓库根目录安装锁定依赖，使用 Node.js 24、OpenSSL 和有建库权限的专用回环 PostgreSQL 16。将 `MOONLIGHT_TEST_DATABASE_URL` 设为该实例的连接串，显式指定测试角色。按[恢复、回归与部署边界](PROGRESS.md#恢复回归与部署边界)构建 Core、Proxy 和 Admin standalone 并复制静态目录。以下命令临时安装浏览器驱动和 Chromium。Linux 需备齐 Chromium 系统库。
+
+```bash
+npm install --no-save --package-lock=false --ignore-scripts playwright-core@1.66.1
+node_modules/.bin/playwright-core install chromium --only-shell
+npx tsx scripts/smoke/test-moonlight-browser.ts
+```
+
+[浏览器脚本](../scripts/smoke/test-moonlight-browser.ts)创建随机空库，执行迁移，生成临时管理员与 HTTPS 证书，使用回环服务提供一个合成的 DeepSeek 模板。模板地址使用 `example.test`。浏览器仅允许访问本次 Admin。脚本结束时清理测试库、服务与证书。任一断言失败时进程返回非零退出码。
+
+两种宽度均验证手动建站、模板导入、差异同步及授权部分失败。桌面端在服务器提交后丢弃 201，核对两个请求的 ID 和库内唯一回执。窄屏通过另一次管理请求推进版本，验证 409 后比较和保存，并检查关闭重开、焦点、筛选、滚动和刷新恢复。脚本用合成模板验证交互，下方 93/96 项目录对照及空路由出站记录来自完整夹具复验。
+
+## 完整夹具复验记录
 
 在供应商删除修正后重新构建 Admin standalone。Playwright 使用隔离管理员、空库迁移后的合成数据、回环目录和模拟上游。以下为成功轮次的标准输出及管理端 HTTP 日志摘录，替换了回环地址和组标识。
 

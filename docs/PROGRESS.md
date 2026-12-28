@@ -622,6 +622,8 @@ Kettu 内置浏览器使用本轮 Admin 构建和隔离 PostgreSQL，通过临�
 
 ### A01 供应商页面
 
+[A01 和 A17 的独立复跑步骤](M7-BROWSER.md)使用仓库内的 Playwright 脚本和单个合成模板。复跑时 1280 × 900 与 390 × 844 的建站、导入、差异同步及授权失败重试均通过。桌面端核对两次 POST 共用请求 ID 和一条回执，窄屏核对版本冲突、草稿、焦点、筛选和刷新恢复，长列表滚动位置保持 2443 像素。下列完整目录记录使用原始快照。
+
 将目录快照通过回环 HTTPS 提供给 Admin。运行 `npm run build:docker -w @octafuse/admin`，将 `.next/static` 与 `public` 复制到 standalone 的管理包对应目录。设置回环 `HOSTNAME`、独立 `PORT` 和隔离数据库，运行 `node packages/admin/node-server.mjs`。通过 `/api/auth/login` 登录临时测试管理员。代理和模拟上游各自监听回环端口。浏览器补齐 NSS 所需的 `libsqlite3.so.0`。
 
 1. 逐一核对 M1 快照的 93 个模板名，当前目录包含全部 93 项，另有 GreenPT、Logits、Ant Ling。导入目录接口的 96 组端点与当前快照逐项一致。
