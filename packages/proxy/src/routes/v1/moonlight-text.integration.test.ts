@@ -1020,6 +1020,8 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 		] as const) {
 			await reset();
 			const target = await resource([upstream], 1);
+			const retry = await resource([upstream], 10);
+			replies.set(retry.path(upstream), res => json(res, { error: 'busy' }, 503));
 			const fixture = parallelUpstream[upstream];
 			replies.set(target.path(upstream), (res) => json(res, fixture.completion));
 			const ordinary = await send(ingress, parallelRequests[ingress]);
@@ -1045,6 +1047,10 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 				);
 			}
 			await ordinary.accounted();
+			check(await settlement(), 0.3, 0.8, 2);
+			if (ingress === 'chat') assert.equal(answer.choices[0].finish_reason, 'tool_calls');
+			if (ingress === 'messages') assert.equal(answer.stop_reason, 'tool_use');
+			if (ingress === 'responses') assert.equal(answer.status, 'completed');
 
 			replies.set(target.path(upstream), (res) => sse(res, fixture.frames));
 			const streamed = await send(ingress, {
@@ -1105,6 +1111,8 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 				assert.equal(events.at(-2).delta.stop_reason, 'tool_use');
 			}
 			await streamed.accounted();
+			check(await settlement(), 0.3, 0.8, 2);
+			assert.deepEqual(await loggedUsage(), { input_tokens: 13, output_tokens: 5, cache_read_tokens: 3, status: 'success' });
 
 			const nextFields = ingress === 'chat'
 				? {
@@ -1146,9 +1154,9 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 			assert.equal(second.response.status, 200);
 			assert.match(await second.response.text(), /It is sunny at CET\./);
 			await second.accounted();
-			assert.equal(calls.length, 3);
-			assert.deepEqual(calls.map((call) => call.path), [target.path(upstream), target.path(upstream), target.path(upstream)]);
-			const wire = calls[2]!.body;
+			check(await settlement(), 0.3, 0.8, 2);
+			assert.deepEqual(calls.map((call) => call.path), Array(3).fill([retry.path(upstream), target.path(upstream)]).flat());
+			const wire = calls[5]!.body;
 			if (upstream === 'chat') {
 				const history = wire.messages as Array<Record<string, unknown>>;
 				const assistant = history.find((message) => Array.isArray(message.tool_calls))!;
@@ -1228,6 +1236,38 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 					? { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_weather', content: 'sunny' }] }
 					: { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' });
 		}
+	});
+
+	await t.test('A28: bind native JSON and SSE history to its original Responses mapping and reject stale targets', async () => {
+		await reset();
+		const original = await resource(['responses'], 1);
+		const firstId = prefix + '-response';
+		const secondId = prefix + '-stream';
+		replies.set(original.path('responses'), res => json(res, { ...responseCompletion, id: firstId }));
+		const initial = await send('responses', { store: true });
+		assert.equal((await initial.response.json()).id, firstId);
+		await initial.accounted();
+		const other = await resource(['responses'], 10);
+		replies.set(other.path('responses'), res => json(res, responseCompletion));
+		replies.set(original.path('responses'), res => sse(res, responsesFrames.map(frame => frame.replaceAll('resp_1', secondId))));
+		const continued = await send('responses', { previous_response_id: firstId, stream: true });
+		assert.equal(continued.response.status, 200);
+		assert.equal((await payloads(continued.response)).at(-1).response.id, secondId);
+		await continued.accounted();
+		assert.equal(calls[1].body.previous_response_id, firstId);
+		replies.set(original.path('responses'), res => json(res, { error: 'busy' }, 503));
+		const failed = await send('responses', { previous_response_id: secondId });
+		assert.equal(failed.response.status, 503);
+		await failed.accounted();
+		assert.deepEqual(calls.map(call => call.path), Array(3).fill(original.path('responses')));
+		await sql`UPDATE octafuse_gateway.providers SET api_key = 'rotated' WHERE id = ${original.id}`;
+		for (const previous_response_id of [firstId, secondId, 'missing']) {
+			const rejected = await send('responses', { previous_response_id });
+			assert.equal(rejected.response.status, 400);
+			assert.match((await rejected.response.json()).error.message, /previous_response_id/);
+			await rejected.accounted();
+		}
+		assert.equal(calls.length, 3);
 	});
 
 	await t.test('stateful and unconvertible requests are rejected before any upstream call', async () => {
@@ -1508,6 +1548,31 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 		check(partial, 0.12, 0.32);
 		assert.equal(partial.status, 'incomplete');
 		assert.deepEqual(calls.map(call => call.path), [primary.path('responses')]);
+	});
+
+	await t.test('A24: a dispatch waiting for settlement leaves its key available to the settling transaction', async () => {
+		await reset();
+		const target = await resource(['chat'], 1);
+		replies.set(target.path('chat'), res => json(res, chatCompletion));
+		let pending!: ReturnType<typeof send>;
+		await sql.begin(async tx => {
+			const [holder] = await tx`SELECT pg_backend_pid() AS pid FROM octafuse_gateway.users WHERE id = ${user} FOR UPDATE`;
+			pending = send('chat');
+			let waiting = false;
+			for (let poll = 0; poll < 200 && !waiting; poll++) {
+				const [row] = await sql`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+					AND ${holder.pid} = ANY(pg_blocking_pids(pid)) AND query ILIKE '%FOR SHARE%') AS waiting`;
+				waiting = row.waiting;
+				if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
+			}
+			assert.equal(waiting, true);
+			await tx`SELECT 1 FROM octafuse_gateway.api_keys WHERE id = ${keyId} FOR NO KEY UPDATE NOWAIT`;
+		});
+		const result = await pending;
+		assert.equal(result.response.status, 200);
+		await result.response.text();
+		await result.accounted();
+		check(await settlement(), 0.3, 0.8);
 	});
 
 	await t.test('L2: concurrent debits, rollback and duplicate accounting events preserve one ledger', async () => {

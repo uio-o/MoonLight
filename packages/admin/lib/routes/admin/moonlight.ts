@@ -1,4 +1,6 @@
 import { GroupRouteSaveRejection, readGroupRoute, readGroupRouteCatalog, saveGroupRoute } from '@/lib/services/admin/moonlight-group-routes';
+import { postReceipt, reconciliation, walletHistory } from '@/lib/services/admin/moonlight-wallet';
+import { modelPrice } from '@/lib/services/admin/moonlight-prices';
 import { bodyLimit } from 'hono/body-limit';
 import { Hono, type Context } from 'hono';
 import { mutateSupplier, readSupplier } from '@/lib/services/admin/supplier-service';
@@ -23,6 +25,42 @@ function supplierError(c: Context, error: unknown) {
 	if (code === '23505') return jsonErr(c, 409, 'Duplicate account name or direct authorization');
 	if (code === '23503') return jsonErr(c, 400, 'Invalid supplier account or upstream group');
 	return jsonErr(c, 500, 'Supplier operation failed');
+}
+
+for (const collection of ['accounts', 'users']) {
+	adminMoonlightRoutes.on(['GET', 'POST'], '/' + collection + '/:owner/wallet', async context => {
+		const repos = context.get('repositories');
+		if (repos.client.driver !== 'postgres') return jsonErr(context, 501, 'PostgreSQL required');
+		const owner = context.req.param('owner')!;
+		const supplier = collection === 'accounts';
+		try {
+			const data = context.req.method === 'GET' ? await walletHistory(repos.client, owner, supplier) :
+				await postReceipt(repos, owner, supplier, context.get('principal').id, await context.req.json().catch(() => null));
+			return context.json({ success: true, data });
+		} catch (error) {
+			if ((error as { code?: string }).code === '23505') return jsonErr(context, 409, 'Duplicate wallet reference');
+			return supplierError(context, error);
+		}
+	});
+}
+
+adminMoonlightRoutes.get('/reconciliation', async context => {
+	const { client } = context.get('repositories');
+	if (client.driver !== 'postgres') return jsonErr(context, 501, 'PostgreSQL required');
+	try {
+		const data = await reconciliation(client, context.req.query('from'), context.req.query('until'));
+		return context.json({ success: true, data });
+	} catch (error) { return supplierError(context, error); }
+});
+
+for (const action of ['preview', 'apply'] as const) {
+	adminMoonlightRoutes.post('/prices/' + action, async context => {
+		try {
+			const body = await context.req.json().catch(() => null);
+			const data = await modelPrice(context.get('repositories'), context.env, context.get('principal').id, body, action);
+			return context.json({ success: true, data });
+		} catch (error) { return supplierError(context, error); }
+	});
 }
 
 const discovery = '/sites/:site/accounts/:account/discovery';

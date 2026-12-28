@@ -10,6 +10,10 @@ import type { TransactionSql } from "postgres";
  * 仅 PostgreSQL 提供 MoonLight 数据；其他驱动返回 `not_moonlight`，走原版解析。
  */
 import {
+	resolveUpstreamEndpoint,
+	sha256Hex,
+	BILLING_CURRENCY_KEY,
+	normalizeBillingCurrencyCode,
 	getBusinessTimezone,
 	isMoonlightModelAllowed,
 	type MoonlightModelAccessMode,
@@ -590,7 +594,23 @@ export async function resolveMoonlightRouteSurface(
 				access.moonlight_group_id,
 				gatewayModel.id
 			);
-			return { access, gatewayModel, requestProtocol, routeRows };
+			let previousTarget: string | undefined;
+			const previous = (input.body as Record<string, unknown> | undefined)?.previous_response_id;
+			if (requestProtocol === 'openai-responses' && previous != null) {
+				const unavailable = () => deny(400, GatewayErrorCode.responsesStateRouteUnavailable,
+					'previous_response_id has no unique eligible Responses target');
+				if (typeof previous !== 'string' || !previous.trim() || previous.length >= 200 || previous.trim() !== previous) return unavailable();
+				const history = await sql`SELECT s.calculation_snapshot->'attempts'->-1->>'responseTarget' AS target
+					FROM octafuse_gateway.api_key_request_logs log
+					JOIN octafuse_gateway.moonlight_settlements s ON s.request_id = log.id
+					WHERE log.api_key_id = ${input.apiKey.keyId} AND s.user_id = ${input.apiKey.userId}
+					AND s.gateway_group_id = ${access.moonlight_group_id} AND s.calculation_snapshot->>'modelId' = ${gatewayModel.id}
+					AND log.request_operation = 'responses' AND log.status = 'success' AND log.upstream_message_id = ${previous}
+					LIMIT 2`;
+				if (history.length !== 1 || !history[0].target) return unavailable();
+				previousTarget = history[0].target;
+			}
+			return { access, gatewayModel, requestProtocol, routeRows, previousTarget };
 		}
 	);
 	if (snapshot.kind) return snapshot;
@@ -649,11 +669,13 @@ export async function resolveMoonlightRouteSurface(
 		input.requestOperation,
 		access.policy_version,
 	]);
-	const [timezone, discountMode] = await Promise.all([
+	const [timezone, discountMode, currency] = await Promise.all([
 		getBusinessTimezone(repos),
 		getUserChargedCostFactorMode(repos),
+		repos.systemConfig.getConfig(BILLING_CURRENCY_KEY),
 	]);
 	const pricing: MoonlightPricing = {
+		currency: normalizeBillingCurrencyCode(currency),
 		trace,
 		timezone,
 		discountMode,
@@ -790,6 +812,13 @@ export async function resolveMoonlightRouteSurface(
 				weight: Number(entry.row.weight) || 1,
 			});
 			if (!route) continue;
+			let responseTarget: string | undefined;
+			if (requestProtocol === 'openai-responses' && adapter === 'passthrough') {
+				const url = resolveUpstreamEndpoint('openai', 'responses', route.providerEndpoints, { providerId: route.providerId });
+				responseTarget = await sha256Hex(JSON.stringify([route.targetId, endpoint.row.resource_id,
+					endpoint.row.supplier_account_id, route.providerId, route.providerModelName, url, route.providerApiKey]));
+			}
+			if (snapshot.previousTarget && snapshot.previousTarget !== responseTarget) continue;
 			if (
 				adapter !== "passthrough" &&
 				input.body &&
@@ -819,6 +848,7 @@ export async function resolveMoonlightRouteSurface(
 			route.moonlight = {
 				pricing,
 				target: {
+					responseTarget: (input.body as Record<string, unknown> | undefined)?.store === false ? undefined : responseTarget,
 					resourceId: endpoint.row.resource_id,
 					resourceName: endpoint.row.resource_name,
 					supplierAccountId: endpoint.row.supplier_account_id,
@@ -930,6 +960,9 @@ export async function resolveMoonlightRouteSurface(
 				${trace.groupName}, ${JSON.stringify({
 			moonlight: trace,
 		})}, 'error', 'unknown_upstream_price', 0, 0)`;
+	}
+	if (snapshot.previousTarget && !routes.length) {
+		return deny(400, GatewayErrorCode.responsesStateRouteUnavailable, 'previous_response_id target is no longer available');
 	}
 	if (!routes.length && unsupported)
 		return deny(400, GatewayErrorCode.invalidRequest, unsupported.message);

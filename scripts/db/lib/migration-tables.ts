@@ -147,6 +147,8 @@ export const ETL_POSTGRES_ONLY_PRESERVED_TABLES = {
 	moonlight_group_model_resources: '逐模型路由的资源、优先级与权重仅在 PostgreSQL 维护，依赖分组模型和资源。',
 	moonlight_group_route_receipts: '分组路由保存的幂等回执仅在 PostgreSQL 维护，依赖网关分组。',
 	moonlight_settlements: '请求结算仅在 PostgreSQL 维护；依赖请求日志、用户、密钥和网关分组。',
+	moonlight_supplier_wallets: '共享采购钱包按供应商账号与计价单位建账。',
+	moonlight_supplier_ledger: '逐次采购与消耗流水依赖共享钱包。',
 	moonlight_cash_ledger: '现金收退款流水仅在 PostgreSQL 维护；依赖用户和结算。',
 	moonlight_admin_audit_logs: 'MoonLight 管理审计日志仅在 PostgreSQL 维护。',
 } as const;

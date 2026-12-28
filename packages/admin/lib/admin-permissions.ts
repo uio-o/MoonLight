@@ -59,6 +59,13 @@ allow('GET', '/admin/models /admin/models/sync/diff /admin/models/:id', 'models.
 allow('POST', '/admin/models /admin/models/import /admin/models/sync/apply', 'models.write');
 allow('PATCH', '/admin/models/:id', 'models.write');
 allow('DELETE', '/admin/models/:id', 'models.write');
+allow('GET', '/admin/moonlight/accounts/:owner/wallet', 'providers.read');
+allow('POST', '/admin/moonlight/accounts/:owner/wallet', 'providers.write');
+allow('GET', '/admin/moonlight/users/:owner/wallet', 'users.read');
+allow('POST', '/admin/moonlight/users/:owner/wallet', 'users.write');
+allow('GET', '/admin/moonlight/reconciliation', 'analytics.users.read', { additional: ['analytics.providers.read'] });
+allow('POST', '/admin/moonlight/prices/preview', 'models.read');
+allow('POST', '/admin/moonlight/prices/apply', 'models.write');
 allow('GET', '/admin/moonlight/sites/:site', 'providers.read');
 allow('GET', '/admin/moonlight/sites/:site/resources/:resource/mappings', 'providers.read');
 allow('POST', '/admin/moonlight/sites/:site/resources/:resource/mappings', 'providers.write');

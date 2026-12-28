@@ -41,7 +41,7 @@ export type InsertRequestLogParams = {
 	moonlightSettlement?: {
 		groupId: string;
 		upstreamCost: number | null;
-		currency: 'USD';
+		currency: string;
 		snapshot: Record<string, unknown>;
 	};
 	standardCost: number;

@@ -14,6 +14,7 @@ import type { UsageFromStream } from './proxy';
 import type { MoonlightRouteTrace } from './moonlight-route-surface';
 
 export type MoonlightAttempt = {
+	responseTarget?: string;
 	resourceId: string;
 	resourceName: string;
 	supplierAccountId: string;
@@ -38,6 +39,7 @@ export type MoonlightAttempt = {
 
 /** One request-local journal shared by its candidate routes. No provider credentials. */
 export type MoonlightPricing = {
+	currency: string;
 	trace: MoonlightRouteTrace;
 	affinity: string;
 	billingMode: 'model_price' | 'upstream_cost';
@@ -147,7 +149,7 @@ export function settleMoonlight(pricing: MoonlightPricing, input: {
 		groupId: trace.groupId, groupName: trace.groupName, modelId: trace.gatewayModelId,
 		modelName: trace.gatewayModelName, resourceId: actual.at(-1)?.resourceId ?? null,
 		billingMode, groupMultiplier, breakEven, breakEvenApplied: userCharge > due,
-		modelProfile, unit, currency: 'USD',
+		modelProfile, unit, currency: pricing.currency,
 		standard: input.standard, discounted, pricing: audit,
 		upstreamCost, knownCost, costSource: 'estimated', userCharge, cashIncome: 0,
 		margin: upstreamCost == null ? null : roundGatewayMoney(userCharge - upstreamCost),
@@ -155,6 +157,6 @@ export function settleMoonlight(pricing: MoonlightPricing, input: {
 	};
 	return {
 		chargedCost: userCharge, meteredCost: knownCost, pricingAudit: JSON.stringify(audit),
-		settlement: { groupId: trace.groupId, upstreamCost, currency: 'USD' as const, snapshot },
+		settlement: { groupId: trace.groupId, upstreamCost, currency: pricing.currency, snapshot },
 	};
 }

@@ -2,6 +2,41 @@
 
 当前进度见 [M5 用户与密钥授权终验](#m5-用户与密钥授权终验)。
 
+## M6 第一阶段本地复验
+
+基线 `4d911b91`，Node.js 24.24.0、隔离 PostgreSQL 16.16。`npm run db:migrate:pg` 从空库应用 49 项后追加 0050。`MOONLIGHT_TEST_DATABASE_URL` 指向该库。`npm exec -w @octafuse/admin -- tsx --test lib/routes/admin/moonlight-billing.integration.test.ts` 的 A21 管理入口使用模拟目录，验证来源、选价、并发版本保护与独立手调。`node_modules/.bin/tsx --test packages/proxy/src/routes/v1/moonlight-text.integration.test.ts` 通过 35 项，含 A14/A21 主备费用、历史与改绑。代理测试通过 SQL 设置本地价。
+
+0051 在新库执行 51 项，重试跳过 51 项。`npm run test:db-scripts` 通过 47 项。上述管理端联测加入 A23/A24 后通过 2 项。两项资源经真实代理入口访问回环模拟上游，首批各耗 14，合计资金成本 ¥140、余 72。写入模拟发现快照 70，差异 −2。再付 ¥80 到账 8，两次并发消耗各折 ¥77。另验供应商退款、调账冲销、并发付款、回执冲突、赠额、退款余额不足回滚及重试、作废、分币种净额。未连接真实付款平台。
+
+`node_modules/.bin/tsx --test packages/proxy/src/routes/v1/moonlight-*.integration.test.ts` 通过 65 项，零跳过。A27 六向工具往返对 JSON、SSE 及结果回填各注入一次 503，逐请求核对两次出站、一条结算。A28 使用原生 JSON 和 SSE 响应 ID 续接，加入高优先级资源后仍定位原目标，故障时无跨目标重放，轮换凭据后及未知 ID 零出站。依赖已落库的成功日志和结算，旧记录、显式 `store: false`、未完成记账或日志过期时无法定位。复跑 A32–A36 图像转换、拒绝边界、断流与保本。`GATEWAY_SMOKE_STRICT=1 npm run test:gateway:sql-storage-smoke` 验证并发扣费、幂等加额与跨池拆分。
+
+全仓并跑首次在 A23/A24 暴露 PostgreSQL 死锁。结算持有用户行等候密钥，出站授权持有密钥等候用户。出站改为依次锁分组、用户、密钥与授权，保留出站前复核。新增 A24 锁屏障用例，在用户行被锁时验证结算事务可立即锁定密钥。全新库重跑图文 66 项与管理计费 2 项通过。
+
+管理联测进一步使用同源控制台身份经 `POST /admin/keys` 签发，验证签发人与归属用户。原价和上游同名基准均为 14，管理 API 手调标准价到 1.20，倍率 0.8，真实代理入口关闭保本实扣 0.96、开启实扣 14，成本始终 14。严格 Node 冒烟在回环端口 26887、26889 使用临时身份，验证管理登录凭据鉴权、用户签发、授权清单、审计与 MCP 初始化。REST 计费、MCP 调用与 OAuth 链路另由现有测试覆盖。
+
+终验通过全仓类型检查、2,805 项测试（零失败、零跳过，含 Proxy 862、Admin 1,135）、Core 与 Proxy 构建、代理包校验、Admin 独立构建及启动、严格 SQL 和 HTTP 冒烟、4 项文档检查与差异检查。变更的 Admin TypeScript 文件单独运行 ESLint 通过。首轮并发死锁和类型检查发现的可空字段问题均修复后重测。前端页面、外部付款及付费上游、线上发布和部署留待后续。
+
+终验命令（仓库根，`DATABASE_URL` 和 `MOONLIGHT_TEST_DATABASE_URL` 均指定隔离库，`DATABASE_DRIVER=postgres`，`OCTAFUSE_WEBSITE_ROOT` 指向只读官网模板副本）。
+
+```bash
+npm run db:migrate:pg
+npm run typecheck
+npm run test:unit
+npm run test:docs
+npm run test:db-scripts
+npm exec -w @octafuse/admin -- eslint lib/services/admin/moonlight-prices.ts lib/services/admin/moonlight-wallet.ts lib/routes/admin/moonlight.ts lib/routes/admin/moonlight-billing.integration.test.ts lib/routes/admin/supplier.integration.test.ts lib/admin-permissions.ts
+npm run build -w @octafuse/core
+npm run build -w @octafuse/proxy
+npm run verify:proxy-bundle
+NEXT_TELEMETRY_DISABLED=1 npm run build:docker -w @octafuse/admin
+npm run verify:standalone -w @octafuse/admin
+GATEWAY_SMOKE_STRICT=1 npm run test:gateway:sql-storage-smoke
+GATEWAY_SMOKE_STRICT=1 npm run test:gateway:postgres-smoke
+git diff --check 4d911b91
+```
+
+HTTP 冒烟前启动本地 Node 服务，并指定 `GATEWAY_BASE_URL`、`GATEWAY_MASTER_URL` 和隔离库的临时 `GATEWAY_MASTER_KEY`、`GATEWAY_API_KEY`。空库 51 项、重复运行跳过 51 项，另用 `migratePostgresThroughForTest` 建 0049 库，预置模型、旧现金记录和用户余额，正式 CLI 追加两项后原值均保留。
+
 ## M2 双上游发现与分组弹窗
 
 2026-12-25 在 Solid-Ryzen-Lax 主仓 `v2/develop` 的 `0929cb6c` 工作区，使用 Node.js 24.24.0、隔离回环 PostgreSQL 16.16（46222）和两个本地 HTTP 模拟上游。`npm run db:migrate:pg` 首次执行 47 项，重复执行跳过 47 项。0046 样本升级见下方 New API 记录。

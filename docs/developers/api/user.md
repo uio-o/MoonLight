@@ -236,7 +236,7 @@ POST /v1/responses
 
 `model` 可使用 **`baseId`** 或 **`baseId:route_group`**（见上文）。网关会将上游请求的 `model` 替换为路由上的 `provider_model_name`，其余字段默认原样透传。
 
-`previous_response_id` 仅在单一上游目标（或不会切换目标的路由池）下透传。多目标且无法保证回到同一上游时返回 **409** `responses.state_route_unavailable`。当前不提供 Conversations、background retrieve/cancel 或 Chat ↔ Responses 转换。
+MoonLight 分组允许无状态请求在 Chat、Responses 和 Messages 间转换。使用 `previous_response_id` 续接时，须使用相同的下游密钥、分组和模型，且已完成记账的原生 Responses 成功记录能唯一定位到当前可用的原映射、端点和凭据。此时只向该目标出站。历史缺失、歧义、原请求指定 `store: false` 或目标失效时返回 400。普通 OctaFuse 路由池在多目标无法保证回到同一上游时返回 **409** `responses.state_route_unavailable`。
 
 ### 示例
 
