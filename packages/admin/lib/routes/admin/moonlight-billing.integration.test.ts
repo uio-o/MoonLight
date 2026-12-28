@@ -82,10 +82,7 @@ test('A21: preview and explicitly adopt a source without overwriting a manual pr
 	assert.equal((await sql`SELECT id FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${id}`).length, 2);
 });
 
-test('A23/A24: two resources share procurement cost, receipts and reversals reconcile by currency', { skip: !databaseUrl }, async context => {
-	const { id, sql, storage, request } = await fixture(context);
-	const account = 'accounts/' + id + '/wallet';
-	const user = 'users/' + id + '/wallet';
+test('A21–A24: self-issued key, shared procurement cost, receipts and reversals reconcile by currency', { skip: !databaseUrl }, async context => {
 	const server = createServer((_request, response) => {
 		response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
 			id: 'mock', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
@@ -95,6 +92,9 @@ test('A23/A24: two resources share procurement cost, receipts and reversals reco
 	server.listen(0, '127.0.0.1');
 	await once(server, 'listening');
 	context.after(() => { server.closeAllConnections(); server.close(); });
+	const { id, sql, storage, request } = await fixture(context);
+	const account = 'accounts/' + id + '/wallet';
+	const user = 'users/' + id + '/wallet';
 	const address = server.address();
 	assert.ok(address && typeof address === 'object');
 	const endpoints = JSON.stringify({ openai: { base: 'http://127.0.0.1:' + address.port + '/v1' } });
@@ -103,7 +103,15 @@ test('A23/A24: two resources share procurement cost, receipts and reversals reco
 	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${id}, ${id + '@example.test'}, 100)`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${id}, ${id})`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations VALUES (${id}, ${id})`;
-	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id) VALUES (${id}, ${id}, ${id}, true, ${id})`;
+	const issued = await createAdminApp().request('http://localhost/admin/keys', {
+		method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+		body: JSON.stringify({ user_id: id, group_id: id, reason: 'self use' }),
+	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'console', id: 'console:self', username: 'self' } });
+	assert.equal(issued.status, 200);
+	const { data: key } = await issued.json() as { data: { key: string; user_id: string } };
+	assert.equal(key.user_id, id);
+	const [audit] = await sql`SELECT actor_id FROM octafuse_gateway.user_audit_logs WHERE user_id = ${id} AND event_type = 'key_created'`;
+	assert.equal(audit.actor_id, 'console:self');
 	const price = JSON.stringify({ tiers: [{ upto: null, input_price: 0, output_price: 7000000 }] });
 	await sql`INSERT INTO octafuse_gateway.models (id, display_name, vendor, created_at, pricing_profile) VALUES (${id}, ${id}, 'other', NOW(), ${price})`;
 	const purchase = { external_ref: id, kind: 'topup', currency: 'CNY', amount: 500, credits: 100 };
@@ -116,11 +124,12 @@ test('A23/A24: two resources share procurement cost, receipts and reversals reco
 	async function dispatch() {
 		const pending: Promise<unknown>[] = [];
 		const response = await proxy.request('/v1/chat/completions', {
-			method: 'POST', headers: { Authorization: 'Bearer ' + id, 'content-type': 'application/json' },
+			method: 'POST', headers: { Authorization: 'Bearer ' + key.key, 'content-type': 'application/json' },
 			body: JSON.stringify({ model: id, messages: [{ role: 'user', content: 'test' }] }),
 		}, {}, { waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {} });
 		assert.equal(response.status, 200, await response.text());
 		await Promise.all(pending);
+		return response.headers.get('x-octafuse-request-id');
 	}
 	for (const resource of [id + '-a', id + '-b']) {
 		await sql`UPDATE octafuse_gateway.moonlight_resources SET status = 'disabled' WHERE supplier_account_id = ${id}`;
@@ -140,7 +149,8 @@ test('A23/A24: two resources share procurement cost, receipts and reversals reco
 	assert.deepEqual(state.entries.slice(0, 2).map((row: { resource_id: string }) => row.resource_id), [id + '-b', id + '-a']);
 	assert.equal(state.entries[0].funding_cost.CNY + state.entries[1].funding_cost.CNY, 140);
 	await request(account, 'providers.write', { ...purchase, external_ref: randomUUID(), amount: 80, credits: 8 });
-	await Promise.all([dispatch(), dispatch()]);
+	const concurrent = await Promise.allSettled([dispatch(), dispatch()]);
+	for (const result of concurrent) if (result.status === 'rejected') throw result.reason;
 	const later = await request(account, 'providers.read');
 	assert.equal(later.entries[0].funding_cost.CNY, 77);
 	assert.equal(later.wallets[0].basis.CNY, 286);
@@ -173,4 +183,18 @@ test('A23/A24: two resources share procurement cost, receipts and reversals reco
 		await request(user, 'users.write', { kind: 'void', related_id: receipt.id, currency: 'USD', external_ref: randomUUID() });
 	}
 	assert.equal(Number((await request(user, 'users.read')).user.balance), 0);
+	const manual = { model_id: id, source: 'manual', pricing_profile: { tiers: [{ upto: null, input_price: 0, output_price: 600000 }] } };
+	const preview = await request('prices/preview', 'models.read', manual);
+	await request('prices/apply', 'models.write', { ...manual, revision: preview.revision, selected: true });
+	for (const floor of [false, true]) {
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET break_even_enabled = ${floor}, billing_multiplier = 0.8 WHERE id = ${id}`;
+		const requestId = await dispatch();
+		const [row] = await sql`SELECT user_id, user_charge, upstream_cost, cash_income, calculation_snapshot
+			FROM octafuse_gateway.moonlight_settlements WHERE request_id = ${requestId}`;
+		assert.equal(row.user_id, id);
+		assert.equal(Number(row.upstream_cost), 14);
+		assert.equal(Number(row.user_charge), floor ? 14 : 0.96);
+		assert.equal(Number(row.cash_income), 0);
+		assert.equal(row.calculation_snapshot.breakEvenApplied, floor);
+	}
 });

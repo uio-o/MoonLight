@@ -222,20 +222,21 @@ export function createMoonlightDispatchAuthorizationGate(
 		if (client.driver !== 'postgres') throw new MoonlightDispatchAuthorizationRevokedError();
 		const result = await client.raw.begin(async tx => {
 			await tx`SELECT pg_advisory_xact_lock(hashtextextended(${access.userId}, 734219))`;
+			const groups = await tx`SELECT 1 FROM octafuse_gateway.moonlight_gateway_groups
+				WHERE id = ${access.groupId} AND enabled FOR SHARE`;
+			if (!groups.length) return null;
+			const users = await tx`SELECT 1 FROM octafuse_gateway.users WHERE id = ${access.userId} AND status = 'active' FOR SHARE`;
+			if (!users.length) return null;
 			const rows = await tx`SELECT 1
 				FROM octafuse_gateway.api_keys k
-				JOIN octafuse_gateway.users u ON u.id = k.user_id AND u.status = 'active'
-				JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = k.moonlight_group_id AND g.enabled
-				JOIN octafuse_gateway.moonlight_user_group_authorizations a ON a.user_id = k.user_id AND a.gateway_group_id = g.id
+				JOIN octafuse_gateway.moonlight_user_group_authorizations a ON a.user_id = k.user_id AND a.gateway_group_id = k.moonlight_group_id
 				WHERE k.id = ${access.keyId} AND k.user_id = ${access.userId} AND k.status = 'active' AND k.moonlight_enabled
 					AND k.moonlight_group_id = ${access.groupId}
 					AND (k.moonlight_model_access_mode = 'all'
 						OR (k.moonlight_model_access_mode = 'allowlist' AND k.moonlight_model_ids @> ${JSON.stringify([access.modelId])}::jsonb)
 						OR (k.moonlight_model_access_mode = 'denylist' AND NOT (k.moonlight_model_ids @> ${JSON.stringify([access.modelId])}::jsonb)))
-					FOR SHARE OF k, u, a`;
-			const groups = await tx`SELECT 1 FROM octafuse_gateway.moonlight_gateway_groups
-				WHERE id = ${access.groupId} AND enabled FOR SHARE`;
-			if (!rows.length || !groups.length) return null;
+					FOR SHARE OF k, a`;
+			if (!rows.length) return null;
 			// Keep the authorization transaction open through credential resolution and the
 			// driver's initial HTTP request. This makes revocation linearize before or
 			// after the actual egress, never between the check and the first fetch.

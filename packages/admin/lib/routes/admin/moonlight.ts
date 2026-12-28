@@ -47,7 +47,6 @@ for (const collection of ['accounts', 'users']) {
 adminMoonlightRoutes.get('/reconciliation', async context => {
 	const { client } = context.get('repositories');
 	if (client.driver !== 'postgres') return jsonErr(context, 501, 'PostgreSQL required');
-	if (!hasAdminPermission(context.get('principal'), 'analytics.providers.read')) return jsonErr(context, 403, 'Provider analytics required');
 	try {
 		const data = await reconciliation(client, context.req.query('from'), context.req.query('until'));
 		return context.json({ success: true, data });

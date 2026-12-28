@@ -1550,6 +1550,31 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 		assert.deepEqual(calls.map(call => call.path), [primary.path('responses')]);
 	});
 
+	await t.test('A24: a dispatch waiting for settlement leaves its key available to the settling transaction', async () => {
+		await reset();
+		const target = await resource(['chat'], 1);
+		replies.set(target.path('chat'), res => json(res, chatCompletion));
+		let pending!: ReturnType<typeof send>;
+		await sql.begin(async tx => {
+			const [holder] = await tx`SELECT pg_backend_pid() AS pid FROM octafuse_gateway.users WHERE id = ${user} FOR UPDATE`;
+			pending = send('chat');
+			let waiting = false;
+			for (let poll = 0; poll < 200 && !waiting; poll++) {
+				const [row] = await sql`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+					AND ${holder.pid} = ANY(pg_blocking_pids(pid)) AND query ILIKE '%FOR SHARE%') AS waiting`;
+				waiting = row.waiting;
+				if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
+			}
+			assert.equal(waiting, true);
+			await tx`SELECT 1 FROM octafuse_gateway.api_keys WHERE id = ${keyId} FOR NO KEY UPDATE NOWAIT`;
+		});
+		const result = await pending;
+		assert.equal(result.response.status, 200);
+		await result.response.text();
+		await result.accounted();
+		check(await settlement(), 0.3, 0.8);
+	});
+
 	await t.test('L2: concurrent debits, rollback and duplicate accounting events preserve one ledger', async () => {
 		await reset();
 		const target = await resource(['chat'], 10);
