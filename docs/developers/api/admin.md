@@ -13,6 +13,14 @@
 
 `POST /admin/moonlight/prices/apply` 需要 `models.write`。原参数附 `revision` 和 `selected: true`。旧版独立定价视作手调，目录替换手调还须 `replace_manual: true`。价格或版本过期返回 409。更新仅写入 MoonLight 网关标准价并保留前后审计。全局模型目录仍是无独立定价时的回退价，也供同名上游模型取价。
 
+## MoonLight 钱包与收支
+
+`GET` 和 `POST /admin/moonlight/accounts/:owner/wallet` 按上游账号读取和登记，权限分别为 `providers.read` 和 `providers.write`。`/admin/moonlight/users/:owner/wallet` 对应用户及 `users.read`、`users.write`。写入传 `kind`、全局唯一 `external_ref`、三位大写现金币种 `currency`，按需传非负现金 `amount`、额度 `credits`、赠额 `bonus` 与 `note`。金额为数字，最多六位小数。额度单位取当前网关计费币种。回执重放返回原 `id` 和 `duplicate: true`，同号不同内容返回 409。
+
+- 采购支持 `opening`、`topup`、`package`（传 `valid_until`）、`expense`、`refund`、`adjust`（带符号额度且必填备注）。首笔建账后同单位的已知出站成本逐次入账。实付按币种累计，赠额参与分摊，消费和退回额度按当时加权单价出库。超出账面余额时资金成本标为未知。`void` 带 `related_id` 可冲销最后一笔人工记录，后续已有消耗时用退款或调账。已建账账号受外键保护。发现余额单位相同时返回 `difference`，保留最近成功时间和状态。
+- 用户 `cash_received` 入永久额度。`refund` 传原收款 `related_id` 和实际退回的金额、额度及赠额。`void` 只传目标 `related_id`、币种与新回执号等标识，按原值反向记账。有退款时先冲销退款。收款与永久额度审计同事务提交。
+- `GET /admin/moonlight/reconciliation` 同时需要 `analytics.users.read` 和 `analytics.providers.read`。可传 ISO 时间 `from`（含）和 `until`（不含）。`cash` 按币种列出供应商净支出、用户净实收、现金净支出与已折算的消耗，`credits` 按单位汇总净发放和赠额，`usage` 汇总账面成本、用户实扣、可计算差额与未知成本数。
+
 ## 认证
 
 外部系统在请求头中携带具名 Admin API Key：

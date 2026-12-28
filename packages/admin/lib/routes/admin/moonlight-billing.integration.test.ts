@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import test, { type TestContext } from 'node:test';
 import { createPostgresStorageContext } from '@octafuse/core';
 import { createAdminApp } from '@/lib/admin-app';
@@ -16,6 +18,13 @@ async function fixture(context: TestContext) {
 	const id = randomUUID();
 	context.after(async () => {
 		try {
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_ledger WHERE account_id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_wallets WHERE account_id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.user_audit_logs WHERE user_id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${id}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${id}`;
 			await sql`DELETE FROM octafuse_gateway.models WHERE id = ${id}`;
 		} finally { await sql.end(); }
@@ -24,7 +33,7 @@ async function fixture(context: TestContext) {
 		const response = await admin.request('/admin/moonlight/' + path, {
 			method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 		}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id, keyId: id, permissions: [permission] } });
-		const result = await response.json();
+		const result = await response.json() as { data: Record<string, any> };
 		assert.equal(response.status, status, JSON.stringify(result));
 		return result.data;
 	}
@@ -71,4 +80,97 @@ test('A21: preview and explicitly adopt a source without overwriting a manual pr
 	assert.equal(saved.price_source.source_model_id, 'reference');
 	assert.equal(JSON.parse(saved.pricing_profile).tiers[0].cache_write_price, 1.1);
 	assert.equal((await sql`SELECT id FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${id}`).length, 2);
+});
+
+test('A23/A24: two resources share procurement cost, receipts and reversals reconcile by currency', { skip: !databaseUrl }, async context => {
+	const { id, sql, storage, request } = await fixture(context);
+	const account = 'accounts/' + id + '/wallet';
+	const user = 'users/' + id + '/wallet';
+	const server = createServer((_request, response) => {
+		response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+			id: 'mock', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+			usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+		}));
+	});
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	context.after(() => { server.closeAllConnections(); server.close(); });
+	const address = server.address();
+	assert.ok(address && typeof address === 'object');
+	const endpoints = JSON.stringify({ openai: { base: 'http://127.0.0.1:' + address.port + '/v1' } });
+	await sql`INSERT INTO octafuse_gateway.providers (id, name, api_key, endpoints) VALUES (${id}, ${id}, 'mock', ${endpoints})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind) VALUES (${id}, ${id}, ${id}, 'custom')`;
+	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${id}, ${id + '@example.test'}, 100)`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${id}, ${id})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations VALUES (${id}, ${id})`;
+	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id) VALUES (${id}, ${id}, ${id}, true, ${id})`;
+	const price = JSON.stringify({ tiers: [{ upto: null, input_price: 0, output_price: 7000000 }] });
+	await sql`INSERT INTO octafuse_gateway.models (id, display_name, vendor, created_at, pricing_profile) VALUES (${id}, ${id}, 'other', NOW(), ${price})`;
+	const purchase = { external_ref: id, kind: 'topup', currency: 'CNY', amount: 500, credits: 100 };
+	await request(account, 'providers.read', purchase, 403);
+	const purchases = await Promise.all([1, 2].map(() => request(account, 'providers.write', purchase)));
+	assert.equal(purchases.filter(row => !row.duplicate).length, 1);
+	await request(account, 'providers.write', { ...purchase, credits: 200 }, 409);
+	const { createProxyApp } = await import(new URL('../../../../proxy/src/app.ts', import.meta.url).href);
+	const proxy = createProxyApp(async () => storage);
+	async function dispatch() {
+		const pending: Promise<unknown>[] = [];
+		const response = await proxy.request('/v1/chat/completions', {
+			method: 'POST', headers: { Authorization: 'Bearer ' + id, 'content-type': 'application/json' },
+			body: JSON.stringify({ model: id, messages: [{ role: 'user', content: 'test' }] }),
+		}, {}, { waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {} });
+		assert.equal(response.status, 200, await response.text());
+		await Promise.all(pending);
+	}
+	for (const resource of [id + '-a', id + '-b']) {
+		await sql`UPDATE octafuse_gateway.moonlight_resources SET status = 'disabled' WHERE supplier_account_id = ${id}`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref)
+			VALUES (${resource}, ${id}, ${resource}, ${resource}, ${id})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_resource_model_mappings
+			(id, resource_id, gateway_model_id, upstream_model_name, upstream_protocol, capabilities)
+			VALUES (${resource}, ${resource}, ${id}, ${id}, 'openai', '{"upstream_operation":"chat"}')`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id) VALUES (${id}, ${resource})`;
+		await dispatch();
+	}
+	await sql`INSERT INTO octafuse_gateway.moonlight_discovery_accounts (account_id, summary, attempt_id, running)
+		VALUES (${id}, '{"balance":{"value":70,"unit":"USD"}}', ${id}, false)`;
+	const state = await request(account, 'providers.read');
+	assert.equal(Number(state.wallets[0].balance), 72);
+	assert.equal(Number(state.wallets[0].difference), -2);
+	assert.deepEqual(state.entries.slice(0, 2).map((row: { resource_id: string }) => row.resource_id), [id + '-b', id + '-a']);
+	assert.equal(state.entries[0].funding_cost.CNY + state.entries[1].funding_cost.CNY, 140);
+	await request(account, 'providers.write', { ...purchase, external_ref: randomUUID(), amount: 80, credits: 8 });
+	await Promise.all([dispatch(), dispatch()]);
+	const later = await request(account, 'providers.read');
+	assert.equal(later.entries[0].funding_cost.CNY, 77);
+	assert.equal(later.wallets[0].basis.CNY, 286);
+	await request(account, 'providers.write', { kind: 'refund', currency: 'CNY', amount: 11, credits: 2, external_ref: randomUUID() });
+	const adjustment = await request(account, 'providers.write', { kind: 'adjust', credits: -2, currency: 'CNY', note: 'count', external_ref: randomUUID() });
+	await request(account, 'providers.write', { kind: 'void', related_id: adjustment.id, currency: 'CNY', external_ref: randomUUID() });
+	assert.equal(Number((await request(account, 'providers.read')).wallets[0].balance), 50);
+	const payment = { kind: 'cash_received', amount: 10, currency: 'USD', credits: 20, bonus: 5, external_ref: randomUUID() };
+	const results = await Promise.all([1, 2, 3].map(() => request(user, 'users.write', payment)));
+	assert.equal(results.filter(row => row.duplicate).length, 2);
+	assert.equal(Number((await request(user, 'users.read')).user.balance), 25);
+	const refund = { kind: 'refund', amount: 3, currency: 'USD', credits: 6, related_id: results[0].id, external_ref: randomUUID() };
+	await sql`UPDATE octafuse_gateway.users SET wallet_spent = 21 WHERE id = ${id}`;
+	await request(user, 'users.write', refund, 409);
+	assert.equal((await request(user, 'users.read')).entries.length, 1);
+	await sql`UPDATE octafuse_gateway.users SET wallet_spent = 0 WHERE id = ${id}`;
+	const refunded = await request(user, 'users.write', refund);
+	await request(user, 'users.write', { ...refund, amount: 8, external_ref: randomUUID() }, 409);
+	await request(user, 'users.write', { ...payment, amount: 11 }, 409);
+	assert.equal(Number((await request(user, 'users.read')).user.balance), 19);
+	await request('reconciliation', 'analytics.users.read', undefined, 403);
+	const report = await request('reconciliation', '*');
+	const byCurrency = (currency: string) => report.cash.find((row: { currency: string }) => row.currency === currency);
+	assert.equal(Number(byCurrency('CNY').net_expense), 569);
+	assert.equal(Number(byCurrency('CNY').consumed), 294);
+	assert.equal(Number(byCurrency('USD').net_expense), -7);
+	assert.equal(Number(report.credits[0].granted), 14);
+	assert.equal(Number(report.credits[0].bonus), 5);
+	for (const receipt of [refunded, results[0]]) {
+		await request(user, 'users.write', { kind: 'void', related_id: receipt.id, currency: 'USD', external_ref: randomUUID() });
+	}
+	assert.equal(Number((await request(user, 'users.read')).user.balance), 0);
 });

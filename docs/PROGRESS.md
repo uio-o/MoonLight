@@ -6,6 +6,8 @@
 
 基线 `4d911b91`，Node.js 24.24.0、隔离 PostgreSQL 16.16。`npm run db:migrate:pg` 从空库应用 49 项后追加 0050。`MOONLIGHT_TEST_DATABASE_URL` 指向该库。`npm exec -w @octafuse/admin -- tsx --test lib/routes/admin/moonlight-billing.integration.test.ts` 的 A21 管理入口使用模拟目录，验证来源、选价、并发版本保护与独立手调。`node_modules/.bin/tsx --test packages/proxy/src/routes/v1/moonlight-text.integration.test.ts` 通过 35 项，含 A14/A21 主备费用、历史与改绑。代理测试通过 SQL 设置本地价。
 
+0051 在新库执行 51 项，重试跳过 51 项。`npm run test:db-scripts` 通过 47 项。上述管理端联测加入 A23/A24 后通过 2 项。两项资源经真实代理入口访问回环模拟上游，首批各耗 14，合计资金成本 ¥140、余 72。写入模拟发现快照 70，差异 −2。再付 ¥80 到账 8，两次并发消耗各折 ¥77。另验供应商退款、调账冲销、并发付款、回执冲突、赠额、退款余额不足回滚及重试、作废、分币种净额。未连接真实付款平台。
+
 ## M2 双上游发现与分组弹窗
 
 2026-12-25 在 Solid-Ryzen-Lax 主仓 `v2/develop` 的 `0929cb6c` 工作区，使用 Node.js 24.24.0、隔离回环 PostgreSQL 16.16（46222）和两个本地 HTTP 模拟上游。`npm run db:migrate:pg` 首次执行 47 项，重复执行跳过 47 项。0046 样本升级见下方 New API 记录。
