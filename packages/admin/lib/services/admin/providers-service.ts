@@ -265,8 +265,20 @@ export async function deleteProviderService(repos: GatewayRepositories, id: stri
 		);
 	}
 
-	const changes = await repos.providers.deleteProviderById(id);
-	if (!changes) throw notFound('Provider not found');
+	try {
+		const changes = await repos.providers.deleteProviderById(id);
+		if (!changes) throw notFound('Provider not found');
+	} catch (error) {
+		// MoonLight supplier wallets retain accounting history through a RESTRICT relationship.
+		// Keep the provider (and therefore its wallets and ledger) when that relationship is present.
+		const cause = (error as { cause?: { code?: string } }).cause;
+		if ((error as { code?: string }).code === '23503' || cause?.code === '23503') {
+			throw conflict(
+				'Cannot delete provider: MoonLight supplier wallet history must be retained. Disable the provider instead.'
+			);
+		}
+		throw error;
+	}
 }
 
 /**

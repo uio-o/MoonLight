@@ -16,6 +16,68 @@ import type { AdminPermission } from '@/lib/admin-principal';
 
 const databaseUrl = process.env.MOONLIGHT_TEST_DATABASE_URL;
 
+test('M7: provider deletion returns 409 and retains supplier wallet and usage history', { skip: !databaseUrl }, async t => {
+	const storage = await createPostgresStorageContext(databaseUrl!);
+	const { client } = storage;
+	assert.equal(client.driver, 'postgres');
+	const sql = client.raw;
+	const admin = createAdminApp();
+	const site = randomUUID();
+	const account = randomUUID();
+	const resource = randomUUID();
+	const actor = 'admin_key:' + site;
+	const walletPath = '/admin/moonlight/accounts/' + account + '/wallet';
+	t.after(async () => {
+		try {
+			await sql`DELETE FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_ledger WHERE account_id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_wallets WHERE account_id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_accounts WHERE id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`;
+		} finally {
+			await sql.end();
+		}
+	});
+
+	const createProvider = await admin.request('/admin/providers', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ id: site, name: site, kind: '__custom__', api_key: PROVIDER_IMPORT_PENDING_API_KEY }),
+	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
+	assert.equal(createProvider.status, 200);
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind)
+		VALUES (${account}, ${site}, ${site}, 'custom')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_discovery_accounts (account_id, attempt_id, running)
+		VALUES (${account}, ${account}, false)`;
+	const wallet = await admin.request(walletPath, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ kind: 'topup', external_ref: account, currency: 'CNY', amount: 500, credits: 100 }),
+	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
+	assert.equal(wallet.status, 200);
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_wallets (account_id, unit) VALUES (${account}, 'CNY')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_ledger
+		(account_id, unit, kind, request_id, attempt, resource_id, quantity)
+		VALUES (${account}, 'CNY', 'usage', ${randomUUID()}, 1, ${resource}, -1)`;
+
+	const response = await admin.request('/admin/providers/' + site, {
+		method: 'DELETE',
+	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
+	assert.equal(response.status, 409);
+	const [provider] = await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${site}`;
+	const [discovery] = await sql`SELECT account_id FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
+	const [walletRow] = await sql`SELECT balance FROM octafuse_gateway.moonlight_supplier_wallets WHERE account_id = ${account}`;
+	const [ledger] = await sql`SELECT
+		(SELECT count(*)::int FROM octafuse_gateway.moonlight_supplier_ledger WHERE account_id = ${account} AND kind = 'topup') AS topups,
+		(SELECT count(*)::int FROM octafuse_gateway.moonlight_supplier_ledger WHERE account_id = ${account} AND kind = 'usage') AS usages`;
+	assert.equal(provider?.id, site);
+	assert.equal(discovery?.account_id, account);
+	assert.equal(Number(walletRow?.balance), 100);
+	assert.equal(ledger.topups, 1);
+	assert.equal(ledger.usages, 1);
+});
+
 test('M1: manage supplier resources through admin and dispatch only mapped, callable credentials', { skip: !databaseUrl }, async t => {
 	const storage = await createPostgresStorageContext(databaseUrl!);
 	const { client } = storage;
