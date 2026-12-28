@@ -1,4 +1,5 @@
 import { GroupRouteSaveRejection, readGroupRoute, readGroupRouteCatalog, saveGroupRoute } from '@/lib/services/admin/moonlight-group-routes';
+import { modelPrice } from '@/lib/services/admin/moonlight-prices';
 import { bodyLimit } from 'hono/body-limit';
 import { Hono, type Context } from 'hono';
 import { mutateSupplier, readSupplier } from '@/lib/services/admin/supplier-service';
@@ -23,6 +24,16 @@ function supplierError(c: Context, error: unknown) {
 	if (code === '23505') return jsonErr(c, 409, 'Duplicate account name or direct authorization');
 	if (code === '23503') return jsonErr(c, 400, 'Invalid supplier account or upstream group');
 	return jsonErr(c, 500, 'Supplier operation failed');
+}
+
+for (const action of ['preview', 'apply'] as const) {
+	adminMoonlightRoutes.post('/prices/' + action, async context => {
+		try {
+			const body = await context.req.json().catch(() => null);
+			const data = await modelPrice(context.get('repositories'), context.env, context.get('principal').id, body, action);
+			return context.json({ success: true, data });
+		} catch (error) { return supplierError(context, error); }
+	});
 }
 
 const discovery = '/sites/:site/accounts/:account/discovery';

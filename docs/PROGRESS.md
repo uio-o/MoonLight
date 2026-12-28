@@ -2,6 +2,10 @@
 
 当前进度见 [M5 用户与密钥授权终验](#m5-用户与密钥授权终验)。
 
+## M6 第一阶段本地复验
+
+基线 `4d911b91`，Node.js 24.24.0、隔离 PostgreSQL 16.16。`npm run db:migrate:pg` 从空库应用 49 项后追加 0050。`MOONLIGHT_TEST_DATABASE_URL` 指向该库。`npm exec -w @octafuse/admin -- tsx --test lib/routes/admin/moonlight-billing.integration.test.ts` 的 A21 管理入口使用模拟目录，验证来源、选价、并发版本保护与独立手调。`node_modules/.bin/tsx --test packages/proxy/src/routes/v1/moonlight-text.integration.test.ts` 通过 35 项，含 A14/A21 主备费用、历史与改绑。代理测试通过 SQL 设置本地价。
+
 ## M2 双上游发现与分组弹窗
 
 2026-12-25 在 Solid-Ryzen-Lax 主仓 `v2/develop` 的 `0929cb6c` 工作区，使用 Node.js 24.24.0、隔离回环 PostgreSQL 16.16（46222）和两个本地 HTTP 模拟上游。`npm run db:migrate:pg` 首次执行 47 项，重复执行跳过 47 项。0046 样本升级见下方 New API 记录。

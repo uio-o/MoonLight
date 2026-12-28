@@ -7,6 +7,12 @@
 - **对外 URL**：`{GATEWAY_MASTER_URL}/api/admin/...`。将 `GATEWAY_MASTER_URL` 设为管理后台（`packages/admin`）的根地址。例如，创建用户 API Key 使用 `POST /api/admin/keys`。管理后台可运行在 Cloudflare Workers 或 Node.js 上。
 - **本文档中的路径**：一律指内部 Hono 挂载路径 **`/admin/...`**（与实现代码一致）；集成时请将前缀换成 **`/api/admin`**。
 
+## MoonLight 标准价
+
+`POST /admin/moonlight/prices/preview` 需要 `models.read`。传 `model_id` 和 `source`（`octafuse`、`models.dev` 或 `manual`）。源模型 `source_model_id` 默认同 ID。models.dev 另传 `provider`，支持输入、输出和缓存读写的每百万 Token 美元价，额外维度拒绝。手调传 `pricing_profile`。返回 `origin`、`current_source`、`manual`、`fields` 和 `revision`，价格按完整方案选择，默认未勾选。
+
+`POST /admin/moonlight/prices/apply` 需要 `models.write`。原参数附 `revision` 和 `selected: true`。旧版独立定价视作手调，目录替换手调还须 `replace_manual: true`。价格或版本过期返回 409。更新仅写入 MoonLight 网关标准价并保留前后审计。全局模型目录仍是无独立定价时的回退价，也供同名上游模型取价。
+
 ## 认证
 
 外部系统在请求头中携带具名 Admin API Key：

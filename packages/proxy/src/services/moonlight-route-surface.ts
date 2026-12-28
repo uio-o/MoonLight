@@ -10,6 +10,8 @@ import type { TransactionSql } from "postgres";
  * 仅 PostgreSQL 提供 MoonLight 数据；其他驱动返回 `not_moonlight`，走原版解析。
  */
 import {
+	BILLING_CURRENCY_KEY,
+	normalizeBillingCurrencyCode,
 	getBusinessTimezone,
 	isMoonlightModelAllowed,
 	type MoonlightModelAccessMode,
@@ -649,11 +651,13 @@ export async function resolveMoonlightRouteSurface(
 		input.requestOperation,
 		access.policy_version,
 	]);
-	const [timezone, discountMode] = await Promise.all([
+	const [timezone, discountMode, currency] = await Promise.all([
 		getBusinessTimezone(repos),
 		getUserChargedCostFactorMode(repos),
+		repos.systemConfig.getConfig(BILLING_CURRENCY_KEY),
 	]);
 	const pricing: MoonlightPricing = {
+		currency: normalizeBillingCurrencyCode(currency),
 		trace,
 		timezone,
 		discountMode,

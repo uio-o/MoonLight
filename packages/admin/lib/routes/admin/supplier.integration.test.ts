@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { getTableName } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import postgres from 'postgres';
@@ -611,7 +611,8 @@ test('formal migration applies 0048 to a temporary database at the 0047 upgrade 
 	}
 	sql = postgres(temporaryUrl.toString(), { max: 1 });
 	const migrationCount = await sql.unsafe('SELECT count(*)::int AS count FROM octafuse_gateway.schema_migrations') as { count: number }[];
-	assert.equal(migrationCount[0].count, 49);
+	const migrations = await readdir(new URL('../../../../core/migrations-postgres/', import.meta.url));
+	assert.equal(migrationCount[0].count, migrations.filter(file => /^\d+_.*\.sql$/.test(file)).length);
 	const rows = await sql.unsafe('SELECT id, name FROM octafuse_gateway.moonlight_gateway_models WHERE id IN ($1, $2, $3)',
 		[legacyId, collisionId, reservedNameId]) as { id: string; name: string }[];
 	assert.equal(rows.length, 3);
