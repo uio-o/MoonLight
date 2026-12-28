@@ -618,7 +618,7 @@ Kettu 内置浏览器使用本轮 Admin 构建和隔离 PostgreSQL，通过临�
 
 ## M7 候选终验（2026-12-28）
 
-`kettu/moonlight-m7-2` 与原候选 `kettu/m7-install-upgrade-recovery` 共用基线 `c2a4c0c8`。原候选有四份已跟踪文件改动，另有一份恢复脚本。对照原树核验 Git 对象，供应商删除服务、集成测试和恢复脚本的内容分别匹配 `37c07dd4`、`9dec4278` 和 `441f0966`。两份验收文档补入新构建的页面实测和容器待验范围。本轮在独立工作树重新构建 Core、Proxy 与 Admin，使用 Node.js 24.24.0、PostgreSQL 16.16、Playwright Chromium 161.0.8219.4。测试库和页面库分别从空库执行 51 项迁移。
+`kettu/moonlight-m7-2` 与原候选 `kettu/m7-install-upgrade-recovery` 共用基线 `c2a4c0c8`。原候选有四份已跟踪文件改动，另有一份恢复脚本。对照原树核验 Git 对象，供应商删除服务、集成测试和恢复脚本的内容分别匹配 `37c07dd4`、`9dec4278` 和 `441f0966`。两份验收文档记录了新构建的页面实测和容器验收结果。本轮在独立工作树重新构建 Core、Proxy 与 Admin，使用 Node.js 24.24.0、PostgreSQL 16.16、Playwright Chromium 161.0.8219.4。测试库和页面库分别从空库执行 51 项迁移。
 
 ### A01 供应商页面
 
@@ -640,6 +640,14 @@ Kettu 内置浏览器使用本轮 Admin 构建和隔离 PostgreSQL，通过临�
 
 本轮使用具备建库权限的回环测试实例、PostgreSQL 16 客户端和 `MOONLIGHT_TEST_DATABASE_URL`，运行 `npx tsx scripts/smoke/test-moonlight-recovery.ts`。0049 升至 0051 核对 43 个关系，迁移重试、异库恢复、恢复后重试和追加记账后的源库隔离分别核对 46 个关系。恢复库追加记账后累计 3 笔、扣费 2.40，供应商余额 99.40。
 
-设置 `OCTAFUSE_WEBSITE_ROOT` 和独立测试库后，`npm run test:unit` 通过 2,820 项，零跳过。另跑目录与同步 56 项、供应商与分组路由 12 项均通过，包括删除含钱包历史的供应商返回 409 且保留流水。`npm run typecheck`、`npm run verify:proxy-bundle`、`npm run test:docs` 和 `git diff --check` 通过。浏览器日志与截图仅存于临时目录 `.m7`。
+设置 `OCTAFUSE_WEBSITE_ROOT` 和独立测试库后，`npm run test:unit` 通过 2,820 项，零跳过。另跑目录与同步 56 项、供应商与分组路由 12 项均通过，包括删除含钱包历史的供应商返回 409 且保留流水。`npm run typecheck`、`npm run verify:proxy-bundle`、`npm run test:docs` 和 `git diff --check` 通过。浏览器日志与截图仅作本地临时证据。
 
-本工作会话未发现 Docker CLI、可用 socket 或回环 daemon。当前完成的是 Node 进程联测。I1 的容器构建、迁移和三服务健康待 [Docker Compose Smoke](../.github/workflows/docker-compose-smoke.yml) 实测。真实商业上游、生产升级、跨主机备份和发布未实测。
+### I1 默认部署与容器验收
+
+本地使用 Node 进程联测。GitHub Actions 在 [PR #12 的 Docker Compose Smoke 运行](https://github.com/uio-o/MoonLight/actions/runs/52370965027)中完成容器验收。两个作业均检出合并预览 `f328d3a0`，其文件树与候选 `f94fd485` 一致。
+
+`typecheck-admin` 通过依赖审计、类型检查、单元测试与关键写入契约、管理端静态检查、Core 和 Proxy 构建及代理产物校验。该作业跳过的 14 项数据库集成测试已在本地隔离 PostgreSQL 全量回归中通过。
+
+`smoke-node-pg` 用 Compose 构建迁移、Proxy 和 Admin 镜像。PostgreSQL 就绪后执行 51 项迁移，零跳过。Proxy 的 `/health` 与 Admin 的 `/` 均通过健康检查。严格模式开启（`GATEWAY_SMOKE_STRICT=1`），管理端与写入检查均启用。鉴权、管理写入、审计日志、并发扣费、跨池扣费和钱包发放幂等均通过，随后清理容器、网络及测试卷。
+
+真实商业上游、实际成图与扣费、生产升级、跨主机备份和发布未实测。
