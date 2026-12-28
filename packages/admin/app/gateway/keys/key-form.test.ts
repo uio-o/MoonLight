@@ -4,6 +4,7 @@ import { buildKeyCreatePayload, buildKeyEditPayload, type KeyCreateDraft } from 
 
 const draft: KeyCreateDraft = {
   user_id: ' user-1 ',
+  group_id: ' group-1 ',
   email: '',
   external_system: '',
   external_user_id: '',
@@ -13,12 +14,13 @@ const draft: KeyCreateDraft = {
 test('existing-user key creation trims fields and never sends external identity', () => {
   assert.deepEqual(
     buildKeyCreatePayload('existingUser', { ...draft, email: 'ignored@example.com' }),
-    { user_id: 'user-1', name: 'agent', metadata: null, reason: 'gwui:new' }
+    { user_id: 'user-1', group_id: 'group-1', name: 'agent', metadata: null, reason: 'gwui:new' }
   );
   assert.throws(
     () => buildKeyCreatePayload('existingUser', { ...draft, user_id: ' ' }),
     /userRequired/
   );
+  assert.throws(() => buildKeyCreatePayload('existingUser', { ...draft, group_id: ' ' }), /groupRequired/);
 });
 test('external identity creation requires a pair and valid email, never sends user_id', () => {
   const external = {

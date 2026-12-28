@@ -11,6 +11,7 @@ import { jsonErr } from './error-response';
 import { validateMoonlightGatewayGroupInput } from '@octafuse/core';
 import type { AdminEnv } from '@/lib/admin-env';
 import { requireAdminPrincipal } from '@/lib/middleware/admin-auth';
+import { DEFAULT_GROUP_CONFIG_KEY, EXTERNAL_USERS_ENABLED_CONFIG_KEY } from '@/lib/services/admin/moonlight-key-issuance';
 
 export const adminMoonlightRoutes = new Hono<AdminEnv>();
 adminMoonlightRoutes.use('*', requireAdminPrincipal);
@@ -182,12 +183,46 @@ adminMoonlightRoutes.get('/groups/:groupId/routes', groupRouteRequest);
 adminMoonlightRoutes.post('/group-routes', routeBodyLimit, groupRouteRequest);
 adminMoonlightRoutes.put('/groups/:groupId/routes', routeBodyLimit, groupRouteRequest);
 
+adminMoonlightRoutes.get('/users/:userId/groups', async (c) => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
+	const userId = c.req.param('userId');
+	const [config] = await client.raw`SELECT value FROM octafuse_gateway.system_config WHERE key = ${DEFAULT_GROUP_CONFIG_KEY}`;
+	const rows = await client.raw`SELECT g.id, g.name, g.enabled, TRUE AS authorized
+		FROM octafuse_gateway.moonlight_gateway_groups g
+		JOIN octafuse_gateway.moonlight_user_group_authorizations a
+			ON a.gateway_group_id = g.id AND a.user_id = ${userId}
+		ORDER BY g.name, g.id`;
+	const defaultGroupId = String(config?.value ?? '');
+	return c.json({ success: true, data: rows.map(row => ({ ...row, is_default: row.id === defaultGroupId })) });
+});
+
+adminMoonlightRoutes.get('/user-groups', async (c) => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
+	const [config] = await client.raw`SELECT value FROM octafuse_gateway.system_config WHERE key = ${DEFAULT_GROUP_CONFIG_KEY}`;
+	const [externalConfig] = await client.raw`SELECT value FROM octafuse_gateway.system_config WHERE key = ${EXTERNAL_USERS_ENABLED_CONFIG_KEY}`;
+	const userId = c.req.query('user_id') || null;
+	const groups = await client.raw`SELECT g.id, g.name, g.enabled, (a.user_id IS NOT NULL) AS authorized
+		FROM octafuse_gateway.moonlight_gateway_groups g
+		LEFT JOIN octafuse_gateway.moonlight_user_group_authorizations a
+			ON a.gateway_group_id = g.id AND a.user_id = ${userId}
+		ORDER BY g.name, g.id`;
+	const defaultGroupId = String(config?.value ?? '');
+	return c.json({ success: true, data: {
+		groups: groups.map(group => ({ ...group, is_default: group.id === defaultGroupId })),
+		external_users_enabled: externalConfig?.value === 'true',
+	} });
+});
+
 adminMoonlightRoutes.put('/users/:userId/groups/:groupId', async (c) => {
 	const client = c.get('repositories').client;
 	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
 	const userId = c.req.param('userId');
 	const groupId = c.req.param('groupId');
-	const [row] = await client.raw`
+	const [row] = await client.raw.begin(async tx => {
+		await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 734219))`;
+		return tx`
 		INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id, granted_by)
 		SELECT ${userId}, g.id, ${c.get('principal').id}
 		FROM octafuse_gateway.moonlight_gateway_groups g
@@ -195,8 +230,8 @@ adminMoonlightRoutes.put('/users/:userId/groups/:groupId', async (c) => {
 		WHERE g.id = ${groupId}
 		FOR KEY SHARE OF g, u
 		ON CONFLICT (user_id, gateway_group_id) DO UPDATE SET granted_by = EXCLUDED.granted_by
-		RETURNING user_id, gateway_group_id, granted_by, created_at
-	`;
+		RETURNING user_id, gateway_group_id, granted_by, created_at`;
+	});
 	if (!row) return c.json({ success: false, message: 'User or gateway group not found' }, 404);
 	return c.json({ success: true, data: row }, 201);
 });
@@ -208,6 +243,7 @@ adminMoonlightRoutes.delete('/users/:userId/groups/:groupId', async (c) => {
 	const groupId = c.req.param('groupId');
 	// A fresh statement after acquiring the grant lock sees any binding that committed while we waited.
 	const detached = await client.raw.begin(async (tx) => {
+		await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 734219))`;
 		const [grant] = await tx`DELETE FROM octafuse_gateway.moonlight_user_group_authorizations
 			WHERE user_id = ${userId} AND gateway_group_id = ${groupId} RETURNING user_id`;
 		if (!grant) return 0;
@@ -232,6 +268,39 @@ function parseAccess(value: unknown) {
 	}
 	return { groupId, mode, ids };
 }
+
+adminMoonlightRoutes.get('/keys/:keyId/access', async (c) => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
+	const keyId = c.req.param('keyId');
+	const [key] = await client.raw`SELECT k.id, k.user_id, k.moonlight_enabled, k.moonlight_group_id,
+		k.moonlight_model_access_mode, k.moonlight_model_ids, g.name AS group_name
+		FROM octafuse_gateway.api_keys k
+		LEFT JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = k.moonlight_group_id
+		WHERE k.id = ${keyId}`;
+	if (!key) return c.json({ success: false, message: 'Key not found' }, 404);
+	const groups = await client.raw`SELECT g.id, g.name, g.enabled, (a.user_id IS NOT NULL) AS authorized,
+		ARRAY(SELECT DISTINCT gr.gateway_model_id
+			FROM octafuse_gateway.moonlight_effective_group_model_resources gr
+			JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = gr.gateway_model_id AND gm.enabled
+			JOIN octafuse_gateway.moonlight_resource_model_mappings m
+				ON m.resource_id = gr.resource_id AND m.gateway_model_id = gm.id AND m.enabled
+			JOIN octafuse_gateway.moonlight_resources r ON r.id = gr.resource_id AND r.status = 'active'
+			JOIN octafuse_gateway.moonlight_supplier_accounts sa ON sa.id = r.supplier_account_id AND sa.status = 'active'
+			JOIN octafuse_gateway.providers p ON p.id = sa.provider_id AND p.status = 'active'
+			LEFT JOIN octafuse_gateway.moonlight_upstream_groups ug ON ug.id = r.upstream_group_id
+			WHERE gr.gateway_group_id = a.gateway_group_id AND gr.enabled AND g.enabled
+				AND (r.upstream_group_id IS NULL OR ug.status = 'active')
+			ORDER BY gr.gateway_model_id) AS model_ids
+		FROM octafuse_gateway.moonlight_gateway_groups g
+		LEFT JOIN octafuse_gateway.moonlight_user_group_authorizations a
+			ON a.gateway_group_id = g.id AND a.user_id = ${key.user_id}
+		ORDER BY g.name, g.id`;
+	return c.json({ success: true, data: {
+		key: { ...key, moonlight_model_ids: Array.isArray(key.moonlight_model_ids) ? key.moonlight_model_ids : [] },
+		groups,
+	} });
+});
 
 adminMoonlightRoutes.patch('/keys/:keyId/access', async (c) => {
 	const client = c.get('repositories').client;

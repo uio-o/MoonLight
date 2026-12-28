@@ -316,6 +316,148 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		});
 	});
 
+	await t.test('A13: image dispatch waits for revoke and is denied before upstream egress', async () => {
+		await reset();
+		const target = await resource('openai', 'image-gate-model');
+		replies.set(target.path, (res) => json(res, openAiImage));
+		let revokeReady!: () => void;
+		let finishRevoke!: () => void;
+		const revokeLocked = new Promise<void>(resolve => { revokeReady = resolve; });
+		const holdRevoke = new Promise<void>(resolve => { finishRevoke = resolve; });
+		const revoking = sql.begin(async tx => {
+			await tx`SELECT pg_advisory_xact_lock(hashtextextended(${user}, 734219))`;
+			await tx`DELETE FROM octafuse_gateway.moonlight_user_group_authorizations WHERE user_id = ${user} AND gateway_group_id = ${group}`;
+			revokeReady();
+			await holdRevoke;
+			await tx`UPDATE octafuse_gateway.api_keys SET moonlight_group_id = NULL WHERE id = ${keyId}`;
+		});
+		await revokeLocked;
+		calls.length = 0;
+		const before = await sql`SELECT budget_spent, wallet_spent FROM octafuse_gateway.users WHERE id = ${user}`;
+		const pending = send(generationPath, openai);
+		let settled = false;
+		void pending.then(() => { settled = true; }, () => { settled = true; });
+		let gateWaiting = false;
+		for (let attempt = 0; attempt < 200 && !gateWaiting; attempt++) {
+			const [row] = await sql`SELECT count(*)::int AS count FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND query LIKE '%pg_advisory_xact_lock%'`;
+			gateWaiting = row.count > 0;
+			if (!gateWaiting) await new Promise(resolve => setTimeout(resolve, 10));
+		}
+		assert.equal(gateWaiting, true, 'image dispatch reached final authorization lock');
+		assert.equal(settled, false);
+		finishRevoke();
+		await revoking;
+		const denied = await pending;
+		assert.equal(denied.response.status, 403);
+		await denied.response.text();
+		await denied.accounted();
+		assert.equal(calls.length, 0);
+		const [after] = await sql`SELECT budget_spent, wallet_spent FROM octafuse_gateway.users WHERE id = ${user}`;
+		assert.deepEqual(after, before[0]);
+		const [log] = await sql`SELECT status, charged_cost, error_message FROM octafuse_gateway.api_key_request_logs
+			WHERE api_key_id = ${keyId} AND request_operation = 'images.generations'
+			ORDER BY created_at DESC LIMIT 1`;
+		assert.equal(log.status, 'error');
+		assert.equal(Number(log.charged_cost), 0);
+		assert.match(log.error_message, /gateway.scope_denied/);
+		assert.equal((await sql`SELECT request_id FROM octafuse_gateway.moonlight_settlements WHERE request_id = (
+			SELECT id FROM octafuse_gateway.api_key_request_logs WHERE api_key_id = ${keyId} AND request_operation = 'images.generations' ORDER BY created_at DESC LIMIT 1
+		)`).length, 0);
+		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_group_id = ${group}, moonlight_enabled = true WHERE id = ${keyId}`;
+
+		await reset();
+		const editTarget = await resource('openai', 'image-edit-gate-model', 'edits');
+		replies.set(editTarget.path, (res) => json(res, openAiImage));
+		const form = new FormData();
+		form.set('model', model);
+		form.set('prompt', 'make it blue');
+		form.set('image', new File([new Uint8Array([1, 2, 3])], 'ref.png', { type: 'image/png' }));
+		let editRevokeReady!: () => void;
+		let finishEditRevoke!: () => void;
+		const editRevokeLocked = new Promise<void>(resolve => { editRevokeReady = resolve; });
+		const holdEditRevoke = new Promise<void>(resolve => { finishEditRevoke = resolve; });
+		const editRevoking = sql.begin(async tx => {
+			await tx`SELECT pg_advisory_xact_lock(hashtextextended(${user}, 734219))`;
+			await tx`DELETE FROM octafuse_gateway.moonlight_user_group_authorizations WHERE user_id = ${user} AND gateway_group_id = ${group}`;
+			editRevokeReady();
+			await holdEditRevoke;
+			await tx`UPDATE octafuse_gateway.api_keys SET moonlight_group_id = NULL WHERE id = ${keyId}`;
+		});
+		await editRevokeLocked;
+		calls.length = 0;
+		const editPending = sendEditForm(form);
+		let editGateWaiting = false;
+		for (let attempt = 0; attempt < 200 && !editGateWaiting; attempt++) {
+			const [row] = await sql`SELECT count(*)::int AS count FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND query LIKE '%pg_advisory_xact_lock%'`;
+			editGateWaiting = row.count > 0;
+			if (!editGateWaiting) await new Promise(resolve => setTimeout(resolve, 10));
+		}
+		assert.equal(editGateWaiting, true, 'image-edit dispatch reached the final authorization lock');
+		finishEditRevoke();
+		await editRevoking;
+		const deniedEdit = await editPending;
+		assert.equal(deniedEdit.response.status, 403);
+		await deniedEdit.response.text();
+		await deniedEdit.accounted();
+		assert.equal(calls.length, 0);
+		const [editLog] = await sql`SELECT status, charged_cost, error_message FROM octafuse_gateway.api_key_request_logs
+			WHERE api_key_id = ${keyId} AND request_operation = 'images.edits' ORDER BY created_at DESC LIMIT 1`;
+		assert.equal(editLog.status, 'error');
+		assert.equal(Number(editLog.charged_cost), 0);
+		assert.match(editLog.error_message, /gateway.scope_denied/);
+		assert.equal((await sql`SELECT request_id FROM octafuse_gateway.moonlight_settlements WHERE request_id = (
+			SELECT id FROM octafuse_gateway.api_key_request_logs WHERE api_key_id = ${keyId} AND request_operation = 'images.edits' ORDER BY created_at DESC LIMIT 1
+		)`).length, 0);
+		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_group_id = ${group}, moonlight_enabled = true WHERE id = ${keyId}`;
+
+		await reset();
+		const geminiTarget = await resource('openai', 'gemini-image-gate-model');
+		replies.set(geminiTarget.path, (res) => json(res, openAiImage));
+		let geminiRevokeReady!: () => void;
+		let finishGeminiRevoke!: () => void;
+		const geminiRevokeLocked = new Promise<void>(resolve => { geminiRevokeReady = resolve; });
+		const holdGeminiRevoke = new Promise<void>(resolve => { finishGeminiRevoke = resolve; });
+		const geminiRevoking = sql.begin(async tx => {
+			await tx`SELECT pg_advisory_xact_lock(hashtextextended(${user}, 734219))`;
+			await tx`DELETE FROM octafuse_gateway.moonlight_user_group_authorizations WHERE user_id = ${user} AND gateway_group_id = ${group}`;
+			geminiRevokeReady();
+			await holdGeminiRevoke;
+			await tx`UPDATE octafuse_gateway.api_keys SET moonlight_group_id = NULL WHERE id = ${keyId}`;
+		});
+		await geminiRevokeLocked;
+		calls.length = 0;
+		const geminiPending = send(geminiPath, generate);
+		let geminiGateWaiting = false;
+		for (let attempt = 0; attempt < 200 && !geminiGateWaiting; attempt++) {
+			const [row] = await sql`SELECT count(*)::int AS count FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND query LIKE '%pg_advisory_xact_lock%'`;
+			geminiGateWaiting = row.count > 0;
+			if (!geminiGateWaiting) await new Promise(resolve => setTimeout(resolve, 10));
+		}
+		assert.equal(geminiGateWaiting, true, 'Gemini image dispatch reached the final authorization lock');
+		finishGeminiRevoke();
+		await geminiRevoking;
+		const deniedGemini = await geminiPending;
+		assert.equal(deniedGemini.response.status, 403);
+		await deniedGemini.response.text();
+		await deniedGemini.accounted();
+		assert.equal(calls.length, 0);
+		const [geminiLog] = await sql`SELECT status, charged_cost, error_message FROM octafuse_gateway.api_key_request_logs
+			WHERE api_key_id = ${keyId} AND request_protocol = 'gemini' ORDER BY created_at DESC LIMIT 1`;
+		assert.equal(geminiLog.status, 'error');
+		assert.equal(Number(geminiLog.charged_cost), 0);
+		assert.match(geminiLog.error_message, /gateway.scope_denied/);
+		assert.equal((await sql`SELECT request_id FROM octafuse_gateway.moonlight_settlements WHERE request_id = (
+			SELECT id FROM octafuse_gateway.api_key_request_logs WHERE api_key_id = ${keyId} AND request_protocol = 'gemini' ORDER BY created_at DESC LIMIT 1
+		)`).length, 0);
+		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${group})`;
+		await sql`UPDATE octafuse_gateway.api_keys SET moonlight_group_id = ${group}, moonlight_enabled = true WHERE id = ${keyId}`;
+	});
+
 	await t.test('Gemini reference-image generateContent → OpenAI Images edits conversion', async () => {
 		await reset();
 		const target = await resource('openai', 'openai-edit-model', 'edits');
@@ -917,17 +1059,17 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		const pending = send(generationPath, { ...openai, size: '1024x1024' });
 		const upstreamResponse = await upstreamAccepted.promise;
 		assert.equal(calls.length, 1);
+		json(upstreamResponse, openAiImage);
+		const result = await pending;
+		assert.equal(result.response.status, 200);
+		await result.response.json();
+		await result.accounted();
 		await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${group}`;
 		const replacementGroup = `${prefix}-replacement-group`;
 		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${replacementGroup}, ${originalName})`;
 		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${replacementGroup})`;
 		const [key] = await sql`SELECT moonlight_group_id FROM octafuse_gateway.api_keys WHERE id = ${keyId}`;
 		assert.equal(key.moonlight_group_id, null);
-		json(upstreamResponse, openAiImage);
-		const result = await pending;
-		assert.equal(result.response.status, 200);
-		await result.response.json();
-		await result.accounted();
 		const requestId = result.response.headers.get('x-octafuse-request-id');
 		const [row] = await sql`SELECT l.*, s.* FROM octafuse_gateway.api_key_request_logs l
 			JOIN octafuse_gateway.moonlight_settlements s ON s.request_id = l.id WHERE l.id = ${requestId}`;

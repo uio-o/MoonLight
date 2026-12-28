@@ -75,6 +75,7 @@ export type MoonlightResolution =
 			kind: "resolved";
 			model: ModelRow;
 			baseModelId: string;
+			groupId: string;
 			effectiveRouteGroup: string;
 			loaded: LoadedProxyRoutes;
 			/** 选路原因，供请求日志与验收样本核对。 */
@@ -943,6 +944,7 @@ export async function resolveMoonlightRouteSurface(
 		kind: "resolved",
 		model: syntheticModelRow(gatewayModel, requestProtocol),
 		baseModelId: gatewayModel.id,
+		groupId: access.moonlight_group_id,
 		effectiveRouteGroup: access.group_name,
 		loaded: {
 			routes,

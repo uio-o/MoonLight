@@ -1,13 +1,14 @@
 /**
- * 管理后台 API 密钥：列表（JOIN users，预算只读）、创建（须关联已有 user 或外部身份对）、
+ * 管理后台 API 密钥：列表（JOIN users，预算只读）、创建（须关联已有 user）、
  * 详情、日志、密钥级 metadata/status/name 更新、物理删除。预算与邮箱在 `/admin/users`。
  */
 import type { GatewayRepositories, RequestLogsByKeyIdFilter } from '@octafuse/core';
 import { coerceRateLimitInput, rateLimitEquals, serializeApiKeyRateLimit } from '@octafuse/core';
-import { createKey, updateKeyName } from '@octafuse/core/services/key-service';
+import { updateKeyName } from '@octafuse/core/services/key-service';
+import { createAdminMoonlightKey } from './moonlight-key-issuance';
+import { EXTERNAL_USERS_ENABLED_CONFIG_KEY } from './moonlight-key-issuance';
 import {
 	getKeyInfo,
-	getOrCreateUser,
 	replaceKeyMetadata,
 	updateKeyMetadata,
 	updateKeyStatus,
@@ -84,7 +85,7 @@ export async function listAdminKeys(
 }
 
 /**
- * 在已有用户下新建密钥；无 `user_id` 时须提供 `external_system` + `external_user_id` + `email` 以幂等取/建用户。
+ * 在已有用户下新建密钥；通过外部身份对创建用户并签发的入口保持关闭。
  */
 export async function createAdminKey(repos: GatewayRepositories, input: AdminKeyCreateInput, actorId: string): Promise<AdminKeyCreateOutput> {
 	let metaString: string | null | undefined;
@@ -107,38 +108,28 @@ export async function createAdminKey(repos: GatewayRepositories, input: AdminKey
 
 	let userId: string;
 	if (input.user_id && typeof input.user_id === 'string' && input.user_id.trim() !== '') {
+		if (input.external_system != null || input.external_user_id != null) throw badRequest('Choose either user_id or external identity');
 		userId = input.user_id.trim();
 		const u = await repos.users.getById(userId);
 		if (!u) throw badRequest('user not found');
+	} else if (input.external_system && input.external_user_id) {
+		if ((await repos.systemConfig.getConfig(EXTERNAL_USERS_ENABLED_CONFIG_KEY)) !== 'true') {
+			throw badRequest('External identity key issuance is disabled');
+		}
+		const existingUser = await repos.users.getByExternalPair(input.external_system.trim(), input.external_user_id.trim());
+		if (!existingUser) throw badRequest('External user must be provisioned before key issuance');
+		userId = existingUser.id;
 	} else {
-		const extS = input.external_system;
-		const extU = input.external_user_id;
-		if (extS == null || extU == null || String(extS).trim() === '' || String(extU).trim() === '') {
-			throw badRequest('Provide user_id or both external_system and external_user_id');
-		}
-		const emailTrim = String(input.email ?? '').trim();
-		if (!emailTrim) {
-			throw badRequest('email is required when creating a user from external_system and external_user_id');
-		}
-		const u = await getOrCreateUser(repos, {
-			external_system: extS,
-			external_user_id: extU,
-			email: emailTrim,
-			budget_max: 0,
-			budget_period: 'none',
-			budget_base: 0,
-			metadata: null,
-			audit_actor: { type: 'admin', id: actorId, source: 'admin_keys' },
-		});
-		userId = u.id;
+		throw badRequest('Provide an existing user_id or a complete external identity');
 	}
 
-	const result = await createKey(repos, {
-		user_id: userId,
+	const result = await createAdminMoonlightKey(repos, {
+		userId,
+		groupId: input.group_id,
 		name: input.name ?? null,
 		metadata: metaString ?? null,
-		provision_reason: input.reason,
-		actor_id: actorId,
+		reason: input.reason,
+		actorId,
 	});
 
 	return {

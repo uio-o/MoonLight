@@ -30,6 +30,10 @@ export interface GatewayApiKey {
   rate_limit?: { rpm?: number } | null;
   created_at: string;
   updated_at: string;
+  moonlight_enabled?: boolean;
+  moonlight_group_id?: string | null;
+  moonlight_model_access_mode?: 'all' | 'allowlist' | 'denylist';
+  moonlight_model_ids?: string[];
 }
 
 /** `user_audit_logs` 行；全局列表 JOIN `users` 后带 `user_email`。预算周期等扩展在 `change_payload` JSON。 */

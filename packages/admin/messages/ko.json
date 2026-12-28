@@ -818,6 +818,7 @@
 			"removedHelp": "전체 동기화로 삭제가 확인되었습니다. 로컬 참조를 검토하세요.",
 			"references": "리소스, 상위 모델, 게이트웨이 그룹 및 모델",
 			"routes": "게이트웨이 그룹 및 모델",
+			"unmatchedModel": "활성 모델 매핑이 없어 사용할 수 없습니다",
 			"notJoined": "그룹에 속하지 않음",
 			"limited": "최근 15분 내 요청 제한",
 			"circuit": "최근 15분 내 회로 차단",
@@ -2994,6 +2995,9 @@
 		"title": "사용자",
 		"subtitle": "사용자 계정, 이용 한도, 접근 제한을 관리하고 연결된 API 키와 사용 기록을 확인하세요.",
 		"createTitle": "사용자 생성",
+		"initialGroupAccess": "초기 게이트웨이 그룹 권한",
+		"defaultGroupShort": "기본",
+		"disabledGroupShort": "사용 안 함",
 		"detailTitle": "사용자",
 		"userDetail": "사용자 세부 정보",
 		"newUser": "새 사용자",
@@ -3148,6 +3152,7 @@
 		},
 		"externalIdentity": {
 			"title": "외부 ID",
+			"disabledHint": "외부 ID는 기본적으로 비활성화되어 있습니다. 시스템 설정에서 활성화한 뒤 사용할 수 있습니다.",
 			"hint": "이 필드로 사용자를 다른 시스템의 계정(예: 자체 SaaS, OAuth Provider)에 연결합니다. Gateway 내부 전용 사용자는 두 필드를 모두 비워 두세요. 두 필드는 함께 설정하거나 함께 비워야 합니다.",
 			"createHint": "외부 계정을 연결하려면 시스템과 사용자 ID를 모두 입력하세요. 같은 외부 ID로 다시 만들면 기존 사용자를 반환합니다."
 		},
@@ -3170,6 +3175,11 @@
 			"rateLimitTitle": "사용자 속도 제한 안내",
 			"budgetVsWallet": "주기 예산은 구독 주기마다 재설정되며 만료 시 0이 됩니다. 월렛은 충전으로 지급되며 주기 재설정이나 만료 후에도 유지됩니다. 과금은 주기 예산을 먼저 쓰고, 부족분은 월렛에서 차감합니다."
 		},
+		"moonlightGroupAccess": "MoonLight 그룹 액세스 권한",
+		"noGatewayGroups": "사용 가능한 게이트웨이 그룹이 없습니다.",
+		"moonlightGroup": "MoonLight 그룹",
+		"chooseAuthorizedGroup": "승인된 그룹 선택",
+		"groupAccessSaveFailed": "그룹 액세스 권한을 업데이트하지 못했습니다",
 		"detailSections": {
 			"recentRequestLogs": "최근 요청 로그",
 			"userAuditLogs": "사용자 감사 로그",
@@ -3349,6 +3359,8 @@
 		"noMatchingApps": "일치하는 앱이 없습니다"
 	},
 	"keysPage": {
+		"moonlightGroup": "MoonLight 그룹",
+		"chooseAuthorizedGroup": "승인된 그룹 선택",
 		"title": "API 키",
 		"subtitle": "게이트웨이 접근용 사용자 API 키를 생성·관리하고 키 상태와 요청 속도 제한을 설정하세요.",
 		"newKey": "새 Key",
@@ -3463,12 +3475,28 @@
 		},
 		"errors": {
 			"userRequired": "사용자를 선택하거나 사용자 ID를 입력하세요",
+			"groupRequired": "승인된 MoonLight 그룹을 선택하세요",
 			"externalRequired": "외부 시스템과 외부 사용자 ID를 모두 입력하세요",
 			"emailRequired": "사용자 이메일을 입력하세요",
 			"emailInvalid": "올바른 이메일 주소를 입력하세요",
 			"metadata": "메타데이터는 유효한 JSON이어야 합니다",
-			"rpm": "제한은 0 이상의 정수여야 합니다. 비워 두면 제한하지 않습니다"
-		}
+			"rpm": "제한은 0 이상의 정수여야 합니다. 비워 두면 제한하지 않습니다",
+			"accessLoad": "MoonLight 권한을 불러오지 못했습니다",
+			"accessSave": "MoonLight 권한을 저장하지 못했습니다"
+		},
+		"moonlightAccess": "MoonLight 액세스",
+		"unboundGroup": "그룹 미연결",
+		"disabledGroup": "사용 중지됨",
+		"modelAccessMode": "모델 권한",
+		"modelAccessAll": "그룹의 모든 모델",
+		"modelAccessAllowlist": "허용 목록",
+		"modelAccessDenylist": "차단 목록",
+		"modelIds": "모델 ID",
+		"modelIdsHint": "한 줄에 모델 ID 하나",
+		"modelPreview": "그룹 모델 {total}개 · 허용 {allowed}개",
+		"noModels": "사용 가능한 모델이 없습니다",
+		"modelUnavailable": "현재 사용 불가",
+		"unboundHint": "저장하기 전에 권한이 있는 그룹을 선택하세요."
 	},
 	"requestLogs": {
 		"live": {

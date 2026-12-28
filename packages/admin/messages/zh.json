@@ -818,6 +818,7 @@
 			"removedHelp": "完整同步已确认移除，请复核本地引用。",
 			"references": "关联资源、上游模型、网关组与模型",
 			"routes": "网关分组与模型",
+			"unmatchedModel": "缺少启用的模型映射，当前不可用",
 			"notJoined": "未加入分组",
 			"limited": "近 15 分钟出现限流",
 			"circuit": "近 15 分钟触发熔断",
@@ -2994,6 +2995,9 @@
 		"title": "用户",
 		"subtitle": "管理用户账号、额度和访问限制，查看关联密钥与使用记录。",
 		"createTitle": "创建用户",
+		"initialGroupAccess": "初始网关分组授权",
+		"defaultGroupShort": "默认",
+		"disabledGroupShort": "已停用",
 		"detailTitle": "用户",
 		"userDetail": "用户详情",
 		"newUser": "新建用户",
@@ -3148,6 +3152,7 @@
 		},
 		"externalIdentity": {
 			"title": "外部身份",
+			"disabledHint": "外部身份默认关闭。请在系统配置中启用后再使用这些字段。",
 			"hint": "使用这些字段将用户关联到其他系统中的账号（例如你的 SaaS 或 OAuth 提供方）。两个字段都留空表示仅 Gateway 内部用户；若填写则必须成对填写。",
 			"createHint": "关联外部账号时，请同时填写系统与用户 ID。同一组外部身份重复创建会返回已有用户。"
 		},
@@ -3170,6 +3175,11 @@
 			"rateLimitTitle": "用户限流说明",
 			"budgetVsWallet": "周期额度随订阅周期重置，到期清零。永久额度来自加购，不随周期或到期清零。扣费先周期、后永久。"
 		},
+		"moonlightGroupAccess": "MoonLight 分组授权",
+		"noGatewayGroups": "当前没有可用的网关分组。",
+		"moonlightGroup": "MoonLight 分组",
+		"chooseAuthorizedGroup": "选择已授权分组",
+		"groupAccessSaveFailed": "保存分组授权失败",
 		"detailSections": {
 			"recentRequestLogs": "近期请求日志",
 			"userAuditLogs": "用户审计日志",
@@ -3349,6 +3359,8 @@
 		"noMatchingApps": "没有匹配的应用"
 	},
 	"keysPage": {
+		"moonlightGroup": "MoonLight 分组",
+		"chooseAuthorizedGroup": "选择已授权分组",
 		"title": "API 密钥",
 		"subtitle": "创建和管理用户访问网关的 API 密钥，设置密钥状态与请求限流。",
 		"newKey": "新建 Key",
@@ -3463,12 +3475,28 @@
 		},
 		"errors": {
 			"userRequired": "请选择用户或输入用户 ID",
+			"groupRequired": "请选择已授权的 MoonLight 分组",
 			"externalRequired": "请同时填写外部系统与外部用户 ID",
 			"emailRequired": "请填写用户邮箱",
 			"emailInvalid": "请输入有效的邮箱地址",
 			"metadata": "元数据必须是有效的 JSON",
-			"rpm": "限流必须是非负整数，或留空表示不限"
-		}
+			"rpm": "限流必须是非负整数，或留空表示不限",
+			"accessLoad": "无法加载 MoonLight 权限",
+			"accessSave": "无法保存 MoonLight 权限"
+		},
+		"moonlightAccess": "MoonLight 访问权限",
+		"unboundGroup": "未绑定分组",
+		"disabledGroup": "已停用",
+		"modelAccessMode": "模型权限",
+		"modelAccessAll": "允许分组全部模型",
+		"modelAccessAllowlist": "仅允许清单",
+		"modelAccessDenylist": "排除清单",
+		"modelIds": "模型 ID",
+		"modelIdsHint": "每行一个模型 ID",
+		"modelPreview": "组内模型 {total} 个，策略允许 {allowed} 个",
+		"noModels": "无可用模型",
+		"modelUnavailable": "当前不可用",
+		"unboundHint": "保存前请选择已授权分组。"
 	},
 	"requestLogs": {
 		"live": {

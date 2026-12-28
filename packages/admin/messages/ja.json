@@ -818,6 +818,7 @@
 			"removedHelp": "完全同期で削除を確認しました。ローカル参照を確認してください。",
 			"references": "リソース、上流モデル、ゲートウェイグループとモデル",
 			"routes": "ゲートウェイグループとモデル",
+			"unmatchedModel": "有効なモデルマッピングがないため利用できません",
 			"notJoined": "グループ未参加",
 			"limited": "過去15分にレート制限",
 			"circuit": "過去15分に遮断",
@@ -2994,6 +2995,9 @@
 		"title": "ユーザー",
 		"subtitle": "ユーザーアカウント、利用枠、アクセス制限を管理し、関連する API キーと利用履歴を確認します。",
 		"createTitle": "ユーザーを作成",
+		"initialGroupAccess": "初期ゲートウェイグループ権限",
+		"defaultGroupShort": "既定",
+		"disabledGroupShort": "無効",
 		"detailTitle": "ユーザー",
 		"userDetail": "ユーザー詳細",
 		"newUser": "新しいユーザー",
@@ -3148,6 +3152,7 @@
 		},
 		"externalIdentity": {
 			"title": "外部 ID",
+			"disabledHint": "外部 ID は既定で無効です。システム設定で有効にすると使用できます。",
 			"hint": "別システム（自社 SaaS、OAuth Provider など）のアカウントに関連付けるための項目です。Gateway 内部専用ユーザーの場合は両方とも空欄にしてください。入力する場合は両方を設定する必要があります。",
 			"createHint": "外部アカウントを連携する場合はシステムとユーザー ID の両方を入力してください。同じ外部 ID で再作成すると既存のユーザーが返されます。"
 		},
@@ -3170,6 +3175,11 @@
 			"rateLimitTitle": "ユーザーレート制限について",
 			"budgetVsWallet": "周期予算は契約周期でリセットされ、満了時にゼロになります。ウォレットはトップアップ由来で、周期リセットや満了では消えません。課金は周期予算を先に消費し、足りない分をウォレットから引きます。"
 		},
+		"moonlightGroupAccess": "MoonLight グループのアクセス権",
+		"noGatewayGroups": "利用できるゲートウェイグループがありません。",
+		"moonlightGroup": "MoonLight グループ",
+		"chooseAuthorizedGroup": "許可されたグループを選択",
+		"groupAccessSaveFailed": "グループ権限を更新できませんでした",
 		"detailSections": {
 			"recentRequestLogs": "最近のリクエストログ",
 			"userAuditLogs": "ユーザー監査ログ",
@@ -3349,6 +3359,8 @@
 		"noMatchingApps": "該当するアプリはありません"
 	},
 	"keysPage": {
+		"moonlightGroup": "MoonLight グループ",
+		"chooseAuthorizedGroup": "許可されたグループを選択",
 		"title": "API キー",
 		"subtitle": "ユーザーがゲートウェイにアクセスするための API キーを作成・管理し、状態とリクエストのレート制限を設定します。",
 		"newKey": "新しい Key",
@@ -3463,12 +3475,28 @@
 		},
 		"errors": {
 			"userRequired": "ユーザーを選択するか ID を入力してください",
+			"groupRequired": "許可された MoonLight グループを選択してください",
 			"externalRequired": "外部システムと外部ユーザー ID の両方を入力してください",
 			"emailRequired": "メールアドレスを入力してください",
 			"emailInvalid": "有効なメールアドレスを入力してください",
 			"metadata": "有効な JSON を入力してください",
-			"rpm": "限流は 0 以上の整数で入力してください。空欄は無制限です"
-		}
+			"rpm": "限流は 0 以上の整数で入力してください。空欄は無制限です",
+			"accessLoad": "MoonLight 権限を読み込めません",
+			"accessSave": "MoonLight 権限を保存できません"
+		},
+		"moonlightAccess": "MoonLight アクセス",
+		"unboundGroup": "グループ未設定",
+		"disabledGroup": "無効",
+		"modelAccessMode": "モデル権限",
+		"modelAccessAll": "グループの全モデル",
+		"modelAccessAllowlist": "許可リスト",
+		"modelAccessDenylist": "拒否リスト",
+		"modelIds": "モデル ID",
+		"modelIdsHint": "1 行に 1 つのモデル ID",
+		"modelPreview": "グループ内 {total} 件・許可 {allowed} 件",
+		"noModels": "利用可能なモデルがありません",
+		"modelUnavailable": "現在利用できません",
+		"unboundHint": "保存する前に承認済みグループを選択してください。"
 	},
 	"requestLogs": {
 		"live": {

@@ -12,6 +12,7 @@ import { AdminPageTitle } from '@/components/admin-page-title';
  */
 import { AdaptiveFilterGroup } from '@/components/adaptive-filter-group';
 import { useAdminDialog } from '@/components/use-admin-dialog';
+import { useFeedback } from '@/components/feedback';
 import { buildUserCreatePayload } from './user-detail-form';
 import { useTranslations } from 'next-intl';
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
@@ -127,6 +128,7 @@ function SummaryChip({
 }
 
 export default function GatewayUsersPage() {
+  const { notify } = useFeedback();
   const t = useTranslations('users');
   const canWrite = useAdminPagePermissions().includes('users.write');
   const tCommon = useTranslations('common');
@@ -144,6 +146,9 @@ export default function GatewayUsersPage() {
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [isLoading, setIsLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+  const [availableMoonlightGroups, setAvailableMoonlightGroups] = useState<Array<{ id: string; name: string; enabled: boolean; is_default: boolean }>>([]);
+  const [selectedMoonlightGroupIds, setSelectedMoonlightGroupIds] = useState<string[]>([]);
+  const [externalUsersEnabled, setExternalUsersEnabled] = useState(false);
   const [createForm, setCreateForm] = useState({
     email: '',
     external_system: '',
@@ -165,6 +170,19 @@ export default function GatewayUsersPage() {
   const factorsRef = useAdminDialog(Boolean(factorsViewUser), false, () =>
     setFactorsViewUser(null)
   );
+  useEffect(() => {
+    if (!showCreate) return;
+    void fetch('/api/admin/moonlight/user-groups')
+      .then(readApiJson<{ groups: Array<{ id: string; name: string; enabled: boolean; is_default: boolean }>; external_users_enabled: boolean }>)
+      .then(result => {
+        const groups = result.success && Array.isArray(result.data?.groups) ? result.data.groups : [];
+        setAvailableMoonlightGroups(groups);
+        setExternalUsersEnabled(result.success && result.data?.external_users_enabled === true);
+        const defaults = groups.filter(group => group.is_default).map(group => group.id);
+        setSelectedMoonlightGroupIds(defaults.length ? defaults : groups.length === 1 ? [groups[0]!.id] : []);
+      })
+      .catch(() => setAvailableMoonlightGroups([]));
+  }, [showCreate]);
   const requestSequence = useRef(0);
   const { currency: billingCurrency } = useBillingCurrency();
   const { formatDateTime, formatDate, formatTime } = useGatewayDateTime();
@@ -240,6 +258,7 @@ export default function GatewayUsersPage() {
       budget_period: 'none',
       metadata: '',
     });
+    setSelectedMoonlightGroupIds([]);
     setSaveError('');
     setShowCreate(true);
   };
@@ -259,6 +278,7 @@ export default function GatewayUsersPage() {
       let body: Record<string, unknown>;
       try {
         body = buildUserCreatePayload(createForm);
+			body.moonlight_group_ids = selectedMoonlightGroupIds;
       } catch (error) {
         setSaveError(t(`createErrors.${error instanceof Error ? error.message : 'invalid'}`));
         return;
@@ -755,6 +775,15 @@ export default function GatewayUsersPage() {
                 </div>
               )}
               <p className="text-sm text-gray-600">{t('help.createUser')}</p>
+              {availableMoonlightGroups.length > 0 && <fieldset className="rounded-lg border border-gray-200 p-3">
+                <legend className="px-1 text-sm font-medium text-gray-800">{t('initialGroupAccess')}</legend>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {availableMoonlightGroups.map(group => <label key={group.id} className="flex min-w-0 items-center gap-2 text-sm text-gray-700">
+                    <input type="checkbox" checked={selectedMoonlightGroupIds.includes(group.id)} onChange={event => setSelectedMoonlightGroupIds(current => event.target.checked ? [...current, group.id] : current.filter(id => id !== group.id))} />
+                    <span className="truncate">{group.name}{group.is_default ? ` · ${t('defaultGroupShort')}` : ''}{group.enabled ? '' : ` · ${t('disabledGroupShort')}`}</span>
+                  </label>)}
+                </div>
+              </fieldset>}
               <div>
                 <label
                   htmlFor="create-user-email"
@@ -894,7 +923,7 @@ export default function GatewayUsersPage() {
                     {tCommon('optional')}
                   </span>
                 </summary>
-                <p className="mt-1 text-xs text-gray-500">{t('externalIdentity.createHint')}</p>
+                <p className="mt-1 text-xs text-gray-500">{externalUsersEnabled ? t('externalIdentity.createHint') : t('externalIdentity.disabledHint')}</p>
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label
@@ -909,6 +938,7 @@ export default function GatewayUsersPage() {
                     <input
                       id="create-user-external_system"
                       type="text"
+                      disabled={!externalUsersEnabled}
                       value={createForm.external_system}
                       onChange={(e) =>
                         setCreateForm({
@@ -933,6 +963,7 @@ export default function GatewayUsersPage() {
                     <input
                       id="create-user-external_user_id"
                       type="text"
+                      disabled={!externalUsersEnabled}
                       value={createForm.external_user_id}
                       onChange={(e) =>
                         setCreateForm({

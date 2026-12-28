@@ -37,7 +37,7 @@ import {
 import { EMPTY_USAGE, type ProxyResult } from './proxy';
 import { resolveMoonlightRouteSurface } from './moonlight-route-surface';
 import { sanitizeRewrappedHeaders } from './egress/response-headers';
-import type { FailoverDispatchOptions } from './failover-dispatch';
+import { createMoonlightDispatchAuthorizationGate, MoonlightDispatchAuthorizationRevokedError, type FailoverDispatchOptions } from './failover-dispatch';
 import { getClientAbortPolicy } from '@octafuse/core/lib/client-abort-policy';
 import { RequestTimingCollector } from './request-timing';
 import { requestParameterSourcesForLog } from './request-log-shared';
@@ -262,6 +262,15 @@ export async function runProxyPipeline<TBody>(
 			code: moonlight.code,
 			message: moonlight.message,
 		});
+		const client = repos.client;
+		if (client.driver === 'postgres') {
+			const requestLogId = allocateRequestLogId();
+			await client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
+				(id, user_id, api_key_id, model_id, model_name, request_protocol, request_operation, status, error_message, created_at)
+				VALUES (${requestLogId}, ${apiKey.userId}, ${apiKey.keyId}, ${rawModelId}, ${rawModelId}, ${spec.requestProtocol}, ${spec.requestOperation}, 'error', ${moonlight.message + ' [' + moonlight.code + ']'}, ${new Date().toISOString()})`;
+			const response = moonlight.status === 400 ? await formatMoonlightTextError(error, spec.requestProtocol) : error;
+			return withGatewayRequestIdHeader(response, requestLogId);
+		}
 		return moonlight.status === 400 ? formatMoonlightTextError(error, spec.requestProtocol) : error;
 	}
 	const moonlightResolved = moonlight.kind === 'resolved' ? moonlight : null;
@@ -363,7 +372,7 @@ export async function runProxyPipeline<TBody>(
 
 	const requestLogId = allocateRequestLogId();
 	const streamTimeouts = resolveStreamTimeouts(c.env);
-	const failoverOptions = {
+	const failoverOptions: FailoverDispatchOptions = {
 		...(await buildProxyFailoverOptions({
 			repos,
 			apiKey,
@@ -384,16 +393,21 @@ export async function runProxyPipeline<TBody>(
 		idleTimeoutMs: streamTimeouts.idleTimeoutMs,
 		headersTimeoutMs: streamTimeouts.headersTimeoutMs,
 		clientAbortPolicy: await getClientAbortPolicy(repos),
+		...(moonlightResolved ? { beforeDispatch: createMoonlightDispatchAuthorizationGate(repos.client, {
+			keyId: apiKey.keyId, userId: apiKey.userId, groupId: moonlightResolved.groupId, modelId: baseModelId,
+		}) } : {}),
 	};
 	timing.markGatewayComplete();
-	const proxyResult = await spec.dispatch({
-		repos,
-		routes,
-		body,
-		requestSignal: c.req.raw.signal,
-		options: failoverOptions,
-		context: c,
-	});
+	let proxyResult: ProxyResult;
+	try {
+		proxyResult = await spec.dispatch({ repos, routes, body, requestSignal: c.req.raw.signal, options: failoverOptions, context: c });
+	} catch (error) {
+		if (!(error instanceof MoonlightDispatchAuthorizationRevokedError) || repos.client.driver !== 'postgres') throw error;
+		await repos.client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
+			(id, user_id, api_key_id, model_id, model_name, request_protocol, request_operation, status, error_message, created_at)
+			VALUES (${requestLogId}, ${apiKey.userId}, ${apiKey.keyId}, ${rawModelId}, ${rawModelId}, ${spec.requestProtocol}, ${spec.requestOperation}, 'error', 'Model not allowed for this key [gateway.scope_denied]', ${new Date().toISOString()})`;
+		return withGatewayRequestIdHeader(gatewayErrorJson(c, { status: 403, code: GatewayErrorCode.scopeDenied, message: 'Model not allowed for this key' }), requestLogId);
+	}
 	if (proxyResult.stickyMutationPromise) {
 		scheduleBackgroundWork(c, proxyResult.stickyMutationPromise);
 	}

@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { InsertUserBudgetAuditLogParams } from '../db/user-budget-audit-params';
 import type { InsertKeyParams } from '../db/api-keys-types';
+import type { InsertUserParams } from '../db/users-types';
 import type { InsertRequestLogParams } from '../db/request-logs-types';
 import type { GrantWalletCreditParams, GrantWalletCreditResult } from '../db/wallet-credit';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../db/mysql/critical-writes.impl';
 import {
 	createApiKeyWithAuditPg,
+	createAdminUserWithGroupsPg,
 	getSystemConfigValuePg,
 	getUserBudgetSnapshotPg,
 	grantWalletCreditWithAuditTxPg,
@@ -86,6 +88,7 @@ export async function createApiKeyWithAudit(
 	params: {
 		insert: InsertKeyParams;
 		audit: InsertUserBudgetAuditLogParams;
+		moonlightGroupId?: string;
 	}
 ): Promise<void> {
 	const client = resolveDatabaseClient(storage);
@@ -98,6 +101,15 @@ export async function createApiKeyWithAudit(
 		return;
 	}
 	await createApiKeyWithAuditPg(client, params);
+}
+
+export async function createAdminUserWithGroups(
+	storage: StorageRef,
+	params: { insert: InsertUserParams; groupIds: string[]; actorId: string; auditId: string }
+): Promise<void> {
+	const client = resolveDatabaseClient(storage);
+	if (client.driver !== 'postgres') throw new Error('MoonLight user authorization requires PostgreSQL');
+	await createAdminUserWithGroupsPg(client, params);
 }
 
 /**

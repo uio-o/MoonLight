@@ -19,7 +19,11 @@ OAuth 访问令牌（`oat_`）仅用于 [MCP 入口](../architecture/mcp-gateway
 
 ## 模型 ID 与路由组（route group）
 
-网关按 `models` 表中的 **模型 ID** 解析路由；客户端通过请求里的 **`model` 字符串**（或 Gemini 路径中的模型段）选择 **计费/供应商通道**（`model_routes.route_group`，如 `default`、`free`）。
+MoonLight 密钥以绑定组和当前授权为准。客户端使用 `GET /v1/models` 返回的完整调用名，合法名称可以含冒号。`route_groups` 只能缩小范围，追加组后缀无法切换授权组。白名单里全部模型失效时，列表为空。撤权或删组后需管理员显式重绑。
+
+Chat、Responses、Messages 在策略拒绝时返回 403，可按响应头 `x-octafuse-request-id` 查找 `gateway.scope_denied`。目录未匹配可能返回 404 且没有请求日志。两种拒绝均在上游调用前结束，费用为零。文本和图片请求在实际转发前复核密钥、用户、授权、启用组和模型策略。撤权先提交时旧粘性记录失效，已发出的请求可以完成。
+
+以下 `baseId:group` 规则适用于原有 OctaFuse 路由。网关按 `models` 表中的 **模型 ID** 解析路由；客户端通过请求里的 **`model` 字符串**（或 Gemini 路径中的模型段）选择 **计费/供应商通道**（`model_routes.route_group`，如 `default`、`free`）。
 
 ### 1. `baseId` 或 `baseId:group`
 

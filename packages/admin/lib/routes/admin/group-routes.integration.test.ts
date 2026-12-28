@@ -300,8 +300,10 @@ test(
 				get(target, property, receiver) {
 					if (property !== "begin")
 						return Reflect.get(target, property, receiver);
-					return (options: string, read: (tx: TransactionSql) => unknown) =>
-						target.begin(options, (tx) =>
+					return (options: string | ((tx: TransactionSql) => unknown), read?: (tx: TransactionSql) => unknown) => {
+						if (typeof options === 'function') return target.begin(options);
+						if (!read) throw new Error('Reader transaction callback is required');
+						return target.begin(options, (tx) =>
 							read(
 								new Proxy(tx, {
 									apply(transaction, self, args) {
@@ -320,6 +322,7 @@ test(
 								})
 							)
 						);
+					};
 				},
 			}),
 		};

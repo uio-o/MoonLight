@@ -79,6 +79,7 @@ import { sanitizeRewrappedHeaders } from '../../services/egress/response-headers
 import { gatewayErrorJson, gatewayNestedErrorResponse, withGatewayRequestIdHeader } from '../../services/gateway-error-response';
 import { RequestTimingCollector } from '../../services/request-timing';
 import { scheduleBackgroundWork } from '../../runtime/schedule-background-work';
+import { createMoonlightDispatchAuthorizationGate, MoonlightDispatchAuthorizationRevokedError } from '../../services/failover-dispatch';
 
 type ImagesEnv = Env & { Variables: { apiKey: ApiKeyContext } };
 type ImagesContext = Context<ImagesEnv>;
@@ -100,6 +101,7 @@ async function resolveOpenAiImageRoutes(
 			moonlight?: boolean;
 			model: ModelRow;
 			baseModelId: string;
+			moonlightGroupId?: string;
 			effectiveRouteGroup: string;
 			routes: RouteResult[];
 			poolStrategy: string | null;
@@ -129,6 +131,7 @@ async function resolveOpenAiImageRoutes(
 			moonlight: true,
 			model: moonlight.model,
 			baseModelId: moonlight.baseModelId,
+			moonlightGroupId: moonlight.groupId,
 			effectiveRouteGroup: moonlight.effectiveRouteGroup,
 			...moonlight.loaded,
 		};
@@ -1377,16 +1380,25 @@ imageRoutes.post('/generations', async (c) => {
 		`[Gateway Images] generations baseModelId=${baseModelId} keyId=${apiKey.keyId} n=${common.n}`
 	);
 
-	const proxyResult = await proxyImageGenerations(
-		repos,
-		routes,
-		upstreamBodyWithExtras,
-		c.req.raw.signal,
-		{
-			...failoverOptions,
-			upstreamTimeoutMs: resolveImageTimeoutMs(c.env),
-		}
-	);
+	let proxyResult: ProxyResult;
+	try {
+		proxyResult = await proxyImageGenerations(
+			repos, routes, upstreamBodyWithExtras, c.req.raw.signal, {
+				...failoverOptions,
+				...(routed.moonlight && routed.moonlightGroupId ? { beforeDispatch: createMoonlightDispatchAuthorizationGate(repos.client, {
+					keyId: apiKey.keyId, userId: apiKey.userId, groupId: routed.moonlightGroupId, modelId: baseModelId,
+				}) } : {}),
+				upstreamTimeoutMs: resolveImageTimeoutMs(c.env),
+			}
+		);
+	} catch (error) {
+		if (!(error instanceof MoonlightDispatchAuthorizationRevokedError) || repos.client.driver !== 'postgres') throw error;
+		const requestLogId = crypto.randomUUID();
+		await repos.client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
+			(id, user_id, api_key_id, model_id, model_name, request_protocol, request_operation, status, error_message, charged_cost, created_at)
+			VALUES (${requestLogId}, ${apiKey.userId}, ${apiKey.keyId}, ${baseModelId}, ${modelNameForLog}, 'openai', 'images.generations', 'error', 'Model not allowed for this key [gateway.scope_denied]', 0, ${new Date().toISOString()})`;
+		return withGatewayRequestIdHeader(gatewayErrorJson(c, { status: 403, code: GatewayErrorCode.scopeDenied, message: 'Model not allowed for this key' }), requestLogId);
+	}
 
 	return finalizeImageResponse({
 		moonlight: routed.moonlight,
@@ -1575,10 +1587,23 @@ imageRoutes.post('/edits', async (c) => {
 		`[Gateway Images] edits baseModelId=${baseModelId} keyId=${apiKey.keyId} mode=${edit.payloadMode ?? 'multipart'} refs=${referenceCount}`
 	);
 
-	const proxyResult = await proxyImageEdits(repos, routes, edit, c.req.raw.signal, {
-		...failoverOptions,
-		upstreamTimeoutMs: resolveImageTimeoutMs(c.env),
-	});
+	let proxyResult: ProxyResult;
+	try {
+		proxyResult = await proxyImageEdits(repos, routes, edit, c.req.raw.signal, {
+			...failoverOptions,
+			...(routed.moonlight && routed.moonlightGroupId ? { beforeDispatch: createMoonlightDispatchAuthorizationGate(repos.client, {
+				keyId: apiKey.keyId, userId: apiKey.userId, groupId: routed.moonlightGroupId, modelId: baseModelId,
+			}) } : {}),
+			upstreamTimeoutMs: resolveImageTimeoutMs(c.env),
+		});
+	} catch (error) {
+		if (!(error instanceof MoonlightDispatchAuthorizationRevokedError) || repos.client.driver !== 'postgres') throw error;
+		const requestLogId = crypto.randomUUID();
+		await repos.client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
+			(id, user_id, api_key_id, model_id, model_name, request_protocol, request_operation, status, error_message, charged_cost, created_at)
+			VALUES (${requestLogId}, ${apiKey.userId}, ${apiKey.keyId}, ${baseModelId}, ${modelNameForLog}, 'openai', 'images.edits', 'error', 'Model not allowed for this key [gateway.scope_denied]', 0, ${new Date().toISOString()})`;
+		return withGatewayRequestIdHeader(gatewayErrorJson(c, { status: 403, code: GatewayErrorCode.scopeDenied, message: 'Model not allowed for this key' }), requestLogId);
+	}
 
 	return finalizeImageResponse({
 		moonlight: routed.moonlight,

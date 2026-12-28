@@ -820,6 +820,7 @@
 			"removedHelp": "A complete sync confirmed removal. Review local references.",
 			"references": "Resource, upstream model, gateway group and model",
 			"routes": "Gateway groups and models",
+			"unmatchedModel": "Unavailable until an active model mapping is added",
 			"notJoined": "Not in group",
 			"limited": "Rate limited in the last 15 min",
 			"circuit": "Circuit opened in the last 15 min",
@@ -2996,6 +2997,9 @@
 		"title": "Users",
 		"subtitle": "Manage user accounts, allowances and access limits, and review their API keys and usage history.",
 		"createTitle": "Create user",
+		"initialGroupAccess": "Initial gateway group access",
+		"defaultGroupShort": "default",
+		"disabledGroupShort": "disabled",
 		"detailTitle": "User",
 		"userDetail": "User Detail",
 		"newUser": "New user",
@@ -3150,6 +3154,7 @@
 		},
 		"externalIdentity": {
 			"title": "External identity",
+			"disabledHint": "External identities are disabled by default. Enable them in system configuration to use these fields.",
 			"hint": "Use these fields to link this user to an account in another system (e.g. your own SaaS, an OAuth provider). Leave both empty for an internal Gateway-only user. Both fields must be set together or both left blank.",
 			"createHint": "To link an external account, enter both the system and user ID. Reusing the same identity returns the existing user."
 		},
@@ -3172,6 +3177,11 @@
 			"rateLimitTitle": "About user rate limit",
 			"budgetVsWallet": "Budget resets with the subscription cycle and is cleared on expiry. Wallet comes from top-ups and stays after cycle reset or expiry. Charges consume Budget first, then Wallet."
 		},
+		"moonlightGroupAccess": "MoonLight group access",
+		"noGatewayGroups": "No gateway groups are available.",
+		"moonlightGroup": "MoonLight group",
+		"chooseAuthorizedGroup": "Choose an authorized group",
+		"groupAccessSaveFailed": "Failed to update group access",
 		"detailSections": {
 			"recentRequestLogs": "Recent request logs",
 			"userAuditLogs": "User audit logs",
@@ -3351,6 +3361,8 @@
 		"noMatchingApps": "No matching apps"
 	},
 	"keysPage": {
+		"moonlightGroup": "MoonLight group",
+		"chooseAuthorizedGroup": "Choose an authorized group",
 		"title": "API Keys",
 		"subtitle": "Create and manage user API keys for gateway access, including key status and request rate limits.",
 		"newKey": "New Key",
@@ -3465,12 +3477,28 @@
 		},
 		"errors": {
 			"userRequired": "Select a user or enter a user ID",
+			"groupRequired": "Select an authorized MoonLight group",
 			"externalRequired": "Enter both the external system and external user ID",
 			"emailRequired": "Enter the user email",
 			"emailInvalid": "Enter a valid email address",
 			"metadata": "Metadata must be valid JSON",
-			"rpm": "Rate limit must be a non-negative integer, or blank for unlimited"
-		}
+			"rpm": "Rate limit must be a non-negative integer, or blank for unlimited",
+			"accessLoad": "Could not load MoonLight access",
+			"accessSave": "Could not save MoonLight access"
+		},
+		"moonlightAccess": "MoonLight access",
+		"unboundGroup": "Unbound group",
+		"disabledGroup": "disabled",
+		"modelAccessMode": "Model access",
+		"modelAccessAll": "All group models",
+		"modelAccessAllowlist": "Allowlist",
+		"modelAccessDenylist": "Denylist",
+		"modelIds": "Model IDs",
+		"modelIdsHint": "One model ID per line",
+		"modelPreview": "Group models: {total} · Allowed: {allowed}",
+		"noModels": "No available models",
+		"modelUnavailable": "Currently unavailable",
+		"unboundHint": "Select an authorized group before saving."
 	},
 	"requestLogs": {
 		"live": {

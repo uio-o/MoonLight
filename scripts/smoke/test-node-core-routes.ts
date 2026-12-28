@@ -6,11 +6,11 @@ import { pathToFileURL } from 'node:url';
  * - Proxy：`GET /health`、`GET /v1/models`（可选 API key）
  * - Admin（可选）：`GET /api/admin/config`、`GET /dashboard`（HTML 壳）
  * - 关键写路径（Admin 存在时）：
- *   ① `POST /api/admin/keys` 创建临时冒烟 key → 验证创建成功
+ *   ① 为临时内部用户授权冒烟组，通过 `POST /api/admin/keys` 签发首把密钥
  *   ② `GET /api/admin/budget-audit-logs` 校验 `key_created` 审计
  *   ③ `GET /api/admin/keys` 确认列表 `data` 数组
  *   ④ `POST /api/admin/users/:id/keys` 第二把 key；`GET .../keys` 确认 ≥2
- *   ⑤ `DELETE /api/admin/users/:id` 级联清理（失败则回退逐个删 key）
+ *   ⑤ `DELETE /api/admin/users/:id` 级联清理临时用户和密钥
  *
  * 环境变量：
  * - GATEWAY_BASE_URL — Proxy 根 URL，默认 http://127.0.0.1:8787
@@ -75,9 +75,59 @@ async function assertOk(res: Response, label: string): Promise<void> {
  * 测试关键写路径：通过 Admin API 创建 key → 审计 → 列表确认 → 同用户第二 key → 删用户清理。
  */
 async function smokeWritePaths(adminBase: string, masterKey: string, tag: string): Promise<void> {
-	const smokeExt = `smoke-${Date.now()}`;
-	const smokeEmail = `${smokeExt}@smoke.local`;
+	const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${masterKey}` };
+	const groupUrl = `${adminBase}/api/admin/moonlight/groups`;
+	const groupName = 'gateway-smoke';
+	async function findGroup() {
+		const groups = await fetch(groupUrl, { headers });
+		await assertOk(groups, 'GET /api/admin/moonlight/groups');
+		const { data } = await groups.json() as { data: Array<{ id: string; name: string }> };
+		return data.find(group => group.name === groupName)?.id;
+	}
+	let groupId = await findGroup();
+	if (!groupId) {
+		const group = await fetch(groupUrl, { method: 'POST', headers, body: JSON.stringify({ name: groupName }) });
+		if (group.status === 409) {
+			groupId = await findGroup();
+		} else {
+			await assertOk(group, 'POST /api/admin/moonlight/groups');
+			groupId = (await group.json() as { data: { id: string } }).data.id;
+		}
+	}
+	if (!groupId) throw new Error('Missing gateway-smoke group');
 
+	const email = `smoke-${crypto.randomUUID()}@smoke.local`;
+	const userUrl = `${adminBase}/api/admin/users`;
+	const user = await fetch(userUrl, {
+		method: 'POST', headers,
+		body: JSON.stringify({ email, moonlight_group_ids: [groupId] }),
+	});
+	await assertOk(user, 'POST /api/admin/users');
+	const userId = (await user.json() as { data: { id: string } }).data.id;
+	if (!userId) throw new Error('POST /api/admin/users: missing user ID');
+	try {
+		await smokeUserKeys(adminBase, masterKey, tag, userId, email, groupId);
+	} finally {
+		const cleanup = await fetch(`${userUrl}/${encodeURIComponent(userId)}`, { method: 'DELETE', headers });
+		if (!cleanup.ok && !STRICT) {
+			console.warn('%s [write] DELETE user warn: %s — 回退删除临时密钥', tag, cleanup.status);
+			const keys = await fetch(`${userUrl}/${encodeURIComponent(userId)}/keys`, { headers });
+			await assertOk(keys, 'GET /api/admin/users/:id/keys');
+			const { data } = await keys.json() as { data: Array<{ id: string }> };
+			for (const key of data) {
+				const res = await fetch(`${adminBase}/api/admin/keys/${encodeURIComponent(key.id)}`, { method: 'DELETE', headers });
+				await assertOk(res, 'DELETE /api/admin/keys/:id');
+			}
+		} else {
+			await assertOk(cleanup, 'DELETE /api/admin/users/:id');
+			console.log('%s [write] DELETE user ok (cascade keys)', tag);
+		}
+	}
+}
+
+async function smokeUserKeys(
+	adminBase: string, masterKey: string, tag: string, userId: string, smokeEmail: string, groupId: string
+): Promise<void> {
 	console.log('%s [write] POST /api/admin/keys (createApiKeyWithAudit)', tag);
 	const createRes = await fetch(`${adminBase}/api/admin/keys`, {
 		method: 'POST',
@@ -86,9 +136,8 @@ async function smokeWritePaths(adminBase: string, masterKey: string, tag: string
 			Authorization: `Bearer ${masterKey}`,
 		},
 		body: JSON.stringify({
-			external_system: 'gateway-smoke',
-			external_user_id: smokeExt,
-			email: smokeEmail,
+			user_id: userId,
+			group_id: groupId,
 			reason: 'node gateway smoke',
 		}),
 	});
@@ -99,11 +148,8 @@ async function smokeWritePaths(adminBase: string, masterKey: string, tag: string
 	};
 	const keyId = created.data?.key_id ?? created.data?.id;
 	const keyValue = created.data?.key;
-	const userId = created.data?.user_id;
-	if (!keyId || !keyValue || !userId) {
-		throw new Error(
-			`POST /api/admin/keys: 响应缺少 data.key_id / data.key / data.user_id，实际：${JSON.stringify(created).slice(0, 400)}`
-		);
+	if (!keyId || !keyValue || created.data?.user_id !== userId) {
+		throw new Error('POST /api/admin/keys: missing key or unexpected owner');
 	}
 	console.log('%s [write] POST /api/admin/keys ok (key_id=%s user_id=%s)', tag, keyId, userId);
 
@@ -262,30 +308,6 @@ async function smokeWritePaths(adminBase: string, masterKey: string, tag: string
 	});
 	await assertOk(mcpDelete, 'DELETE /api/admin/mcp-servers/:id');
 	console.log('%s [write] mcp server create/list/pricing/initialize ok', tag);
-
-	// 删除临时用户（级联删除其 api_keys；验证多 key 清理路径）
-	console.log('%s [write] DELETE /api/admin/users/%s (cleanup cascade)', tag, userId);
-	const delUserRes = await fetch(`${adminBase}/api/admin/users/${encodeURIComponent(userId)}`, {
-		method: 'DELETE',
-		headers: { Authorization: `Bearer ${masterKey}` },
-	});
-	if (STRICT) await assertOk(delUserRes, 'DELETE /api/admin/users/:id');
-	if (!delUserRes.ok) {
-		console.warn('%s [write] DELETE user warn: %s — 回退删除 key', tag, delUserRes.status);
-		const deleteRes = await fetch(`${adminBase}/api/admin/keys/${keyId}`, {
-			method: 'DELETE',
-			headers: { Authorization: `Bearer ${masterKey}` },
-		});
-		if (!deleteRes.ok) {
-			console.warn('%s [write] DELETE key warn: %s', tag, deleteRes.status);
-		}
-		await fetch(`${adminBase}/api/admin/keys/${key2Id}`, {
-			method: 'DELETE',
-			headers: { Authorization: `Bearer ${masterKey}` },
-		}).catch(() => undefined);
-	} else {
-		console.log('%s [write] DELETE user ok (cascade keys)', tag);
-	}
 }
 
 export async function runNodeGatewaySmoke(): Promise<void> {

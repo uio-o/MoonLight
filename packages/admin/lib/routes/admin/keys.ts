@@ -43,7 +43,7 @@ adminKeysRoutes.get('/', async (c) => {
 	}
 });
 
-/** 创建：须 `user_id`，或同时 `external_system` + `external_user_id` + `email`（新建用户时邮箱必填）。 */
+/** 创建：须关联已有 user_id；外部身份直接创建并签发入口保持关闭。 */
 adminKeysRoutes.post('/', async (c) => {
 	let body: AdminKeyCreateInput;
 	try {
