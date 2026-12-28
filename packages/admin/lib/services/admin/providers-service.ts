@@ -253,6 +253,12 @@ export async function updateProviderService(
 	});
 }
 
+function isSupplierWalletReference(error: unknown): boolean {
+	if (!error || typeof error !== 'object') return false;
+	const pg = error as { code?: unknown; constraint_name?: unknown; constraint?: unknown };
+	return pg.code === '23503' && (pg.constraint_name ?? pg.constraint) === 'moonlight_supplier_wallets_account_id_fkey';
+}
+
 /**
  * 删除供应商；不存在抛 `notFound`。
  * `model_routes.provider_id` 无 ON DELETE CASCADE，若仍有路由引用则抛 `conflict`（避免 D1/PG 外键失败变 500）。
@@ -269,10 +275,7 @@ export async function deleteProviderService(repos: GatewayRepositories, id: stri
 		const changes = await repos.providers.deleteProviderById(id);
 		if (!changes) throw notFound('Provider not found');
 	} catch (error) {
-		// MoonLight supplier wallets retain accounting history through a RESTRICT relationship.
-		// Keep the provider (and therefore its wallets and ledger) when that relationship is present.
-		const cause = (error as { cause?: { code?: string } }).cause;
-		if ((error as { code?: string }).code === '23503' || cause?.code === '23503') {
+		if (isSupplierWalletReference(error) || (error instanceof Error && isSupplierWalletReference(error.cause))) {
 			throw conflict(
 				'Cannot delete provider: MoonLight supplier wallet history must be retained. Disable the provider instead.'
 			);

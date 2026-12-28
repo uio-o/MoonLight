@@ -618,7 +618,7 @@ Kettu 内置浏览器使用本轮 Admin 构建和隔离 PostgreSQL，通过临�
 
 ## M7 候选终验（2026-12-28）
 
-`kettu/moonlight-m7-2` 与原候选 `kettu/m7-install-upgrade-recovery` 共用基线 `c2a4c0c8`。原候选有四份已跟踪文件改动，另有一份恢复脚本。对照原树核验 Git 对象，供应商删除服务、集成测试和恢复脚本的内容分别匹配 `37c07dd4`、`9dec4278` 和 `441f0966`。两份验收文档记录了新构建的页面实测和容器验收结果。本轮在独立工作树重新构建 Core、Proxy 与 Admin，使用 Node.js 24.24.0、PostgreSQL 16.16、Playwright Chromium 161.0.8219.4。测试库和页面库分别从空库执行 51 项迁移。
+`kettu/moonlight-m7-2` 与原候选 `kettu/m7-install-upgrade-recovery` 共用基线 `c2a4c0c8`。审查修订后以新的 Admin standalone 和隔离页面库复跑 A01、A17。[浏览器断言摘录](M7-BROWSER.md)保留两种屏宽的输出及管理端写入记录。本轮在独立工作树重新构建 Core、Proxy 与 Admin，使用 Node.js 24.24.0、PostgreSQL 16.16、Playwright Chromium 161.0.8219.4。测试库和页面库分别从空库执行 51 项迁移。
 
 ### A01 供应商页面
 
@@ -636,15 +636,24 @@ Kettu 内置浏览器使用本轮 Admin 构建和隔离 PostgreSQL，通过临�
 
 ### 恢复、回归与部署边界
 
-原候选在恢复库启动正式服务，登录返回 200，供应商、密钥、用户分别为 100、8、3 条。恢复密钥请求代理返回 200，模拟上游调用、恢复库请求日志、结算和用量流水各增加一条，钱包相应扣减。原树临时记录包括 `.m7/final-a16-service.log` 和 `.m7/m7-round2-*.log`（Proxy 79 项、Admin 14 项及 SDK/HTTP 联调）。
+在仓库根目录准备 Node.js 24、可建库的专用回环 PostgreSQL、同版本 pg_dump 与 pg_restore。将 MOONLIGHT_TEST_DATABASE_URL 设为该实例带显式用户的连接串，先构建正式服务。脚本自动分配回环端口、生成临时身份，结束时关闭进程并清理两个测试库。
 
-本轮使用具备建库权限的回环测试实例、PostgreSQL 16 客户端和 `MOONLIGHT_TEST_DATABASE_URL`，运行 `npx tsx scripts/smoke/test-moonlight-recovery.ts`。0049 升至 0051 核对 43 个关系，迁移重试、异库恢复、恢复后重试和追加记账后的源库隔离分别核对 46 个关系。恢复库追加记账后累计 3 笔、扣费 2.40，供应商余额 99.40。
+```bash
+npm run build -w @octafuse/core
+npm run build -w @octafuse/proxy
+npm run build:docker -w @octafuse/admin
+cp -R packages/admin/public packages/admin/.next/standalone/packages/admin/
+cp -R packages/admin/.next/static packages/admin/.next/standalone/packages/admin/.next/
+npx tsx scripts/smoke/test-moonlight-recovery.ts
+```
 
-设置 `OCTAFUSE_WEBSITE_ROOT` 和独立测试库后，`npm run test:unit` 通过 2,820 项，零跳过。另跑目录与同步 56 项、供应商与分组路由 12 项均通过，包括删除含钱包历史的供应商返回 409 且保留流水。`npm run typecheck`、`npm run verify:proxy-bundle`、`npm run test:docs` 和 `git diff --check` 通过。浏览器日志与截图仅作本地临时证据。
+[恢复脚本](../scripts/smoke/test-moonlight-recovery.ts)从 0049 升至 0051 核对 43 个关系，迁移重试、异库恢复、恢复后重试和源库隔离分别核对 46 个关系。恢复库启动 Admin standalone 和[正式 Proxy 的回环 HTTP 入口](../scripts/smoke/moonlight-recovery-proxy.mjs)。Admin 登录与组路由回读均返回 200，模型和资源匹配。恢复密钥请求 /v1/chat/completions 返回 200，模拟上游核对资源凭据和映射模型，收到一次请求。按同一请求 ID 联查成功日志、结算和供应商用量，用户扣费 0.80、上游成本 0.30。累计 3 笔、扣费 2.40，供应商余额 99.40。
+
+设置 `OCTAFUSE_WEBSITE_ROOT` 和独立测试库后，`npm run test:unit` 通过 2,821 项，零跳过。供应商与分组路由 13 项通过。充值与用量共用同一计费单位，删除返回 409 后余额为 99，按流水 ID 核对充值 100 和用量 −1。其余外键与唯一约束错误原样抛出。`npm run typecheck`、`npm run verify:proxy-bundle`、`npm run test:docs` 和 `git diff --check` 通过。原始日志与截图仅保留在本地。
 
 ### I1 默认部署与容器验收
 
-本地使用 Node 进程联测。GitHub Actions 在 [PR #12 的 Docker Compose Smoke 运行](https://github.com/uio-o/MoonLight/actions/runs/52370965027)中完成容器验收。两个作业均检出合并预览 `f328d3a0`，其文件树与候选 `f94fd485` 一致。
+以下为修订前候选的 CI 记录。GitHub Actions 在 [PR #12 的 Docker Compose Smoke 运行](https://github.com/uio-o/MoonLight/actions/runs/52370965027)中完成容器验收。两个作业均检出合并预览 `f328d3a0`，其文件树与候选 `f94fd485` 一致。
 
 `typecheck-admin` 通过依赖审计、类型检查、单元测试与关键写入契约、管理端静态检查、Core 和 Proxy 构建及代理产物校验。该作业跳过的 14 项数据库集成测试已在本地隔离 PostgreSQL 全量回归中通过。
 

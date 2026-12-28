@@ -1,6 +1,9 @@
 /** A16. Run on a dedicated loopback PostgreSQL instance with CREATEDB and pg_dump/pg_restore on PATH. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,7 +19,7 @@ const options = { max: 1, connection: { search_path: 'octafuse_gateway,public', 
 const cutoff = '0049_moonlight_group_route_editor.sql';
 
 // Synthetic M5 history. No network requests or credentials from an existing instance.
-async function seed(sql: postgres.Sql) {
+async function seed(sql: postgres.Sql, upstream: string) {
 	await sql.begin(async (tx) => {
 		await tx`INSERT INTO users (id,email,budget_max,wallet_granted,wallet_spent)
 			VALUES ('buyer','buyer@example.test',0,25,0.8)`;
@@ -25,7 +28,8 @@ async function seed(sql: postgres.Sql) {
 		await tx`INSERT INTO moonlight_user_group_authorizations (user_id,gateway_group_id) VALUES ('buyer','g')`;
 		await tx`INSERT INTO api_keys (id,key,user_id,moonlight_enabled,moonlight_group_id,moonlight_model_access_mode,moonlight_model_ids)
 			VALUES ('client',${randomUUID()},'buyer',true,'g','allowlist','["m"]')`;
-		await tx`INSERT INTO providers (id,name,endpoints) VALUES ('site','Fixture','{"openai":{"base":"http://localhost:28882/v1"}}')`;
+		const endpoints = JSON.stringify({ openai: { base: upstream + '/v1' } });
+		await tx`INSERT INTO providers (id,name,endpoints) VALUES ('site','Fixture',${endpoints})`;
 		await tx`INSERT INTO moonlight_supplier_accounts (id,provider_id,name,account_kind) VALUES ('acct','site','Account','custom')`;
 		await tx`INSERT INTO moonlight_upstream_groups (id,supplier_account_id,external_id,name) VALUES ('up','acct','up','Upstream')`;
 		await tx`INSERT INTO moonlight_resources (id,supplier_account_id,upstream_group_id,external_id,name,resource_kind)
@@ -127,6 +131,121 @@ async function reconcile(sql: postgres.Sql, calls: number) {
 	console.log('reconciled', row, wallet);
 }
 
+const host = '127.0.0.1';
+async function listen(server: Server) {
+	server.listen(0, host);
+	await once(server, 'listening');
+	const address = server.address();
+	assert.ok(address && typeof address === 'object');
+	return address.port;
+}
+
+const calls: string[] = [];
+let expectedCredential: string;
+const upstream = createServer(async (request, response) => {
+	let body = '';
+	for await (const chunk of request) body += chunk;
+	if (request.url !== '/v1/chat/completions' || request.headers.authorization !== 'Bearer ' + expectedCredential) {
+		response.writeHead(403).end();
+		return;
+	}
+	const { model } = JSON.parse(body);
+	calls.push(model);
+	response.setHeader('Content-Type', 'application/json');
+	response.end(JSON.stringify({
+		id: 'recovery', object: 'chat.completion', model,
+		choices: [{ index: 0, message: { role: 'assistant', content: 'restored' }, finish_reason: 'stop' }],
+		usage: { prompt_tokens: 1, completion_tokens: 5, total_tokens: 6 },
+	}));
+});
+
+async function verifyServices(url: string, sql: postgres.Sql) {
+	const [client] = await sql`SELECT key FROM api_keys WHERE id='client'`;
+	const [credential] = await sql`SELECT api_key FROM moonlight_resource_credentials WHERE resource_id='r'`;
+	expectedCredential = credential.api_key;
+	const username = 'recovery';
+	const password = randomUUID();
+	const children: ChildProcess[] = [];
+	async function start(entry: string, health: string, extra: Record<string, string> = {}) {
+		const probe = createServer();
+		const port = await listen(probe);
+		await new Promise<void>(resolve => probe.close(() => resolve()));
+		const base = 'http://' + host + ':' + port;
+		const child = spawn(process.execPath, [entry], {
+			env: {
+				PATH: process.env.PATH, NODE_ENV: 'production', HOSTNAME: host, PORT: String(port),
+				DATABASE_DRIVER: 'postgres', DATABASE_URL: url, ...extra,
+			},
+			stdio: 'ignore',
+		});
+		children.push(child);
+		await once(child, 'spawn');
+		for (let attempt = 0; attempt < 100; attempt++) {
+			assert.equal(child.exitCode, null, entry + ' exited. Check the standalone and Proxy builds.');
+			const ready = await fetch(base + health, { signal: AbortSignal.timeout(1000) }).catch(() => null);
+			await ready?.body?.cancel();
+			if (ready?.ok) return base;
+			await delay(150);
+		}
+		throw new Error(entry + ' failed readiness');
+	}
+
+	try {
+		const admin = await start('packages/admin/.next/standalone/packages/admin/node-server.mjs', '/', {
+			ADMIN_USERNAME: username, ADMIN_PASSWORD: password,
+		});
+		const proxy = await start('scripts/smoke/moonlight-recovery-proxy.mjs', '/health');
+		const login = await fetch(admin + '/api/auth/login', {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ username, password }), signal: AbortSignal.timeout(10000),
+		});
+		assert.equal(login.status, 200, 'Admin login');
+		const cookie = login.headers.getSetCookie().find(value => value.startsWith('admin_session='));
+		assert.ok(cookie);
+		const routes = await fetch(admin + '/api/admin/moonlight/groups/g/routes', {
+			headers: { cookie: cookie.split(';')[0] }, signal: AbortSignal.timeout(10000),
+		});
+		assert.equal(routes.status, 200, 'Admin route read');
+		const { data } = await routes.json();
+		assert.equal(data.models[0].gateway_model_id, 'm');
+		assert.equal(data.models[0].targets[0].resource_id, 'r');
+		console.log('Admin login and restored group route read: 200');
+		const response = await fetch(proxy + '/v1/chat/completions', {
+			method: 'POST', signal: AbortSignal.timeout(15000),
+			headers: { 'content-type': 'application/json', authorization: 'Bearer ' + client.key },
+			body: JSON.stringify({ model: 'm7-text', messages: [{ role: 'user', content: 'hello' }] }),
+		});
+		assert.equal(response.status, 200, 'Proxy restored key');
+		assert.equal((await response.json()).choices[0].message.content, 'restored');
+		assert.deepEqual(calls, ['local-chat']);
+		const id = response.headers.get('x-octafuse-request-id');
+		assert.ok(id);
+		// The proxy can return the HTTP body before background accounting commits.
+		for (let attempt = 0; attempt < 100; attempt++) {
+			const [settled] = await sql`SELECT 1 FROM moonlight_settlements WHERE request_id = ${id}`;
+			if (settled) break;
+			await delay(50);
+		}
+		const usage = await sql`SELECT l.status FROM api_key_request_logs l
+			JOIN moonlight_settlements s ON s.request_id=l.id
+			JOIN moonlight_supplier_ledger w ON w.request_id=l.id
+			WHERE l.id=${id} AND l.api_key_id='client' AND l.upstream_attempt_count=1
+			AND s.user_charge=0.8 AND s.upstream_cost=0.3 AND w.account_id='acct'
+			AND w.resource_id='r' AND w.kind='usage' AND w.quantity=-0.3`;
+		assert.deepEqual([...usage], [{ status: 'success' }]);
+		console.log('Proxy restored key: 200, one authenticated upstream call, log, settlement and usage matched');
+	} finally {
+		await Promise.all(children.map(async child => {
+			if (!child.pid || child.exitCode !== null || child.signalCode) return;
+			const exited = once(child, 'exit');
+			child.kill('SIGTERM');
+			const timer = setTimeout(() => child.kill('SIGKILL'), 3000);
+			await exited;
+			clearTimeout(timer);
+		}));
+	}
+}
+
 const root = postgres(target.href, options);
 const prefix = 'm7_' + randomUUID().replaceAll('-', '');
 const scratch = await mkdtemp(join(tmpdir(), 'moonlight-recovery-'));
@@ -146,7 +265,7 @@ try {
 	const source = await create(prefix);
 	const restored = await create(prefix + '_restored');
 	await runPostgresMigrations(source.url, cutoff);
-	await seed(source.sql);
+	await seed(source.sql, 'http://' + host + ':' + await listen(upstream));
 	const before = await snapshot(source.sql, true);
 	assert.equal(before.get('schema_migrations')?.length, 49);
 	await runPostgresMigrations(source.url);
@@ -180,10 +299,11 @@ try {
 	await runPostgresMigrations(restored.url);
 	compare(after, await snapshot(restored.sql), 'restored retry');
 	await reconcile(restored.sql, 1);
-	await bookUsage(restored.sql, 'after-restore');
+	await verifyServices(restored.url, restored.sql);
 	await reconcile(restored.sql, 2);
 	compare(after, await snapshot(source.sql), 'source isolation');
 } finally {
+	upstream.close();
 	await Promise.all(clients.map((sql) => sql.end()));
 	try {
 		for (const name of created) await root`DROP DATABASE ${root(name)}`;
