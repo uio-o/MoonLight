@@ -195,6 +195,7 @@ geminiRoutes.post('/models/:modelAction', async (c) => {
 			requestProtocol: 'gemini',
 			requestOperation: GEMINI_GENERATE_OPERATION,
 			requestKind: 'image',
+			preview: true,
 		});
 		if (moonlight.kind === 'denied') return gatewayErrorJson(c, moonlight);
 		if (moonlight.kind === 'resolved') {

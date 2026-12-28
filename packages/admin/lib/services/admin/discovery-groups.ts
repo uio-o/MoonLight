@@ -92,7 +92,7 @@ export async function discoveryGroups(client: PgClient, site: string | null, que
 			m.upstream_model_name, m.capabilities AS mapping_capabilities,
 			(m.enabled AND gm.enabled AND (k.metadata->>'modelLimitsEnabled' IS DISTINCT FROM 'true'
 				OR m.upstream_model_name = ANY(string_to_array(k.metadata->>'modelLimits', ',')))) AS mapped,
-			gg.id AS gateway_id, gg.name AS gateway, gg.allow_protocol_conversion, (gr.enabled AND gg.enabled) AS enabled,
+			gg.id AS gateway_id, gg.name AS gateway, COALESCE(gmp.allow_protocol_conversion, gg.allow_protocol_conversion) AS allow_protocol_conversion, (gr.enabled AND gg.enabled) AS enabled,
 			(gg.break_even_enabled OR gg.billing_mode = 'upstream_cost') AS require_cost,
 			COALESCE(m.upstream_pricing_profile, catalog.pricing_profile) AS price
 			FROM octafuse_gateway.moonlight_discovery_items k
@@ -105,8 +105,9 @@ export async function discoveryGroups(client: PgClient, site: string | null, que
 			LEFT JOIN octafuse_gateway.moonlight_resource_model_mappings m ON m.resource_id = r.id
 			LEFT JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = m.gateway_model_id
 			LEFT JOIN octafuse_gateway.models catalog ON catalog.id = m.upstream_model_name
-			LEFT JOIN octafuse_gateway.moonlight_gateway_group_resources gr ON gr.resource_id = r.id
+			LEFT JOIN octafuse_gateway.moonlight_effective_group_model_resources gr ON gr.resource_id = r.id AND gr.gateway_model_id = m.gateway_model_id
 			LEFT JOIN octafuse_gateway.moonlight_gateway_groups gg ON gg.id = gr.gateway_group_id
+			LEFT JOIN octafuse_gateway.moonlight_group_models gmp ON gmp.gateway_group_id = gr.gateway_group_id AND gmp.gateway_model_id = gr.gateway_model_id
 			WHERE k.kind = 'key' AND k.resource_id IS NOT NULL ${filter} ORDER BY r.id, m.id, gg.id`;
 		const signals = new Map<string, Set<string>>();
 		if (site && routes && links.length) {

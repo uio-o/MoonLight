@@ -75,7 +75,9 @@ for (const collection of ['accounts', 'groups', 'resources']) {
 	allow('DELETE', base + '/:id', 'providers.write');
 }
 allow('GET', '/admin/moonlight/groups', 'routes.read');
-allow('POST', '/admin/moonlight/groups', 'routes.write');
+allow('POST', '/admin/moonlight/groups /admin/moonlight/group-routes', 'routes.write');
+allow('GET', '/admin/moonlight/group-route-catalog /admin/moonlight/groups/:groupId/routes', 'routes.read');
+allow('PUT', '/admin/moonlight/groups/:groupId/routes', 'routes.write');
 allow('PUT', '/admin/moonlight/users/:userId/groups/:groupId', 'users.write');
 allow('DELETE', '/admin/moonlight/users/:userId/groups/:groupId', 'users.write');
 allow('PATCH', '/admin/moonlight/keys/:keyId/access', 'user_keys.write');

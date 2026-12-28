@@ -1,3 +1,5 @@
+import { GroupRouteSaveRejection, readGroupRoute, readGroupRouteCatalog, saveGroupRoute } from '@/lib/services/admin/moonlight-group-routes';
+import { bodyLimit } from 'hono/body-limit';
 import { Hono, type Context } from 'hono';
 import { mutateSupplier, readSupplier } from '@/lib/services/admin/supplier-service';
 import { isAdminServiceError } from '@/lib/services/admin/errors';
@@ -120,8 +122,9 @@ adminMoonlightRoutes.get('/groups', async (c) => {
 	const rows = await client.raw`
 		SELECT id, name, description, enabled, selection_strategy,
 			prefer_request_protocol, allow_protocol_conversion, policy_version, billing_mode, billing_multiplier,
-			break_even_enabled, sticky_idle_ttl_seconds, created_at, updated_at
-		FROM octafuse_gateway.moonlight_gateway_groups ORDER BY name, id
+			break_even_enabled, sticky_idle_ttl_seconds, created_at, updated_at,
+			(SELECT count(*)::int FROM octafuse_gateway.moonlight_group_models gm WHERE gm.gateway_group_id = g.id) AS model_count
+		FROM octafuse_gateway.moonlight_gateway_groups g ORDER BY name, id
 	`;
 	return c.json({ success: true, data: rows, count: rows.length });
 });
@@ -151,6 +154,33 @@ adminMoonlightRoutes.post('/groups', async (c) => {
 	if (!data) return c.json({ success: false, message: 'Group name already exists' }, 409);
 	return c.json({ success: true, data }, 201);
 });
+
+async function groupRouteRequest(c: Context<AdminEnv>) {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+	const id = c.req.param('groupId');
+	try {
+		if (c.req.method === 'GET') {
+			return c.json({ success: true, data: id ? await readGroupRoute(client, id) : await readGroupRouteCatalog(client) });
+		}
+		const data = await saveGroupRoute(client, c.get('principal').id, id ?? null, await c.req.json().catch(() => null));
+		return c.json({ success: true, data }, id ? 200 : 201);
+	} catch (error) {
+		if (error instanceof GroupRouteSaveRejection) {
+			return c.json({ success: false, message: error.message, code: error.code, request_id: error.requestId }, error.status);
+		}
+		if (isAdminServiceError(error)) return jsonErr(c, error.status, error.message);
+		const code = (error as { code?: string })?.code;
+		if (code === '23505') return jsonErr(c, 409, 'Group name already exists');
+		if (code === '23503' || code === '40001' || code === '40P01') return jsonErr(c, 409, 'Route references changed. Check the draft and retry.');
+		return jsonErr(c, 500, 'Group route operation failed');
+	}
+}
+const routeBodyLimit = bodyLimit({ maxSize: 4 * 1024 * 1024, onError: c => jsonErr(c, 413, 'Route configuration is too large') });
+adminMoonlightRoutes.get('/group-route-catalog', groupRouteRequest);
+adminMoonlightRoutes.get('/groups/:groupId/routes', groupRouteRequest);
+adminMoonlightRoutes.post('/group-routes', routeBodyLimit, groupRouteRequest);
+adminMoonlightRoutes.put('/groups/:groupId/routes', routeBodyLimit, groupRouteRequest);
 
 adminMoonlightRoutes.put('/users/:userId/groups/:groupId', async (c) => {
 	const client = c.get('repositories').client;

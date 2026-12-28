@@ -174,7 +174,7 @@ export async function readDiscovery(client: PgClient, target: Target, query: Rec
 				AND (i.id = k.id OR (i.kind <> 'key' AND k.linked_group_key = i.group_key))
 			JOIN octafuse_gateway.moonlight_resources r ON r.id = k.resource_id AND r.supplier_account_id = k.account_id
 			LEFT JOIN octafuse_gateway.moonlight_resource_model_mappings m ON m.resource_id = r.id
-			LEFT JOIN octafuse_gateway.moonlight_gateway_group_resources gr ON gr.resource_id = r.id
+			LEFT JOIN octafuse_gateway.moonlight_effective_group_model_resources gr ON gr.resource_id = r.id AND gr.gateway_model_id = m.gateway_model_id
 			WHERE i.id IN ${sql(items.map(item => item.id))} AND (i.kind <> 'model' OR m.upstream_model_name = i.external_id)` : [];
 		return { ...state, counts, items, references, page, page_size: 20 };
 	});

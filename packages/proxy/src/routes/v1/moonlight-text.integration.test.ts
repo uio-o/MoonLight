@@ -227,7 +227,7 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 			await sql.end();
 		}
 	});
-	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${user}, ${`${prefix}@example.test`}, 100)`;
+	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${user}, ${`${prefix}@example.test`}, 500)`;
 	const [policy] = await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${group}, ${group}) RETURNING prefer_request_protocol, allow_protocol_conversion`;
 	assert.deepEqual({ ...policy }, { prefer_request_protocol: true, allow_protocol_conversion: true });
 	const falseGroup = `${prefix}-false-group`;
@@ -269,10 +269,10 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		calls.length = 0;
 		replies.clear();
 	}
-	async function send(operation: Operation, fields: object = {}, signal?: AbortSignal) {
+	async function send(operation: Operation, fields: object = {}, signal?: AbortSignal, credential = keyId) {
 		const pending: Promise<unknown>[] = [];
 		const response = await app.request(paths[operation], {
-			method: 'POST', headers, signal, body: JSON.stringify({ model, ...requests[operation], ...fields }),
+			method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + credential }, signal, body: JSON.stringify({ model, ...requests[operation], ...fields }),
 		}, { STREAM_FIRST_CHUNK_TIMEOUT_MS: '150', STREAM_IDLE_TIMEOUT_MS: '300' }, {
 			waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException() {}, props: {},
 		});
@@ -363,6 +363,92 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 		assert.deepEqual(calls.map(call => call.path), [replacement.path('chat')]);
 	});
 
+	await t.test('A07/A08: explicit tiers dispatch by resource ID and isolate sticky state by group', async () => {
+		await reset();
+		const first = await resource(['chat', 'responses'], 10);
+		const second = await resource(['chat'], 10);
+		const third = await resource(['chat'], 10);
+		const alternate = prefix + '-isolation-group';
+		const alternateKey = prefix + '-isolation-key';
+		// Use one site/account and provider endpoint for the first two credentials.
+		await sql`UPDATE octafuse_gateway.moonlight_resources SET supplier_account_id = ${first.id}, credential_ref = ${first.id}
+			WHERE id = ${second.id}`;
+		for (const [target, credential] of [[first, 'fixture-first'], [second, 'fixture-second']] as const)
+			await sql`INSERT INTO octafuse_gateway.moonlight_resource_credentials(resource_id, api_key) VALUES (${target.id}, ${credential})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name, model_routing_enabled) VALUES (${alternate}, ${alternate}, true)`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id) VALUES (${user}, ${alternate})`;
+		await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id) VALUES (${alternateKey}, ${alternateKey}, ${user}, true, ${alternate})`;
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET model_routing_enabled = true WHERE id = ${group}`;
+		try {
+			for (const id of [group, alternate]) {
+				await sql`INSERT INTO octafuse_gateway.moonlight_group_models (gateway_group_id, gateway_model_id, sticky_enabled, tier_strategies)
+					VALUES (${id}, ${modelId}, false, '{"10":"weighted_round_robin"}') ON CONFLICT (gateway_group_id, gateway_model_id)
+					DO UPDATE SET sticky_enabled = false, tier_strategies = EXCLUDED.tier_strategies`;
+				for (const [position, target] of [first, second, third].entries())
+					await sql`INSERT INTO octafuse_gateway.moonlight_group_model_resources (gateway_group_id, gateway_model_id, resource_id, priority, position, weight)
+						VALUES (${id}, ${modelId}, ${target.id}, 10, ${position}, 1)`;
+			}
+			replies.set(first.path('chat'), res => json(res, chatCompletion));
+			replies.set(third.path('chat'), res => json(res, chatCompletion));
+			async function hit(credential = keyId, expectedAttempts = 1) {
+				const before = calls.length;
+				const result = await send('chat', {}, undefined, credential);
+				assert.equal(result.response.status, 200);
+				await result.response.text();
+				await result.accounted();
+				assert.equal(calls.length - before, expectedAttempts);
+				const row = await settlement();
+				assert.equal(row.upstream_attempt_count, expectedAttempts);
+				return row;
+			}
+			for (let i = 0; i < 6; i++) await hit();
+			assert.deepEqual(calls.map(c => c.credential), ['Bearer fixture-first', 'Bearer fixture-second', 'Bearer mock-key',
+				'Bearer fixture-first', 'Bearer fixture-second', 'Bearer mock-key']);
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET tier_strategies = '{"10":"hash_affinity"}' WHERE gateway_group_id = ${group}`;
+			const hashed = (await hit()).calculation_snapshot.resourceId;
+			for (let i = 0; i < 4; i++) assert.equal((await hit()).calculation_snapshot.resourceId, hashed);
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET sticky_enabled = true, tier_strategies = '{"10":"weight_priority"}' WHERE gateway_group_id IN (${group}, ${alternate})`;
+			await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET policy_version = policy_version + 1 WHERE id IN (${group}, ${alternate})`;
+			await sql`UPDATE octafuse_gateway.moonlight_group_model_resources SET weight = 3 WHERE gateway_group_id = ${group} AND resource_id = ${second.id}`;
+			const weighted = await hit();
+			assert.equal(weighted.calculation_snapshot.resourceId, second.id);
+			await sql`UPDATE octafuse_gateway.moonlight_group_model_resources SET priority = 1 WHERE gateway_group_id = ${group} AND resource_id = ${second.id}`;
+			const sticky = await hit();
+			assert.equal(sticky.calculation_snapshot.resourceId, second.id);
+			assert.equal(JSON.parse(sticky.route_trace).moonlight.attempts[0].stickyMatch, true);
+			const isolated = await hit(alternateKey);
+			assert.equal(isolated.calculation_snapshot.resourceId, first.id);
+			assert.equal(JSON.parse(isolated.route_trace).moonlight.stickyResourceId, null);
+
+			// A09: leave the third key healthy and reachable exclusively via the other group.
+			await sql`DELETE FROM octafuse_gateway.moonlight_group_model_resources WHERE gateway_group_id = ${group} AND resource_id = ${third.id}`;
+			replies.set(first.path('chat'), (res, call) => call.credential === 'Bearer fixture-second'
+				? json(res, { error: { message: 'invalid fixture' } }, 401) : json(res, chatCompletion));
+			calls.length = 0;
+			const fallback = await hit(keyId, 2);
+			assert.deepEqual(calls.map(c => c.credential), ['Bearer fixture-second', 'Bearer fixture-first']);
+			assert.equal(fallback.calculation_snapshot.resourceId, first.id);
+			assert.equal(Number(fallback.user_charge), 0.8);
+			replies.set(first.path('chat'), res => json(res, { error: { message: 'invalid fixture' } }, 401));
+			calls.length = 0;
+			const exhausted = await send('chat');
+			assert.equal(exhausted.response.status, 503);
+			await exhausted.response.text();
+			await exhausted.accounted();
+			assert.deepEqual(calls.map(c => c.credential), ['Bearer fixture-first']);
+			const failed = await settlement();
+			assert.equal(Number(failed.user_charge), 0);
+			assert.equal(failed.upstream_attempt_count, 1);
+			assert.ok(failed.calculation_snapshot.skipped.some((skip: { resourceId: string; reason: string }) =>
+				skip.resourceId === second.id && skip.reason === 'circuit_open'));
+			assert.equal((await hit(alternateKey)).calculation_snapshot.resourceId, third.id);
+		} finally {
+			await sql`DELETE FROM octafuse_gateway.moonlight_group_model_resources WHERE gateway_group_id = ${group}`;
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET sticky_enabled = NULL, tier_strategies = '{}' WHERE gateway_group_id = ${group}`;
+			await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET model_routing_enabled = false, policy_version = policy_version + 1 WHERE id = ${group}`;
+		}
+	});
+
 	const native = {
 		chat: { completion: chatCompletion, frames: chatFrames, extra: { logprobs: true } },
 		responses: { completion: responseCompletion, frames: responsesFrames, extra: { store: true } },
@@ -370,23 +456,88 @@ test('MoonLight real proxy app with isolated PostgreSQL and HTTP upstreams', { s
 	};
 	for (const operation of Object.keys(paths) as Operation[]) {
 		await t.test(`${operation}: direct JSON and SSE preserve native data on the same multi-endpoint resource`, async () => {
-			await reset(false, true);
-			const both = await resource(['responses', 'messages', 'chat'], 10);
-			const { completion, frames, extra } = native[operation];
-			replies.set(both.path(operation), (res, call) => call.body.stream ? sse(res, frames) : json(res, completion));
-			const ordinary = await send(operation, extra);
-			assert.equal(ordinary.response.status, 200);
-			assert.deepEqual(await ordinary.response.json(), completion);
-			await ordinary.accounted();
-			const streamed = await send(operation, { ...extra, stream: true });
-			assert.equal(streamed.response.status, 200);
-			assert.equal(await streamed.response.text(), frames.join(''));
-			await streamed.accounted();
-			assert.deepEqual(calls.map((call) => call.path), [both.path(operation), both.path(operation)]);
-			assert.equal(calls[0].credential, operation === 'messages' ? 'mock-key' : 'Bearer mock-key');
-			assert.deepEqual(calls[0].body, { model: both.model(operation), ...requests[operation], ...extra });
+			for (const [prefer, allow] of [[false, true], [true, true], [false, false], [true, false]]) {
+				await reset(prefer, allow);
+				const both = await resource(['responses', 'messages', 'chat'], 10);
+				const { completion, frames, extra } = native[operation];
+				replies.set(both.path(operation), (res, call) => call.body.stream ? sse(res, frames) : json(res, completion));
+				const ordinary = await send(operation, extra);
+				assert.equal(ordinary.response.status, 200);
+				assert.deepEqual(await ordinary.response.json(), completion);
+				await ordinary.accounted();
+				const streamed = await send(operation, { ...extra, stream: true });
+				assert.equal(streamed.response.status, 200);
+				assert.equal(await streamed.response.text(), frames.join(''));
+				await streamed.accounted();
+				assert.deepEqual(calls.map((call) => call.path), [both.path(operation), both.path(operation)]);
+				assert.equal(calls[0].credential, operation === 'messages' ? 'mock-key' : 'Bearer mock-key');
+				assert.deepEqual(calls[0].body, { model: both.model(operation), ...requests[operation], ...extra });
+			}
 		});
 	}
+
+	await t.test('A29/A30: Responses preference, model overrides, sticky recovery and inheritance', async () => {
+		await reset();
+		const a = await resource(['chat'], 30);
+		const b = await resource(['responses'], 20);
+		const c = await resource(['messages'], 10);
+		replies.set(a.path('chat'), res => json(res, chatCompletion));
+		replies.set(b.path('responses'), res => json(res, responseCompletion));
+		replies.set(c.path('messages'), res => json(res, messagesToolCompletion));
+		async function checkTargets(expected: string[], paths: string[]) {
+			calls.length = 0;
+			const result = await send('responses');
+			assert.equal(result.response.status, 200);
+			await result.response.text();
+			await result.accounted();
+			assert.deepEqual(calls.map(call => call.path), paths);
+			const row = await settlement();
+			assert.equal(row.upstream_attempt_count, paths.length);
+			const trace = JSON.parse(row.route_trace).moonlight;
+			assert.deepEqual(trace.attempts.map((item: { resourceId: string }) => item.resourceId), expected);
+			return trace;
+		}
+		for (const prefer of [true, false]) {
+			for (const allow of [true, false]) {
+				await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET prefer_request_protocol = ${prefer}, allow_protocol_conversion = ${allow} WHERE id = ${group}`;
+				const order = !allow ? [b.id] : prefer ? [b.id, a.id, c.id] : [a.id, b.id, c.id];
+				await checkTargets(order, [allow && !prefer ? a.path('chat') : b.path('responses')]);
+			}
+		}
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET prefer_request_protocol = true, allow_protocol_conversion = true, policy_version = policy_version + 1 WHERE id = ${group}`;
+		await sql`UPDATE octafuse_gateway.moonlight_group_models SET sticky_enabled = true WHERE gateway_group_id = ${group} AND gateway_model_id = ${modelId}`;
+		try {
+			replies.set(b.path('responses'), res => json(res, { error: { message: 'unavailable' } }, 503));
+			await checkTargets([b.id, a.id, c.id], [b.path('responses'), a.path('chat')]);
+			replies.set(b.path('responses'), res => json(res, responseCompletion));
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET prefer_request_protocol = false WHERE gateway_group_id = ${group} AND gateway_model_id = ${modelId}`;
+			const override = await checkTargets([a.id, b.id, c.id], [a.path('chat')]);
+			assert.equal(override.stickyResourceId, a.id);
+			assert.equal(override.policySource.preferRequestProtocol, 'model');
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET prefer_request_protocol = NULL WHERE gateway_group_id = ${group} AND gateway_model_id = ${modelId}`;
+			const inherited = await checkTargets([b.id, a.id, c.id], [b.path('responses')]);
+			assert.equal(inherited.stickyResourceId, a.id);
+			assert.equal(inherited.policySource.preferRequestProtocol, 'group');
+		} finally {
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET sticky_enabled = NULL, prefer_request_protocol = NULL WHERE gateway_group_id = ${group}`;
+		}
+	});
+
+	await t.test('A26: Messages selects one endpoint per resource and logs actual failover', async () => {
+		for (const operations of [['chat'], ['responses'], ['chat', 'responses']] as Operation[][]) {
+			await reset();
+			const target = await resource(operations, 10);
+			for (const op of operations) replies.set(target.path(op), res => json(res, native[op].completion));
+			const direct = operations.length === 2 ? await resource(['messages'], 1) : null;
+			if (direct) replies.set(direct.path('messages'), res => json(res, { error: { message: 'unavailable' } }, 503));
+			const result = await send('messages');
+			assert.equal(result.response.status, 200);
+			assert.equal((await result.response.json()).type, 'message');
+			await result.accounted();
+			assert.deepEqual(calls.map(call => call.path), [...(direct ? [direct.path('messages')] : []), target.path(operations[0])]);
+			assert.equal((await settlement()).upstream_attempt_count, calls.length);
+		}
+	});
 
 	for (const [ingress, upstream] of [
 		['chat', 'responses'], ['responses', 'chat'], ['messages', 'chat'],

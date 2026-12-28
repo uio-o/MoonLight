@@ -106,3 +106,45 @@ test('MoonLight stream replay guard allows pre-event retry only', () => {
 	cancelled.markCancelled();
 	assert.equal(cancelled.canFailOver(), false);
 });
+
+const tierPolicy = {
+	requestProtocol: 'openai-chat', preferRequestProtocol: true,
+	allowProtocolConversion: true, strategy: 'priority', affinityKey: 'group/model/user',
+} as const;
+const tierCandidates = ['a', 'b', 'c'].map((resourceId, i) => candidate(resourceId, 10, {
+	requestProtocols: ['openai-chat'], weight: i === 0 ? 3 : 1,
+}));
+
+test('MoonLight explicit weighted RR consumes one slot per band/tier and never repeats a resource', () => {
+	let slot = 0;
+	const picks = Array.from({ length: 5 }, () => {
+		const plan = planMoonlightResourceAttempts(tierCandidates, {
+			...tierPolicy, tierStrategies: { 10: 'weighted_round_robin' },
+			nextRoundRobinSlot(band, tier, total) {
+				assert.deepEqual([band, tier, total], ['direct', 10, 5]);
+				return slot++;
+			},
+		});
+		assert.equal(new Set(plan.map(c => c.resourceId)).size, 3);
+		return plan[0].resourceId;
+	});
+	assert.deepEqual(picks, ['a', 'a', 'a', 'b', 'c']);
+});
+
+test('MoonLight random distribution, stable hash and weight-priority ties', () => {
+	let seed = 42;
+	const random = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 2 ** 32);
+	let hits = 0;
+	for (let i = 0; i < 4000; i++) {
+		if (planMoonlightResourceAttempts(tierCandidates, {
+			...tierPolicy, tierStrategies: { 10: 'weighted_random' }, random,
+		})[0].resourceId === 'a') hits++;
+	}
+	assert.ok(hits > 2280 && hits < 2520, String(hits));
+	const hash = { ...tierPolicy, tierStrategies: { 10: 'hash_affinity' } } as const;
+	assert.deepEqual(planMoonlightResourceAttempts(tierCandidates, hash),
+		planMoonlightResourceAttempts([...tierCandidates].reverse(), hash));
+	assert.deepEqual(planMoonlightResourceAttempts([tierCandidates[2], tierCandidates[1], tierCandidates[0]], {
+		...tierPolicy, tierStrategies: { 10: 'weight_priority' },
+	}).map(c => c.resourceId), ['a', 'c', 'b']);
+});

@@ -92,7 +92,7 @@ describe('D1 → Postgres ETL 表注册表', () => {
 				missing,
 				[],
 				`新表未登记到 scripts/db/lib/migration-tables.ts：${missing.join(', ')}。` +
-					'加入 ETL_TABLES（并排好外键顺序），或加入 ETL_EXCLUDED_TABLES 并写明原因。'
+					'按表用途登记到 ETL_TABLES、ETL_EXCLUDED_TABLES 或 ETL_POSTGRES_ONLY_PRESERVED_TABLES。'
 			);
 		});
 
@@ -136,6 +136,24 @@ describe('D1 → Postgres ETL 表注册表', () => {
 		}
 		assert.ok(ETL_POSTGRES_ONLY_PRESERVED_TABLES.moonlight_gateway_groups);
 		assert.ok(references.get('api_keys')?.has('moonlight_gateway_groups'));
+	});
+
+	it('0049 路由资源与幂等回执在所有父表之后保留', () => {
+		const { references } = replayMigrations(join(CORE, 'migrations-postgres'));
+		const order: readonly string[] = ETL_POSTGRES_ONLY_PRESERVED_TABLE_ORDER;
+		const parentsByTable = {
+			moonlight_group_model_resources: ['moonlight_group_models', 'moonlight_resources'],
+			moonlight_group_route_receipts: ['moonlight_gateway_groups'],
+		};
+		for (const [table, parents] of Object.entries(parentsByTable)) {
+			const position = order.indexOf(table);
+			assert.ok(position >= 0, table + ' 必须登记为 PostgreSQL-only 保留表');
+			assert.deepEqual(references.get(table), new Set(parents));
+			for (const parent of parents) {
+				const parentPosition = order.indexOf(parent);
+				assert.ok(parentPosition >= 0 && parentPosition < position, parent + ' 必须排在 ' + table + ' 之前');
+			}
+		}
 	});
 
 	it('不会引用一张既不迁移也未排除的表', () => {

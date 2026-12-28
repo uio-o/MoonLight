@@ -7,11 +7,17 @@ import type { MoonlightRequestProtocol } from './moonlight-routing';
 
 type Mapping = { upstream_model_name: string; upstream_protocol: string; mapping_capabilities: unknown };
 
+export type MoonlightEndpointSource =
+	| "mapping_endpoints"
+	| "mapping_operation"
+	| "protocol_default";
+
 export interface MoonlightEndpoint<Row extends Mapping = Mapping> {
 	row: Row;
 	protocol: UpstreamProtocol;
 	operation: string;
 	adapter: string;
+	source: MoonlightEndpointSource;
 }
 
 const DEFAULT_UPSTREAM_OPERATION: Record<string, string> = {
@@ -39,7 +45,12 @@ export function parseMoonlightObject(value: unknown): Record<string, unknown> | 
 export function moonlightEndpoints<Row extends Mapping>(row: Row): MoonlightEndpoint<Row>[] {
 	const caps = parseMoonlightObject(row.mapping_capabilities);
 	const declared = caps && Array.isArray(caps.endpoints) ? caps.endpoints : null;
-	const build = (protocolRaw: unknown, operationRaw: unknown, adapterRaw: unknown): MoonlightEndpoint<Row> | null => {
+	const build = (
+		protocolRaw: unknown,
+		operationRaw: unknown,
+		adapterRaw: unknown,
+		source: MoonlightEndpointSource
+	): MoonlightEndpoint<Row> | null => {
 		if (typeof protocolRaw !== 'string') return null;
 		let protocol: UpstreamProtocol;
 		try { protocol = normalizeUpstreamProtocol(protocolRaw); } catch { return null; }
@@ -51,6 +62,7 @@ export function moonlightEndpoints<Row extends Mapping>(row: Row): MoonlightEndp
 		return {
 			row,
 			protocol,
+			source,
 			operation,
 			adapter: typeof adapterRaw === 'string' && adapterRaw.trim() !== '' ? adapterRaw.trim() : 'passthrough',
 		};
@@ -60,16 +72,21 @@ export function moonlightEndpoints<Row extends Mapping>(row: Row): MoonlightEndp
 		for (const entry of declared) {
 			if (!entry || typeof entry !== 'object') continue;
 			const record = entry as Record<string, unknown>;
-			const endpoint = build(record.protocol, record.operation, record.adapter);
+			const endpoint = build(record.protocol, record.operation, record.adapter, "mapping_endpoints");
 			if (endpoint) endpoints.push(endpoint);
 		}
 		return endpoints;
 	}
 	if (caps && typeof caps.upstream_operation === 'string') {
-		const endpoint = build(row.upstream_protocol, caps.upstream_operation, caps.adapter);
+		const endpoint = build(
+			row.upstream_protocol,
+			caps.upstream_operation,
+			caps.adapter,
+			"mapping_operation"
+		);
 		if (endpoint) return [endpoint];
 	}
-	const fallback = build(row.upstream_protocol, undefined, undefined);
+	const fallback = build(row.upstream_protocol, undefined, undefined, "protocol_default");
 	return fallback ? [fallback] : [];
 }
 
