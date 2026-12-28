@@ -1,6 +1,6 @@
 # MoonLight 2.0 本机进度与复验
 
-当前进度见 [M6 第二阶段复验](#m6-第二阶段复验)。
+当前进度见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
 ## M6 第二阶段复验
 
@@ -615,3 +615,50 @@ Kettu 内置浏览器使用本轮 Admin 构建和隔离 PostgreSQL，通过临�
 - **工程检查**。首次全仓测试因官网模板缺失中止，设置 `OCTAFUSE_WEBSITE_ROOT` 指向已有只读副本后 `npm run test:unit` 通过 2,801 项，零失败零跳过，含 Proxy 860 和 Admin 1,133。全仓类型、Core 与 Proxy 构建、代理打包校验、Admin `build:docker` 和 `verify:standalone` 通过，Admin lint 零错误、4 条既有警告。严格管理写入冒烟首次因沿用外部自动建档收到 400，改用内部用户与专用授权组后首次建组及复用组均通过。严格 SQL 并发计费、钱包幂等与跨池扣费通过。冒烟脚本单独执行 TypeScript 检查通过，文档测试 4 项及 `git diff --check` 通过。
 
 未覆盖真实外部系统、生产库迁移和异库恢复、登录表单、删组页面及供应商未匹配提示的浏览器交互。外部身份跨来源已通过本地管理 HTTP 验证。
+
+## M7 候选终验（2026-12-28）
+
+`kettu/moonlight-m7-2` 与原候选 `kettu/m7-install-upgrade-recovery` 共用基线 `c2a4c0c8`。审查修订后以新的 Admin standalone 和隔离页面库复跑 A01、A17。[浏览器断言摘录](M7-BROWSER.md)保留两种屏宽的输出及管理端写入记录。本轮在独立工作树重新构建 Core、Proxy 与 Admin，使用 Node.js 24.24.0、PostgreSQL 16.16、Playwright Chromium 161.0.8219.4。测试库和页面库分别从空库执行 51 项迁移。
+
+### A01 供应商页面
+
+[A01 和 A17 的独立复跑步骤](M7-BROWSER.md)使用仓库内的 Playwright 脚本和单个合成模板。复跑时 1280 × 900 与 390 × 844 的建站、导入、差异同步及授权失败重试均通过。桌面端核对两次 POST 共用请求 ID 和一条回执，窄屏核对版本冲突、草稿、焦点、筛选和刷新恢复，长列表滚动位置保持 2443 像素。下列完整目录记录使用原始快照。
+
+将目录快照通过回环 HTTPS 提供给 Admin。运行 `npm run build:docker -w @octafuse/admin`，将 `.next/static` 与 `public` 复制到 standalone 的管理包对应目录。设置回环 `HOSTNAME`、独立 `PORT` 和隔离数据库，运行 `node packages/admin/node-server.mjs`。通过 `/api/auth/login` 登录临时测试管理员。代理和模拟上游各自监听回环端口。浏览器补齐 NSS 所需的 `libsqlite3.so.0`。
+
+1. 逐一核对 M1 快照的 93 个模板名，当前目录包含全部 93 项，另有 GreenPT、Logits、Ant Ling。导入目录接口的 96 组端点与当前快照逐项一致。
+2. 在 1280 × 900 和 390 × 844 分别打开供应商页，手动创建自定义站点，只填回环 OpenAI 地址，列表回读为停用。搜索并导入 DeepSeek，在数据库核对 Chat、Responses 和 Anthropic 的预填地址。
+3. 用 SQL 为导入项准备两个协议的本地差异、名称、备注和停用状态。在同步弹窗选择 OpenAI「采用官方」、Anthropic「保留当前」，确认同步。两种宽度均收到应用成功响应，刷新后接口和数据库端点一致，名称、备注和停用状态保留。仅使用模板数据。
+
+### A17 保存和恢复
+
+- **桌面路由**　在添加模型下拉框选择两个测试模型，编排三项资源并保存。服务端 POST 已返回 201 时由 Playwright 丢弃响应。界面锁定编辑，点击「重试并核对」后两次 POST 共用一个 `request_id`。回读只有一个同名组、一条回执，资源、优先级和权重匹配。
+- **窄屏路由**　在 390 × 844 编辑说明、模型筛选和预览操作，保留草稿关闭后焦点返回列表原行，重开后焦点返回说明。另用 32 组长列表核对筛选和滚动位置，关闭前后均为 2443 像素。刷新后自动打开草稿。另一会话先保存后，本页 PUT 收到 409，草稿仍可编辑。读取当前版本、比较并明确确认后保存，说明与版本回读正确。清空资源并重开后请求 404、零出站，补回资源后同一密钥请求成功，回环上游一次、结算一次。
+- **用户分组授权**　在 1280 和 390 像素分别用独立用户进入 API Keys 页。第一组授权返回 201，第二组由浏览器注入 503。第一项保持勾选，第二项未勾选，库内一条授权。仅重试第二项后返回 201，库内两条授权，刷新后两项均勾选。
+
+### 恢复、回归与部署边界
+
+在仓库根目录准备 Node.js 24、可建库的专用回环 PostgreSQL、同版本 pg_dump 与 pg_restore。将 MOONLIGHT_TEST_DATABASE_URL 设为该实例带显式用户的连接串，先构建正式服务。脚本自动分配回环端口、生成临时身份，结束时关闭进程并清理两个测试库。
+
+```bash
+npm run build -w @octafuse/core
+npm run build -w @octafuse/proxy
+npm run build:docker -w @octafuse/admin
+cp -R packages/admin/public packages/admin/.next/standalone/packages/admin/
+cp -R packages/admin/.next/static packages/admin/.next/standalone/packages/admin/.next/
+npx tsx scripts/smoke/test-moonlight-recovery.ts
+```
+
+[恢复脚本](../scripts/smoke/test-moonlight-recovery.ts)从 0049 升至 0051 核对 43 个关系，迁移重试、异库恢复、恢复后重试和源库隔离分别核对 46 个关系。恢复库启动 Admin standalone 和[正式 Proxy 的回环 HTTP 入口](../scripts/smoke/moonlight-recovery-proxy.mjs)。Admin 登录与组路由回读均返回 200，模型和资源匹配。恢复密钥请求 /v1/chat/completions 返回 200，模拟上游核对资源凭据和映射模型，收到一次请求。按同一请求 ID 联查成功日志、结算和供应商用量，用户扣费 0.80、上游成本 0.30。累计 3 笔、扣费 2.40，供应商余额 99.40。
+
+设置 `OCTAFUSE_WEBSITE_ROOT` 和独立测试库后，`npm run test:unit` 通过 2,821 项，零跳过。供应商与分组路由 13 项通过。充值与用量共用同一计费单位，删除返回 409 后余额为 99，按流水 ID 核对充值 100 和用量 −1。其余外键与唯一约束错误原样抛出。`npm run typecheck`、`npm run verify:proxy-bundle`、`npm run test:docs` 和 `git diff --check` 通过。原始日志与截图仅保留在本地。
+
+### I1 默认部署与容器验收
+
+以下为修订前候选的 CI 记录。GitHub Actions 在 [PR #12 的 Docker Compose Smoke 运行](https://github.com/uio-o/MoonLight/actions/runs/52370965027)中完成容器验收。两个作业均检出合并预览 `f328d3a0`，其文件树与候选 `f94fd485` 一致。
+
+`typecheck-admin` 通过依赖审计、类型检查、单元测试与关键写入契约、管理端静态检查、Core 和 Proxy 构建及代理产物校验。该作业跳过的 14 项数据库集成测试已在本地隔离 PostgreSQL 全量回归中通过。
+
+`smoke-node-pg` 用 Compose 构建迁移、Proxy 和 Admin 镜像。PostgreSQL 就绪后执行 51 项迁移，零跳过。Proxy 的 `/health` 与 Admin 的 `/` 均通过健康检查。严格模式开启（`GATEWAY_SMOKE_STRICT=1`），管理端与写入检查均启用。鉴权、管理写入、审计日志、并发扣费、跨池扣费和钱包发放幂等均通过，随后清理容器、网络及测试卷。
+
+真实商业上游、实际成图与扣费、生产升级、跨主机备份和发布未实测。

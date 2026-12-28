@@ -11,10 +11,93 @@ import { createPostgresStorageContext, PROVIDER_IMPORT_PENDING_API_KEY } from '@
 import { migratePostgresThroughForTest } from '../../../../core/src/migrate/postgres-test-runner.js';
 import { migratePostgres } from '../../../../core/src/migrate/postgres.js';
 import { createAdminApp } from '@/lib/admin-app';
+import { deleteProviderService } from '@/lib/services/admin/providers-service';
 import { getModelService, listModelsService } from '@/lib/services/admin/models-service';
 import type { AdminPermission } from '@/lib/admin-principal';
 
 const databaseUrl = process.env.MOONLIGHT_TEST_DATABASE_URL;
+
+test('M7: provider deletion returns 409 and retains supplier wallet and usage history', { skip: !databaseUrl }, async t => {
+	const storage = await createPostgresStorageContext(databaseUrl!);
+	const { client } = storage;
+	assert.equal(client.driver, 'postgres');
+	const sql = client.raw;
+	const admin = createAdminApp();
+	const site = randomUUID();
+	const account = randomUUID();
+	const resource = randomUUID();
+	const actor = 'admin_key:' + site;
+	const walletPath = '/admin/moonlight/accounts/' + account + '/wallet';
+	t.after(async () => {
+		try {
+			await sql`DELETE FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_ledger WHERE account_id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_wallets WHERE account_id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_accounts WHERE id = ${account}`;
+			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`;
+		} finally {
+			await sql.end();
+		}
+	});
+
+	const createProvider = await admin.request('/admin/providers', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ id: site, name: site, kind: '__custom__', api_key: PROVIDER_IMPORT_PENDING_API_KEY }),
+	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
+	assert.equal(createProvider.status, 200);
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind)
+		VALUES (${account}, ${site}, ${site}, 'custom')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_discovery_accounts (account_id, attempt_id, running)
+		VALUES (${account}, ${account}, false)`;
+	const wallet = await admin.request(walletPath, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ kind: 'topup', external_ref: account, currency: 'CNY', amount: 500, credits: 100 }),
+	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
+	assert.equal(wallet.status, 200);
+	const topups = await sql`SELECT unit FROM octafuse_gateway.moonlight_supplier_ledger
+		WHERE account_id = ${account} AND external_ref = ${account} AND kind = 'topup'`;
+	assert.equal(topups.length, 1);
+	const unit = topups[0].unit;
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_ledger
+		(account_id, unit, kind, request_id, attempt, resource_id, quantity)
+		VALUES (${account}, ${unit}, 'usage', ${randomUUID()}, 1, ${resource}, -1)`;
+
+	const response = await admin.request('/admin/providers/' + site, {
+		method: 'DELETE',
+	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
+	assert.equal(response.status, 409);
+	const [provider] = await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${site}`;
+	const [discovery] = await sql`SELECT account_id FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
+	const wallets = await sql`SELECT unit, balance::float AS balance FROM octafuse_gateway.moonlight_supplier_wallets
+		WHERE account_id = ${account}`;
+	const ledger = await sql`SELECT kind, quantity::float AS quantity, balance_after::float AS balance
+		FROM octafuse_gateway.moonlight_supplier_ledger
+		WHERE account_id = ${account} AND unit = ${unit} ORDER BY id`;
+	assert.equal(provider?.id, site);
+	assert.equal(discovery?.account_id, account);
+	assert.deepEqual([...wallets], [{ unit, balance: 99 }]);
+	assert.deepEqual([...ledger], [
+		{ kind: 'topup', quantity: 100, balance: 100 },
+		{ kind: 'usage', quantity: -1, balance: 99 },
+	]);
+});
+
+test('M7: unrelated provider deletion errors propagate unchanged', async () => {
+	for (const failure of [
+		Object.assign(new Error(), { code: '23503', constraint_name: 'model_routes_provider_id_fkey' }),
+		new Error('delete', { cause: { code: '23503', constraint_name: 'other_fkey' } }),
+		Object.assign(new Error(), { code: '23505', constraint_name: 'moonlight_supplier_wallets_account_id_fkey' }),
+	]) {
+		const repos = {
+			routes: { listModelRoutesWithJoins: async () => [] },
+			providers: { deleteProviderById: async () => { throw failure; } },
+		} as unknown as Parameters<typeof deleteProviderService>[0];
+		await assert.rejects(deleteProviderService(repos, 'fixture'), error => error === failure);
+	}
+});
 
 test('M1: manage supplier resources through admin and dispatch only mapped, callable credentials', { skip: !databaseUrl }, async t => {
 	const storage = await createPostgresStorageContext(databaseUrl!);
