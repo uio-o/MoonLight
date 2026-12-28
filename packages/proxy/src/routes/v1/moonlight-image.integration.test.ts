@@ -12,6 +12,7 @@ type Call = {
 	multipart?: Record<string, unknown>;
 	contentType: string;
 	credential: string | undefined;
+	geminiKey: string | null;
 };
 
 const openAiUsage = {
@@ -76,12 +77,14 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 					body = {};
 				}
 			}
+			const url = new URL(req.url!, 'http://127.0.0.1');
 			const call: Call = {
-				path: new URL(req.url!, 'http://127.0.0.1').pathname,
+				path: url.pathname,
 				body,
 				multipart,
 				contentType,
-				credential: req.headers.authorization as string | undefined,
+				credential: req.headers.authorization,
+				geminiKey: url.searchParams.get('key'),
 			};
 			calls.push(call);
 			const reply = replies.get(call.path);
@@ -480,6 +483,57 @@ test('MoonLight real proxy image entries with isolated PostgreSQL and HTTP upstr
 		await stream.accounted();
 		assert.deepEqual(calls.map((call) => call.path), [direct.streamPath]);
 		assert.deepEqual(calls[0].body, generate);
+	});
+
+	await t.test('A07: Gemini image calls consume one weighted round-robin slot per request', async () => {
+		await reset();
+		const first = await resource('gemini', 'round-robin');
+		const second = await resource('gemini', 'round-robin');
+		const targets = [first, second];
+		const credentials = ['fixture-gemini-a', 'fixture-gemini-b'];
+		await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET model_routing_enabled = true WHERE id = ${group}`;
+		try {
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET sticky_enabled = false,
+				tier_strategies = '{"10":"weighted_round_robin"}' WHERE gateway_group_id = ${group} AND gateway_model_id = ${modelId}`;
+			// Use distinct credentials at the same site, and the same endpoint for both.
+			await sql`UPDATE octafuse_gateway.moonlight_resources SET supplier_account_id = ${first.id}, credential_ref = ${first.id} WHERE id = ${second.id}`;
+			const event = 'data: ' + JSON.stringify(geminiImage) + '\n\n';
+			for (const [position, target] of targets.entries()) {
+				await sql`INSERT INTO octafuse_gateway.moonlight_resource_credentials (resource_id, api_key) VALUES (${target.id}, ${credentials[position]})`;
+				await sql`INSERT INTO octafuse_gateway.moonlight_group_model_resources (gateway_group_id, gateway_model_id, resource_id, priority, position, weight)
+					VALUES (${group}, ${modelId}, ${target.id}, 10, ${position}, 1)`;
+			}
+			replies.set(first.path, res => json(res, geminiImage));
+			replies.set(first.streamPath, res => {
+				res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(event);
+			});
+			const resources: string[] = [];
+			for (const streaming of [false, false, false, false, true, true, true, true]) {
+				const before = calls.length;
+				const result = await send(streaming ? streamPath + '?alt=sse' : geminiPath, generate);
+				assert.equal(result.response.status, 200);
+				if (streaming) assert.equal(await result.response.text(), event);
+				else assert.deepEqual(await result.response.json(), geminiImage);
+				await result.accounted();
+				assert.deepEqual(calls.slice(before).map(call => call.path), [streaming ? first.streamPath : first.path]);
+				const requestId = result.response.headers.get('x-octafuse-request-id');
+				assert.ok(requestId);
+				const rows = await sql`SELECT l.upstream_attempt_count, s.calculation_snapshot
+					FROM octafuse_gateway.api_key_request_logs l JOIN octafuse_gateway.moonlight_settlements s ON s.request_id = l.id
+					WHERE l.id = ${requestId}`;
+				assert.equal(rows.length, 1);
+				assert.equal(rows[0].upstream_attempt_count, 1);
+				assert.equal(rows[0].calculation_snapshot.attempts.length, 1);
+				resources.push(rows[0].calculation_snapshot.attempts[0].resourceId);
+			}
+			assert.deepEqual(calls.map(call => call.geminiKey), [...credentials, ...credentials, ...credentials, ...credentials]);
+			assert.deepEqual(resources, [...targets, ...targets, ...targets, ...targets].map(target => target.id));
+		} finally {
+			await sql`DELETE FROM octafuse_gateway.moonlight_group_model_resources WHERE gateway_group_id = ${group}`;
+			await sql`UPDATE octafuse_gateway.moonlight_group_models SET sticky_enabled = NULL, tier_strategies = '{}'
+				WHERE gateway_group_id = ${group} AND gateway_model_id = ${modelId}`;
+			await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET model_routing_enabled = false WHERE id = ${group}`;
+		}
 	});
 
 	await t.test('OpenAI direct fallback preserves generation options, JSON and multipart edit masks', async () => {

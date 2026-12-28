@@ -79,6 +79,7 @@
 		"./storage/runtime-database-config": "./src/storage/runtime-database-config.ts",
 		"./storage/context": "./src/storage/context.ts",
 		"./upstream-protocol": "./src/upstream-protocol.ts",
+		"./moonlight-routing": "./src/moonlight-routing.ts",
 		"./provider-endpoints": "./src/provider-endpoints.ts",
 		"./provider-quota": "./src/provider-quota/index.ts",
 		"./route-topology": "./src/route-topology.ts",

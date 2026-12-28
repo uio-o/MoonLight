@@ -39,6 +39,28 @@ Authorization: Bearer sk-admin-<64 hex characters>
 
 PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模型内部 ID 数组），省略数组时沿用已存清单。白名单必须非空，空黑名单允许组内全部可用模型。`all` 关闭限制并保留清单，恢复限制时须指定模式。非法输入返回 400，找不到密钥或相应授权时返回 404。
 
+### 分组路由整组编辑
+
+使用 PostgreSQL 16 并应用迁移 `0049`。下表路径相对公开管理入口 `/api/admin/moonlight`。目录响应对调用凭据和上游地址脱敏。
+
+| 方法与路径 | 权限 | 请求与结果 |
+|---|---|---|
+| `GET /group-route-catalog` | `routes.read` | 返回网关模型、资源、映射状态与端点能力、跨组引用 |
+| `GET /groups/:groupId/routes` | `routes.read` | 返回分组设置、策略版本及完整模型路由。未切换到逐模型路由的旧组通过兼容视图读取，返回零目标模型 |
+| `POST /group-routes` | `routes.write` | 一次创建分组和模型路由。提交新 UUID `request_id`、`name` 和 `models`，`policy_version` 省略或为 `null`。成功返回 201 和 `data: { id, policy_version }` |
+| `PUT /groups/:groupId/routes` | `routes.write` | 在同一事务中校验并替换整组路由。提交此前读到的 `policy_version`，版本不一致返回 409。成功返回 200 和同形状回执 |
+
+收到回执后，使用 `id` 请求整组配置，核对返回版本和拓扑。请求体上限为 4 MiB，超限返回 413。同一操作人以同一路径和规范化内容重试相同 `request_id` 时，服务端返回原回执。请求内容或操作人不符时返回 409。
+
+服务端在持有请求 ID 锁并确认无回执后，才会返回带原 `request_id` 的结构化拒绝。`group_route_version_conflict` 表示版本已推进，可回读当前配置、比较草稿并用确认后的版本和新请求 ID 保存。`group_route_save_rejected` 表示该次写入已确认拒绝。响应中断、5xx 或响应缺少匹配的拒绝码和请求 ID 时，应保留草稿和原请求 ID 继续核对。
+
+请求体字段包括唯一 UUID request_id、name、description、enabled、可空 policy_version、prefer_request_protocol、allow_protocol_conversion，以及 models 数组。每个模型含 gateway_model_id、可空的模型级协议和粘性覆盖、tier_strategies，以及 resource_id、priority、weight、enabled 组成的 targets。prefer_request_protocol、allow_protocol_conversion、sticky_enabled 和 sticky_idle_ttl_seconds 为空时继承分组默认值。tier_strategies 支持 weighted_round_robin、weighted_random、hash_affinity 和 weight_priority。主备层按 priority 降序执行，层内轮询按资源权重进入逐请求游标，随机按权重抽取本轮首选，哈希对组、模型、用户和入口做稳定加权排序，权重优先按权重降序。候选集合在进入调度前已按资源去重，所以同站不同密钥各计一份，同资源多协议端点不增加权重。分组或模型粘性只能将仍有效的同组资源排到当前协议带首位，不会让转换端点越过请求协议优先带。资源必须属于当前可见目录且存在该模型的有效映射，停用的既有目标可以继续保存以便恢复。模型可没有目标，表示可编辑的空路由。重复 request_id 只有在操作人、路径和规范化请求体完全相同时返回原回执，内容变化返回 409。未授权返回 403，模型或资源候选无效返回 400，组不存在返回 404。
+
+代理请求日志的 `route_trace.moonlight` 包含生效组与模型、请求协议、协议开关值、策略版本、逐项继承来源、层策略、粘性资源、排好序的候选端点及被排除原因。`upstream_attempt_count` 与 `moonlight_settlements.calculation_snapshot.attempts` 记录实际出站次数和各次成本，失败切换不会创建第二笔用户结算。开启保本或上游成本计费时，无可核算的价格资源在出站前跳过，原因记录为 `unknown_upstream_price`。配置预览展示确定性协议、层和策略排序，无粘性、当前健康、限流、上游响应与随机样本时不预测线上单次赢家。
+
+
+端点 `source` 取值为 `mapping_endpoints`（映射端点清单）、`mapping_operation`（映射指定操作）或 `protocol_default`（协议默认推断）。`usable` 反映该协议和操作能否解析出站点端点。`entries` 列出可处理的请求协议、操作和适配器，`priced` 是同时满足成本资料要求的子集。编辑器使用分组保本和成本计费设置决定是否应用价格过滤，并对模型候选按资源去重。
+
 ## MoonLight 供应商资源
 
 站点沿用供应商（Providers）及其协议端点。列表和详情返回行版本 `version`。站点创建和更新成功时返回 `data.version`。编辑时可在 `PATCH /admin/providers/:id` 请求体里带上打开表单时的版本，数据库按版本更新，冲突返回 409。页面按写入版本核对回读结果，回读失败后重试只查询。写入回执丢失或其他会话已更新该行时，需重新打开记录核对。

@@ -5,7 +5,7 @@ import type { AdminPermission } from './admin-principal';
 import type { AdminNavNameKey } from './admin-nav';
 
 export const ADMIN_PAGE_PERMISSIONS: Record<AdminNavNameKey, AdminPermission> = {
-	dashboard: 'dashboard.read', providers: 'providers.read', models: 'models.read', routes: 'routes.read',
+	dashboard: 'dashboard.read', providers: 'providers.read', models: 'models.read', groupRoutes: 'routes.read', routes: 'routes.read',
 	playground: 'routes.write', simulator: 'routes.write',
 	users: 'users.read', apiKeys: 'user_keys.read', requestLogs: 'logs.read', auditLogs: 'audit.read',
 	toolsConfig: 'rest.read', mcpServers: 'mcp.read', modelUsage: 'analytics.models.read',

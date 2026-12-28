@@ -2,7 +2,8 @@
  * D1 → Postgres ETL / 对账的表注册表（单一来源）。
  *
  * 新增迁移建表时，必须在这里登记：要么加入 `ETL_TABLES`（参与迁移），要么加入
- * `ETL_EXCLUDED_TABLES`（明确不迁并写明原因）。`migration-tables.test.ts` 会比对
+ * `ETL_EXCLUDED_TABLES`（明确不迁），要么加入 `ETL_POSTGRES_ONLY_PRESERVED_TABLES`（目标库保留）。
+ * `migration-tables.test.ts` 会比对
  * `packages/core/migrations-*` 实际建出的表，漏登记 CI 直接失败。
  */
 
@@ -143,6 +144,8 @@ export const ETL_POSTGRES_ONLY_PRESERVED_TABLES = {
 	moonlight_gateway_group_resources: '分组资源关系仅在 PostgreSQL 维护；依赖网关分组和资源。',
 	moonlight_user_group_authorizations: '用户分组授权仅在 PostgreSQL 维护；依赖 users 和网关分组。',
 	moonlight_group_models: '分组模型路由依赖网关分组及模型，保留空路由。',
+	moonlight_group_model_resources: '逐模型路由的资源、优先级与权重仅在 PostgreSQL 维护，依赖分组模型和资源。',
+	moonlight_group_route_receipts: '分组路由保存的幂等回执仅在 PostgreSQL 维护，依赖网关分组。',
 	moonlight_settlements: '请求结算仅在 PostgreSQL 维护；依赖请求日志、用户、密钥和网关分组。',
 	moonlight_cash_ledger: '现金收退款流水仅在 PostgreSQL 维护；依赖用户和结算。',
 	moonlight_admin_audit_logs: 'MoonLight 管理审计日志仅在 PostgreSQL 维护。',

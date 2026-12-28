@@ -111,12 +111,16 @@ function makeRepos(input: {
 		const sql = strings.join(' ? ');
 		queries.push(sql);
 		if (sql.includes('moonlight_enabled')) return Promise.resolve(input.access ?? [accessRow()]);
-		if (sql.includes('moonlight_gateway_group_resources')) {
+		if (sql.includes('moonlight_effective_group_model_resources')) {
 			return Promise.resolve(input.routes ?? routeRows());
 		}
 		if (sql.includes('moonlight_gateway_models')) return Promise.resolve(input.models ?? [MODEL_ROW]);
 		throw new Error(`unexpected moonlight query: ${sql}`);
-	}) as unknown;
+	});
+	Object.assign(raw, { begin: async (options: string, read: (sql: typeof raw) => unknown) => {
+		assert.equal(options, "isolation level repeatable read read only");
+		return read(raw);
+	} });
 
 	const repos = {
 		systemConfig: { getConfig: async () => null },

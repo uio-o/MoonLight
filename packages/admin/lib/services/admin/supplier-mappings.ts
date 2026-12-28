@@ -21,14 +21,14 @@ export async function listSupplierMappings(client: PgClient, site: string, resou
 			m.upstream_protocol, m.enabled, m.updated_at,
 			(SELECT count(DISTINCT gm_ref.gateway_group_id)::int
 			 FROM octafuse_gateway.moonlight_group_models gm_ref
-			 JOIN octafuse_gateway.moonlight_gateway_group_resources gr
-				ON gr.gateway_group_id = gm_ref.gateway_group_id AND gr.resource_id = m.resource_id AND gr.enabled
+			 JOIN octafuse_gateway.moonlight_effective_group_model_resources gr
+				ON gr.gateway_group_id = gm_ref.gateway_group_id AND gr.gateway_model_id = gm_ref.gateway_model_id AND gr.resource_id = m.resource_id AND gr.enabled
 			 WHERE gm_ref.gateway_model_id = m.gateway_model_id) AS group_reference_count,
 			(SELECT COALESCE(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) ORDER BY g.name, g.id), '[]'::jsonb)
 			 FROM octafuse_gateway.moonlight_group_models gm_ref
 			 JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = gm_ref.gateway_group_id
-			 JOIN octafuse_gateway.moonlight_gateway_group_resources gr
-				ON gr.gateway_group_id = g.id AND gr.resource_id = m.resource_id AND gr.enabled
+			 JOIN octafuse_gateway.moonlight_effective_group_model_resources gr
+				ON gr.gateway_group_id = g.id AND gr.gateway_model_id = gm_ref.gateway_model_id AND gr.resource_id = m.resource_id AND gr.enabled
 			 WHERE gm_ref.gateway_model_id = m.gateway_model_id) AS groups
 			FROM octafuse_gateway.moonlight_resource_model_mappings m
 			JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = m.gateway_model_id
@@ -83,8 +83,8 @@ export async function disableSupplierMapping(client: PgClient, site: string, act
 		if (!mapping) throw notFound('Mapping not found');
 		const groups = await sql`SELECT g.id, g.name FROM octafuse_gateway.moonlight_group_models gm_ref
 			JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = gm_ref.gateway_group_id
-			JOIN octafuse_gateway.moonlight_gateway_group_resources gr
-				ON gr.gateway_group_id = g.id AND gr.resource_id = ${resourceId} AND gr.enabled
+			JOIN octafuse_gateway.moonlight_effective_group_model_resources gr
+				ON gr.gateway_group_id = g.id AND gr.gateway_model_id = gm_ref.gateway_model_id AND gr.resource_id = ${resourceId} AND gr.enabled
 			WHERE gm_ref.gateway_model_id = ${mapping.gateway_model_id} ORDER BY g.name, g.id`;
 		if (mapping.enabled) {
 			await sql`UPDATE octafuse_gateway.moonlight_resource_model_mappings SET enabled = FALSE, updated_at = NOW() WHERE id = ${mappingId}`;

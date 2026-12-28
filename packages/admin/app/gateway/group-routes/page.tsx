@@ -1,0 +1,535 @@
+"use client";
+import {
+	useState,
+	useEffect,
+	useCallback,
+	useLayoutEffect,
+	useRef,
+} from "react";
+import { useTranslations } from "next-intl";
+import { AdminPageTitle } from "@/components/admin-page-title";
+import { useAdminPageAccess } from "@/lib/admin-page-permissions";
+import {
+	api,
+	blank,
+	detail,
+	matches,
+	payload,
+	RequestError,
+	type Group,
+	type Draft,
+	type Catalog,
+	type Pending,
+	type Receipt,
+} from "./editor";
+import { Topology } from "./topology";
+import { CurrentVersion } from "./current-version";
+import "./group-routes.css";
+
+type Session = {
+	modelSearch?: string;
+	operation?: string;
+	draft: Draft;
+	pending?: Pending;
+	versionConflict?: boolean;
+	filter: string;
+	view: "model" | "resource";
+	dirty: boolean;
+	listSearch?: string;
+	listScroll?: number;
+};
+function start(draft: Draft): Session {
+	return { draft, filter: "", view: "model", dirty: !draft.id };
+}
+function persist(key: string, session: Session | null) {
+	try {
+		if (session?.dirty) sessionStorage.setItem(key, JSON.stringify(session));
+		else sessionStorage.removeItem(key);
+	} catch {
+		/* Keep the in-memory draft when browser storage is unavailable. */
+	}
+}
+export default function GroupRoutesPage() {
+	const t = useTranslations("groupRoutes");
+	const access = useAdminPageAccess();
+	const writable = access?.permissions.includes("routes.write") ?? false;
+	const key = "moonlight.routes:" + access?.type + ":" + access?.id;
+	const [groups, setGroups] = useState<Group[]>([]);
+	const [catalog, setCatalog] = useState<Catalog>();
+	const [session, setSession] = useState<Session | null>(null);
+	const [closed, setClosed] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
+	const [saved, setSaved] = useState(false);
+	const [search, setSearch] = useState("");
+	const [current, setCurrent] = useState<Draft>();
+	const draft = session?.draft;
+	const editing = !!draft && !!catalog && !closed;
+	const page = useRef<HTMLDivElement>(null);
+	const heading = useRef<HTMLHeadingElement>(null);
+	const currentHeading = useRef<HTMLHeadingElement>(null);
+	const searchField = useRef<HTMLInputElement>(null);
+	const listFocus = useRef<HTMLElement | null>(null);
+	const editorFocus = useRef<HTMLElement | null>(null);
+	const listScroll = useRef(0);
+	const editorScroll = useRef(0);
+	const restore = useRef(false);
+	const workspace = () =>
+		page.current?.closest(".admin-workspace") ?? document.scrollingElement;
+	useLayoutEffect(() => {
+		if (!restore.current) return;
+		restore.current = false;
+		const previous = editing ? editorFocus.current : listFocus.current;
+		const fallback = editing ? heading.current : searchField.current;
+		const target =
+			previous?.isConnected &&
+			!previous.matches(":disabled") &&
+			!previous.closest("[hidden]")
+				? previous
+				: fallback;
+		target?.focus({ preventScroll: true });
+		const scroll = workspace();
+		if (scroll)
+			scroll.scrollTop = editing ? editorScroll.current : listScroll.current;
+	}, [editing]);
+	useLayoutEffect(() => {
+		if (current) currentHeading.current?.focus();
+	}, [current]);
+	function captureList(trigger: HTMLElement) {
+		listFocus.current = trigger;
+		listScroll.current = workspace()?.scrollTop ?? listScroll.current;
+		restore.current = true;
+	}
+	function closeEditor() {
+		editorScroll.current = workspace()?.scrollTop ?? 0;
+		restore.current = true;
+		setClosed(true);
+		setError("");
+	}
+	const refresh = useCallback(async () => {
+		const [list, options] = await Promise.all([
+			api<Group[]>("groups"),
+			api<Catalog>("group-route-catalog"),
+		]);
+		setGroups(list);
+		setCatalog(options);
+	}, []);
+	useEffect(() => {
+		if (!access) return;
+		let active = true;
+		refresh()
+			.then(() => {
+				if (!active || !writable) return;
+				try {
+					const raw = sessionStorage.getItem(key);
+					if (raw) {
+						const restored = JSON.parse(raw) as Session;
+						setSession(restored);
+						setSearch(restored.listSearch ?? "");
+						listScroll.current = restored.listScroll ?? 0;
+					}
+				} catch {
+					sessionStorage.removeItem(key);
+				}
+			})
+			.catch((e) => setError(e.message));
+		return () => {
+			active = false;
+		};
+	}, [access, key, writable, refresh]);
+	function change(next: Session | null) {
+		const state = next && {
+			...next,
+			listSearch: next.listSearch ?? search,
+			listScroll: listScroll.current,
+		};
+		setSession(state);
+		persist(key, state);
+		setSaved(false);
+	}
+	function patch(values: Partial<Draft>) {
+		if (session && writable && !session.pending)
+			change({
+				...session,
+				dirty: true,
+				draft: { ...session.draft, ...values },
+			});
+	}
+	async function open(id?: string, trigger?: HTMLElement) {
+		if (session?.pending) {
+			if (closed && trigger) captureList(trigger);
+			setClosed(false);
+			return;
+		}
+		if (session?.dirty && !window.confirm(t("discard"))) return;
+		setBusy(true);
+		setError("");
+		try {
+			const next = id ? await api<Draft>(detail(id)) : blank();
+			if (trigger && !editing) captureList(trigger);
+			editorFocus.current = null;
+			editorScroll.current = 0;
+			change(start(next));
+			setCurrent(undefined);
+			setClosed(false);
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+	async function save() {
+		if (!session || !draft || busy || !writable || session.versionConflict)
+			return;
+		setBusy(true);
+		setError("");
+		setSaved(false);
+		let pending = session.pending ?? {
+			body: payload(draft, crypto.randomUUID()),
+		};
+		change({ ...session, dirty: true, pending });
+		try {
+			if (!pending.receipt) {
+				const receipt = await api<Receipt>(
+					draft.id ? detail(draft.id) : "group-routes",
+					draft.id ? "PUT" : "POST",
+					pending.body
+				);
+				pending = { ...pending, receipt };
+				change({ ...session, dirty: true, pending });
+			}
+			const actual = await api<Draft>(detail(pending.receipt!.id));
+			if (!matches(actual, pending)) throw new Error(t("mismatch"));
+			await refresh();
+			change({ ...session, draft: actual, pending: undefined, dirty: false });
+			setSaved(true);
+		} catch (e) {
+			if (!pending.receipt && e instanceof RequestError) {
+				const rejection = e.confirmedRejection(pending.body.request_id);
+				if (rejection) {
+					change({
+						...session,
+						pending: undefined,
+						dirty: true,
+						versionConflict: rejection === "version",
+					});
+					setCurrent(undefined);
+				}
+			}
+			setError(
+				(e instanceof Error ? e.message : String(e)) + " · " + t("retained")
+			);
+		} finally {
+			setBusy(false);
+		}
+	}
+	async function compareCurrent(session: Session) {
+		if (!session.draft.id) return;
+		setBusy(true);
+		setError("");
+		try {
+			setCurrent(await api<Draft>(detail(session.draft.id)));
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+	function discardDraft() {
+		const message =
+			session?.pending && !session.pending.receipt
+				? "discardUnknown"
+				: "discard";
+		if (!window.confirm(t(message))) return;
+		change(null);
+		setCurrent(undefined);
+		closeEditor();
+		void refresh().catch((e) => setError(e.message));
+	}
+	const locked = !writable || busy || !!session?.pending;
+	return (
+		<div className="ml-page" ref={page}>
+			<header className="ml-title">
+				<AdminPageTitle>{t("title")}</AdminPageTitle>
+				<div className="ml-actions">
+					<button
+						disabled={busy}
+						onClick={() => {
+							setError("");
+							void refresh().catch((e) => setError(e.message));
+						}}
+					>
+						{t("refresh")}
+					</button>
+					{writable && (
+						<button
+							className="ml-primary"
+							disabled={busy || !catalog}
+							onClick={(e) => void open(undefined, e.currentTarget)}
+						>
+							＋ {t("new")}
+						</button>
+					)}
+				</div>
+			</header>
+			{error && (
+				<div role="alert" className="ml-error">
+					{error}
+				</div>
+			)}
+			{
+				<section className="ml-card" hidden={editing}>
+					<div className="ml-card-heading">
+						<h2>{t("groups")}</h2>
+						<input
+							type="search"
+							ref={searchField}
+							aria-label={t("search")}
+							placeholder={t("search")}
+							value={search}
+							onChange={(e) => {
+								setSearch(e.target.value);
+								if (session) change({ ...session, listSearch: e.target.value });
+							}}
+						/>
+					</div>
+					{session?.dirty && (
+						<button
+							className="ml-primary"
+							onClick={(e) => {
+								captureList(e.currentTarget);
+								setClosed(false);
+							}}
+						>
+							{t("resume")} · {draft?.name || t("new")}
+						</button>
+					)}
+					<div className="ml-groups">
+						{groups
+							.filter((g) =>
+								g.name.toLowerCase().includes(search.toLowerCase())
+							)
+							.map((g) => (
+								<button
+									disabled={busy}
+									className="ml-group"
+									key={g.id}
+									onClick={(e) => void open(g.id, e.currentTarget)}
+								>
+									<b>{g.name}</b>
+									<span>{g.enabled ? t("on") : t("off")}</span>
+									<small>{t("models", { count: g.model_count })}</small>
+									<strong>{t("configure")} →</strong>
+								</button>
+							))}
+					</div>
+					{!groups.length && <p>{catalog ? t("noGroups") : t("loading")}</p>}
+				</section>
+			}
+			{session && draft && catalog && (
+				<form
+					hidden={!editing}
+					onFocusCapture={(e) => {
+						const target = e.target as HTMLElement;
+						if (
+							target !== heading.current &&
+							!target.hasAttribute("data-close-editor")
+						)
+							editorFocus.current = target;
+					}}
+					onSubmit={(e) => {
+						e.preventDefault();
+						void save();
+					}}
+				>
+					<div className="ml-card">
+						<div className="ml-card-heading">
+							<h2 ref={heading} tabIndex={-1}>
+								{draft.id ? t("configure") : t("new")}
+							</h2>
+							<button
+								type="button"
+								disabled={busy}
+								data-close-editor
+								onClick={closeEditor}
+							>
+								{session.dirty ? t("closeDraft") : t("close")}
+							</button>
+						</div>
+						<fieldset className="ml-settings" disabled={locked}>
+							<label>
+								{t("name")}
+								<input
+									required
+									maxLength={120}
+									value={draft.name}
+									onChange={(e) => patch({ name: e.target.value })}
+								/>
+							</label>
+							<label>
+								{t("description")}
+								<input
+									value={draft.description ?? ""}
+									maxLength={4000}
+									onChange={(e) =>
+										patch({ description: e.target.value || null })
+									}
+								/>
+							</label>
+							<div className="ml-toggles">
+								<label>
+									<input
+										type="checkbox"
+										checked={draft.enabled}
+										onChange={(e) => patch({ enabled: e.target.checked })}
+									/>
+									{t("enabled")}
+								</label>
+								<label>
+									<input
+										type="checkbox"
+										disabled={!draft.allow_protocol_conversion}
+										checked={draft.prefer_request_protocol}
+										onChange={(e) =>
+											patch({ prefer_request_protocol: e.target.checked })
+										}
+									/>
+									{t("prefer")}
+								</label>
+								<label>
+									<input
+										type="checkbox"
+										checked={draft.allow_protocol_conversion}
+										onChange={(e) =>
+											patch({ allow_protocol_conversion: e.target.checked })
+										}
+									/>
+									{t("convert")}
+								</label>
+							</div>
+						</fieldset>
+						<small>
+							{t("costHint")} ·{" "}
+							{t(draft.billing_mode === "upstream_cost" ? "cost" : "price")} ×{" "}
+							{Number(draft.billing_multiplier)} · {t("breakEven")}{" "}
+							{t(draft.break_even_enabled ? "on" : "off")}
+						</small>
+					</div>
+					{session.versionConflict && current && (
+						<CurrentVersion
+							current={current}
+							draftVersion={draft.policy_version}
+							catalog={catalog}
+							headingRef={currentHeading}
+							busy={busy}
+							onKeepDraft={() => {
+								if (!window.confirm(t("confirmUseVersion"))) return;
+								change({
+									...session,
+									versionConflict: false,
+									draft: {
+										...current,
+										name: draft.name,
+										description: draft.description,
+										enabled: draft.enabled,
+										prefer_request_protocol: draft.prefer_request_protocol,
+										allow_protocol_conversion: draft.allow_protocol_conversion,
+										models: draft.models,
+									},
+								});
+								setCurrent(undefined);
+								heading.current?.focus();
+							}}
+						/>
+					)}
+					<Topology
+						group={draft}
+						catalog={catalog}
+						locked={locked}
+						view={session.view}
+						filter={session.filter}
+						modelSearch={session.modelSearch ?? ""}
+						operation={session.operation ?? "responses"}
+						setModelSearch={(modelSearch) =>
+							change({ ...session, modelSearch })
+						}
+						setOperation={(operation) => change({ ...session, operation })}
+						setView={(view) => change({ ...session, view })}
+						setFilter={(filter) => change({ ...session, filter })}
+						update={(models) => patch({ models })}
+					/>
+					<footer className="ml-savebar">
+						<div role="status">
+							{busy
+								? t("busy")
+								: saved
+								? t("verified")
+								: session.pending
+								? t("pending")
+								: session.versionConflict
+								? t("versionConflict")
+								: session.dirty
+								? t("dirty")
+								: t("models", { count: draft.models.length })}
+							{error && <p className="ml-error">{error}</p>}
+						</div>
+						<div className="ml-actions">
+							{session.versionConflict && (
+								<button
+									type="button"
+									disabled={busy}
+									onClick={() => void compareCurrent(session)}
+								>
+									{t("compareCurrent")}
+								</button>
+							)}
+							{(error || session.versionConflict) &&
+								(!session.pending || session.pending.receipt) && (
+									<button
+										type="button"
+										disabled={busy}
+										onClick={() => {
+											const id = session.pending?.receipt?.id ?? draft.id;
+											if (!window.confirm(t("discard"))) return;
+											setBusy(true);
+											void (
+												id ? api<Draft>(detail(id)) : Promise.resolve(blank())
+											)
+												.then((next) => {
+													change(start(next));
+													setCurrent(undefined);
+													setError("");
+												})
+												.catch((e) => setError(String(e)))
+												.finally(() => setBusy(false));
+										}}
+									>
+										{t("reload")}
+									</button>
+								)}
+							{session.dirty && (
+								<button type="button" disabled={busy} onClick={discardDraft}>
+									{t("discardDraft")}
+								</button>
+							)}
+							{writable && (
+								<button
+									className="ml-primary"
+									disabled={
+										busy ||
+										!session.dirty ||
+										!draft.name.trim() ||
+										!!session.versionConflict
+									}
+									type="submit"
+								>
+									{session.pending ? t("retry") : t("save")}
+								</button>
+							)}
+						</div>
+					</footer>
+				</form>
+			)}
+		</div>
+	);
+}

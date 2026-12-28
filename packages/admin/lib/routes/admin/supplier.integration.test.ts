@@ -283,6 +283,12 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 		EXISTS (SELECT 1 FROM octafuse_gateway.moonlight_resource_model_mappings WHERE gateway_model_id = ${concurrentModelId}) AS mapping`;
 	assert.deepEqual([concurrentState[0].catalog_model, concurrentState[0].mapping],
 		mappingRaceResponse.status === 201 ? [true, true] : [false, false]);
+	// A successful race mapping is callable in the legacy groups. Remove the fixture before checking their model lists.
+	await sql.begin(async tx => {
+		await tx`DELETE FROM octafuse_gateway.moonlight_resource_model_mappings WHERE gateway_model_id = ${concurrentModelId}`;
+		await tx`DELETE FROM octafuse_gateway.moonlight_group_models WHERE gateway_model_id = ${concurrentModelId}`;
+		await tx`DELETE FROM octafuse_gateway.models WHERE id = ${concurrentModelId}`;
+	});
 	await sql.unsafe('INSERT INTO octafuse_gateway.moonlight_gateway_models (id, name) VALUES ($1, $2)', [catalogLegacyId, catalogCollisionId]);
 	let releaseCatalogLock!: () => void;
 	let announceCatalogLock!: () => void;
@@ -605,7 +611,7 @@ test('formal migration applies 0048 to a temporary database at the 0047 upgrade 
 	}
 	sql = postgres(temporaryUrl.toString(), { max: 1 });
 	const migrationCount = await sql.unsafe('SELECT count(*)::int AS count FROM octafuse_gateway.schema_migrations') as { count: number }[];
-	assert.equal(migrationCount[0].count, 48);
+	assert.equal(migrationCount[0].count, 49);
 	const rows = await sql.unsafe('SELECT id, name FROM octafuse_gateway.moonlight_gateway_models WHERE id IN ($1, $2, $3)',
 		[legacyId, collisionId, reservedNameId]) as { id: string; name: string }[];
 	assert.equal(rows.length, 3);

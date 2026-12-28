@@ -6,6 +6,7 @@ export type AdminNavNameKey =
 	| 'dashboard'
 	| 'providers'
 	| 'models'
+	| 'groupRoutes'
 	| 'routes'
 	| 'playground'
 	| 'simulator'
@@ -47,6 +48,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
 		items: [
 			{ nameKey: 'providers', href: '/gateway/providers' },
 			{ nameKey: 'models', href: '/gateway/models' },
+			{ nameKey: 'groupRoutes', href: '/gateway/group-routes' },
 			{ nameKey: 'routes', href: '/gateway/routes' },
 		],
 	},

@@ -1,0 +1,232 @@
+.ml-page {
+	max-width: 1380px;
+	margin: auto;
+	padding: 20px;
+	color: #182438;
+	font-size: 14px;
+	overflow-wrap: anywhere;
+}
+.ml-page :is(fieldset, div, section, article, label) {
+	min-width: 0;
+}
+.ml-title,
+.ml-card-heading,
+.ml-savebar,
+.ml-actions,
+.ml-toggles,
+.ml-check,
+.ml-add {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+.ml-title,
+.ml-card-heading,
+.ml-savebar {
+	justify-content: space-between;
+	margin-bottom: 16px;
+}
+.ml-card,
+.ml-savebar,
+.ml-route,
+.ml-group {
+	background: white;
+	border: 1px solid #dce3ed;
+	border-radius: 12px;
+	padding: 20px;
+	margin-bottom: 16px;
+}
+.ml-page h2,
+.ml-page h3 {
+	font-size: 17px;
+	font-weight: 600;
+}
+.ml-page p,
+.ml-page small {
+	display: block;
+	color: #55647b;
+	font-size: 13px;
+	margin: 6px 0;
+	line-height: 1.6;
+}
+.ml-page :is(input:not([type="checkbox"]), select, button) {
+	max-width: 100%;
+	min-width: 0;
+	border: 1px solid #cdd7e6;
+	border-radius: 7px;
+	background: white;
+	padding: 8px 10px;
+	font-size: 14px;
+	line-height: 1.4;
+	color: #22344c;
+}
+.ml-page label:not(.ml-check, .ml-add, .ml-toggles label) {
+	display: grid;
+	gap: 5px;
+	font-size: 13px;
+	color: #41536a;
+}
+.ml-page :is(input, select, button, .ml-target):focus-visible {
+	outline: 2px solid #2563eb;
+	outline-offset: 2px;
+}
+.ml-page input[type="checkbox"] {
+	accent-color: #275ab1;
+	margin-right: 6px;
+}
+.ml-page button:not(:disabled):hover,
+.ml-page button[aria-pressed="true"] {
+	background: #eef4ff;
+	color: #174da1;
+	border-color: #7598d8;
+}
+.ml-page button.ml-primary {
+	color: white;
+	background: #2359b5;
+	border-color: #2359b5;
+}
+.ml-page :disabled {
+	opacity: 0.58;
+	cursor: default;
+}
+.ml-groups {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+	gap: 14px;
+	margin-top: 15px;
+}
+.ml-groups button {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 10px;
+	align-items: center;
+	text-align: left;
+	padding: 18px;
+	margin: 0;
+}
+.ml-group strong,
+.ml-group span {
+	font-size: 13px;
+	color: #2556a5;
+}
+.ml-settings,
+.ml-option-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 15px;
+	margin: 14px 0;
+}
+.ml-toggles {
+	grid-column: 1/-1;
+	gap: 20px;
+}
+.ml-option-grid {
+	grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+}
+.ml-route {
+	padding: 16px;
+	margin: 16px 0 0;
+}
+.ml-options,
+.ml-empty,
+.ml-preview {
+	padding: 12px;
+	background: #f4f7fb;
+	border-radius: 8px;
+	margin: 12px 0;
+}
+.ml-options summary {
+	cursor: pointer;
+	color: #27497b;
+	font-weight: 600;
+}
+.ml-tier {
+	padding: 12px 0;
+	border-top: 1px solid #dce3ed;
+}
+.ml-tier > .ml-actions > b {
+	color: #285494;
+	margin-right: auto;
+}
+.ml-target {
+	display: grid;
+	align-items: center;
+	grid-template-columns: minmax(0, 1fr) 88px 86px auto auto;
+	gap: 13px;
+	margin-top: 10px;
+	padding: 12px;
+	border-radius: 8px;
+	border: 1px solid #e0e6ef;
+}
+.ml-target[draggable="true"] {
+	cursor: grab;
+}
+.ml-add {
+	margin: 10px 0;
+	color: #284575;
+}
+.ml-savebar {
+	position: sticky;
+	bottom: 6px;
+	box-shadow: 0 3px 18px #162c5017;
+	z-index: 3;
+	padding: 12px 16px;
+}
+.ml-page .ml-error {
+	color: #a7263b;
+	background: #fff3f3;
+	padding: 8px;
+}
+@media (max-width: 1000px) {
+	.ml-target {
+		grid-template-columns: 1fr 1fr auto;
+	}
+	.ml-target > div {
+		grid-column: 1/-1;
+	}
+}
+@media (max-width: 620px) {
+	.ml-page {
+		padding: 10px 0;
+	}
+	.ml-card,
+	.ml-route {
+		padding: 12px;
+	}
+	.ml-settings,
+	.ml-option-grid {
+		grid-template-columns: 1fr;
+	}
+	.ml-target {
+		gap: 7px;
+		padding: 8px;
+	}
+	.ml-add select {
+		width: 100%;
+	}
+	.ml-savebar {
+		bottom: 0;
+	}
+	.ml-page :is(button, select, input:not([type="checkbox"])) {
+		min-height: 40px;
+	}
+	.ml-page input:not([type="checkbox"]) {
+		font-size: 16px;
+	}
+}
+
+.ml-page [hidden] {
+	display: none;
+}
+.ml-capability {
+	overflow-wrap: anywhere;
+}
+.ml-preview-tier ul {
+	margin-block: 0.25rem 0.65rem;
+	padding-inline-start: 1.25rem;
+}
+.ml-current-targets {
+	list-style: decimal;
+	padding-inline-start: 1.5rem;
+}

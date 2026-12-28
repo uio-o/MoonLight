@@ -1,4 +1,8 @@
 export type MoonlightSelectionStrategy = 'priority' | 'weighted' | 'sticky_priority';
+export const MOONLIGHT_TIER_STRATEGIES = ['weighted_round_robin', 'weighted_random', 'hash_affinity', 'weight_priority'] as const;
+export type MoonlightTierStrategy = (typeof MOONLIGHT_TIER_STRATEGIES)[number];
+export type MoonlightProtocolBand = 'direct' | 'converted' | 'all';
+
 export type MoonlightTextProtocol = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
 export type MoonlightImageProtocol = 'openai-images' | 'gemini-images';
 export type MoonlightRequestProtocol = MoonlightTextProtocol | MoonlightImageProtocol;
@@ -35,6 +39,12 @@ export interface MoonlightRoutePolicy {
 	preferRequestProtocol: boolean;
 	allowProtocolConversion: boolean;
 	strategy: MoonlightSelectionStrategy;
+	tierStrategies?: Readonly<Record<string, MoonlightTierStrategy>>;
+	nextRoundRobinSlot?: (band: MoonlightProtocolBand, priority: number, totalWeight: number) => number;
+	random?: () => number;
+	/** Preview has no request affinity or live counter. Preserve topology order for dynamic strategies. */
+	preview?: boolean;
+	stickyEnabled?: boolean;
 	affinityKey: string;
 	requiredCapabilities?: readonly string[];
 }
@@ -66,17 +76,18 @@ export function planMoonlightResourceAttempts(
 			convertible.push(candidate);
 		}
 	}
-	const orderedDirect = orderResourceTiers(direct, policy);
-	if (!policy.allowProtocolConversion) return orderedDirect;
-	const orderedConvertible = orderResourceTiers(convertible, policy);
-	return policy.preferRequestProtocol
-		? [...orderedDirect, ...orderedConvertible]
-		: orderResourceTiers([...direct, ...convertible], policy);
+	if (!policy.allowProtocolConversion) return orderResourceTiers(direct, policy, 'direct');
+	if (policy.preferRequestProtocol) {
+		return [...orderResourceTiers(direct, policy, 'direct'), ...orderResourceTiers(convertible, policy, 'converted')];
+	}
+	const eligible = new Set([...direct, ...convertible]);
+	return orderResourceTiers([...unique.values()].filter(candidate => eligible.has(candidate)), policy, 'all');
 }
 
 function orderResourceTiers(
 	candidates: readonly MoonlightResourceCandidate[],
-	policy: MoonlightRoutePolicy
+	policy: MoonlightRoutePolicy,
+	band: MoonlightProtocolBand,
 ): MoonlightResourceCandidate[] {
 	const tiers = new Map<number, MoonlightResourceCandidate[]>();
 	for (const candidate of candidates) {
@@ -86,32 +97,47 @@ function orderResourceTiers(
 	}
 	const ordered = [...tiers.entries()]
 		.sort(([left], [right]) => right - left)
-		.flatMap(([, tier]) => {
-			if (policy.strategy !== 'weighted') return tier;
-			return weightedOrder(tier, policy.affinityKey);
-		});
+		.flatMap(([priority, tier]) => orderTier(tier, policy, band, priority));
 	// Sticky may cross priority tiers within the current protocol band.
-	return policy.strategy === 'sticky_priority'
+	return (policy.stickyEnabled ?? policy.strategy === 'sticky_priority')
 		? ordered.sort((left, right) => Number(Boolean(right.sticky)) - Number(Boolean(left.sticky)))
 		: ordered;
 }
 
-function weightedOrder(
-	candidates: readonly MoonlightResourceCandidate[],
-	affinityKey: string
-): MoonlightResourceCandidate[] {
+function orderTier(tier: MoonlightResourceCandidate[], policy: MoonlightRoutePolicy, band: MoonlightProtocolBand, priority: number) {
+	if (tier.length <= 1) return tier;
+	const strategy = policy.tierStrategies?.[priority];
+	if (strategy === 'weight_priority') return tier.sort((left, right) => right.weight - left.weight);
+	if (policy.preview) return tier;
+	if (strategy === 'weighted_round_robin') {
+		const total = tier.reduce((sum, candidate) => sum + candidate.weight, 0);
+		let slot = policy.nextRoundRobinSlot?.(band, priority, total) ?? 0;
+		// Locate the weighted slot without expanding or repeating resource IDs.
+		const start = tier.findIndex(candidate => (slot -= candidate.weight) < 0);
+		return start > 0 ? [...tier.slice(start), ...tier.slice(0, start)] : tier;
+	}
+	if (strategy === 'weighted_random') return weightedOrder(tier, total => (policy.random ?? Math.random)() * total);
+	if (strategy === 'hash_affinity') {
+		return tier.map(candidate => {
+			const hash = stableHash(JSON.stringify([policy.affinityKey, candidate.resourceId]));
+			return { candidate, score: candidate.weight / -Math.log((hash + 0.5) / 2 ** 32) };
+		}).sort((left, right) => right.score - left.score || left.candidate.resourceId.localeCompare(right.candidate.resourceId))
+			.map(({ candidate }) => candidate);
+	}
+	if (policy.strategy !== 'weighted') return tier;
+	// Legacy groups keep deterministic weighted behavior until a tier is configured.
+	let round = 0;
+	return weightedOrder(tier, total => stableHash(policy.affinityKey + ':' + round++) % total);
+}
+
+function weightedOrder(candidates: MoonlightResourceCandidate[], chooseSlot: (totalWeight: number) => number): MoonlightResourceCandidate[] {
 	const remaining = [...candidates];
 	const ordered: MoonlightResourceCandidate[] = [];
-	let round = 0;
 	while (remaining.length > 0) {
 		const totalWeight = remaining.reduce((total, candidate) => total + candidate.weight, 0);
-		let slot = stableHash(`${affinityKey}:${round}`) % totalWeight;
-		const selectedIndex = remaining.findIndex((candidate) => {
-			slot -= candidate.weight;
-			return slot < 0;
-		});
+		let slot = chooseSlot(totalWeight);
+		const selectedIndex = remaining.findIndex(candidate => (slot -= candidate.weight) < 0);
 		ordered.push(remaining.splice(selectedIndex, 1)[0]);
-		round += 1;
 	}
 	return ordered;
 }
