@@ -23,6 +23,8 @@ export type AdminUserCreateInput = {
 	external_system?: string | null;
 	external_user_id?: string | null;
 	email: string;
+	/** MoonLight gateway groups to authorize as part of the initial account setup. */
+	moonlight_group_ids?: string[];
 	budget_max?: number | null;
 	budget_base?: number | null;
 	budget_period?: BudgetPeriod;
@@ -93,7 +95,7 @@ export type AdminBudgetTransitionPreviewOutput = {
 
 /** ---------- `/admin/keys` 请求体 ---------- */
 export type AdminKeyCreateInput = {
-	/** 已有用户时直接关联；与 `external_system` + `external_user_id` 二选一 */
+	/** 已有用户 ID。外部身份直接创建并签发入口保持关闭。 */
 	user_id?: string;
 	external_system?: string | null;
 	external_user_id?: string | null;
@@ -101,6 +103,8 @@ export type AdminKeyCreateInput = {
 	email?: string | null;
 	name?: string | null;
 	metadata?: unknown;
+	/** MoonLight 下游访问绑定的网关组。 */
+	group_id?: string | null;
 	/** 写入 `key_created` 审计的 `reason_text`（仅本次真正新建密钥时） */
 	reason?: string;
 };

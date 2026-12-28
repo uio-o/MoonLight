@@ -29,7 +29,7 @@ import {
 	buildTierKeyPrefix,
 	resolveRouteStrategyPlan,
 } from '../../services/route-strategies';
-import { proxyGeminiImagePassthrough } from '../../services/proxy';
+import { proxyGeminiImagePassthrough, type ProxyResult } from '../../services/proxy';
 import { resolveImageTimeoutMs } from '../../services/upstream-timeout-env';
 import { buildRouteRequestBody } from '../../services/route-default-params';
 import { finalizeRequestLogJson } from '../../services/request-log-shared';
@@ -48,6 +48,8 @@ import { stickyConfigFromSurface } from '../../services/provider-sticky-routing'
 import type { AuthedEnv } from '../../services/proxy-pipeline';
 import { geminiBodyRedactedForLog, type GeminiAction } from './gemini';
 import { resolveMoonlightRouteSurface, type MoonlightResolution } from '../../services/moonlight-route-surface';
+import { randomUUID } from 'node:crypto';
+import { createMoonlightDispatchAuthorizationGate, MoonlightDispatchAuthorizationRevokedError } from '../../services/failover-dispatch';
 
 /** 图片模型走原生生图透传；文本模型继续走原来的 Gemini 管线。 */
 export function geminiPathUsesImagePassthrough(model: ModelKindFields): boolean {
@@ -221,7 +223,9 @@ async function forwardGeminiImage(
 	});
 	timing.markGatewayComplete();
 	const streaming = action === 'streamGenerateContent';
-	const proxyResult = await proxyGeminiImagePassthrough(repos, routes, action, requestBody, search, c.req.raw.signal, {
+	let proxyResult: ProxyResult;
+	try {
+		proxyResult = await proxyGeminiImagePassthrough(repos, routes, action, requestBody, search, c.req.raw.signal, {
 		affinityKey: buildAffinityKey(apiKey.userId, baseModelId, effectiveRouteGroup, 'gemini'),
 		tierKeyPrefix: buildTierKeyPrefix(baseModelId, effectiveRouteGroup, 'gemini'),
 		strategy: strategyPlan.base,
@@ -230,7 +234,19 @@ async function forwardGeminiImage(
 		sticky: stickyConfigFromSurface(stickySurface),
 		inboundHeaders: c.req.raw.headers,
 		upstreamTimeoutMs: resolveImageTimeoutMs(c.env),
-	});
+		...(moonlight ? { beforeDispatch: createMoonlightDispatchAuthorizationGate(repos.client, {
+			keyId: apiKey.keyId, userId: apiKey.userId, groupId: moonlight.groupId, modelId: baseModelId,
+		}) } : {}),
+		});
+	} catch (error) {
+		if (!(error instanceof MoonlightDispatchAuthorizationRevokedError) || repos.client.driver !== 'postgres') throw error;
+		const requestLogId = randomUUID();
+		await repos.client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
+			(id, user_id, api_key_id, model_id, model_name, request_protocol, request_operation, status, error_message, charged_cost, created_at)
+			VALUES (${requestLogId}, ${apiKey.userId}, ${apiKey.keyId}, ${baseModelId}, ${modelNameForLog}, 'gemini', ${GEMINI_GENERATE_OPERATION}, 'error', 'Model not allowed for this key [gateway.scope_denied]', 0, ${new Date().toISOString()})`;
+		const denied = geminiImageError(403, 'Model not allowed for this key');
+		return withGatewayRequestIdHeader(Response.json(denied, { status: 403, headers: { [GATEWAY_ERROR_CODE_HEADER]: GatewayErrorCode.scopeDenied } }), requestLogId);
+	}
 	const { response, errorBodyText, internalErrorCode, classification, isGatewaySelfError } =
 		await materializeNonOkResponse(proxyResult.response, { requestProtocol: 'gemini' });
 	if (!streaming) await proxyResult.usagePromise.catch(() => undefined);

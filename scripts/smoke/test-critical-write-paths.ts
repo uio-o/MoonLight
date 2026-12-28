@@ -4,6 +4,7 @@ import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import type { GatewayDatabaseClient } from '../../packages/core/src/storage/database-client';
 import {
 	createApiKeyWithAudit,
+	createAdminUserWithGroups,
 	insertRequestUsageAndChargeTx,
 	updateUserBudgetWithAuditTx,
 } from '../../packages/core/src/storage/critical-write-paths';
@@ -163,13 +164,15 @@ test('insertRequestUsageAndChargeTx batches log, key activity, budget and audit 
 
 test('postgres branch uses transaction callback', async () => {
 	let transactionCalled = false;
+	let statementCount = 0;
 	const mockClient = {
 		driver: 'postgres',
 		raw: {},
 		drizzle: {
-			transaction: async (work: (tx: { insert: () => { values: () => Promise<void> } }) => Promise<void>) => {
+			transaction: async (work: (tx: { execute: () => Promise<unknown[]>; insert: () => { values: () => Promise<void> } }) => Promise<void>) => {
 				transactionCalled = true;
 				await work({
+				execute: async () => { statementCount += 1; return []; },
 					insert: () => ({
 						values: async () => undefined,
 					}),
@@ -196,4 +199,37 @@ test('postgres branch uses transaction callback', async () => {
 		},
 	});
 	assert.equal(transactionCalled, true);
+	assert.equal(statementCount, 1);
+});
+
+test('PostgreSQL admin user and initial group grants share one critical write transaction', async () => {
+	let transactionCalled = false;
+	let statementCount = 0;
+	let insertCount = 0;
+	const mockClient = {
+		driver: 'postgres',
+		raw: {},
+		drizzle: {
+			transaction: async (work: (tx: { execute: () => Promise<unknown[]>; insert: () => { values: () => Promise<void> } }) => Promise<void>) => {
+				transactionCalled = true;
+				await work({
+					execute: async () => {
+						statementCount += 1;
+						return statementCount === 2 ? [{ id: 'group-1' }] : [];
+					},
+					insert: () => ({ values: async () => { insertCount += 1; } }),
+				});
+			},
+		},
+	} as unknown as GatewayDatabaseClient;
+
+	await createAdminUserWithGroups(mockClient, {
+		insert: { id: 'user-1', email: 'user@example.test' },
+		groupIds: ['group-1'],
+		actorId: 'admin-1',
+		auditId: 'audit-1',
+	});
+	assert.equal(transactionCalled, true);
+	assert.equal(statementCount, 3);
+	assert.equal(insertCount, 2);
 });

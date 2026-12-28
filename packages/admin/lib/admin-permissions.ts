@@ -80,6 +80,9 @@ allow('GET', '/admin/moonlight/group-route-catalog /admin/moonlight/groups/:grou
 allow('PUT', '/admin/moonlight/groups/:groupId/routes', 'routes.write');
 allow('PUT', '/admin/moonlight/users/:userId/groups/:groupId', 'users.write');
 allow('DELETE', '/admin/moonlight/users/:userId/groups/:groupId', 'users.write');
+allow('GET', '/admin/moonlight/users/:userId/groups', 'users.read');
+allow('GET', '/admin/moonlight/keys/:keyId/access', 'user_keys.read');
+allow('GET', '/admin/moonlight/user-groups', 'users.write');
 allow('PATCH', '/admin/moonlight/keys/:keyId/access', 'user_keys.write');
 
 allow('GET', '/admin/routes /admin/routes/options /admin/routes/:id /admin/routes/pools/:id/sticky/bindings /admin/routes/pools/:id/sticky/bindings/summary /admin/routes/pools/:id/sticky/bindings/lookup', 'routes.read');

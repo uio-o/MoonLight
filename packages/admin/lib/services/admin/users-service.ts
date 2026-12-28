@@ -25,6 +25,7 @@ import {
 } from '@octafuse/core/services/budget-transition-service';
 import { userBudgetAuditToInsertRowFull } from '@octafuse/core/db/user-budget-audit-mapper';
 import { roundGatewayMoney } from '@octafuse/core/lib/money-precision';
+import { createAdminUserWithGroups } from '@octafuse/core';
 import {
 	changedFieldsToJson,
 	computeChangedFields,
@@ -36,6 +37,7 @@ import { resolveAdminChargedCostFactorsInput } from './user-charged-cost-factors
 import { parseUserChargedCostFactors } from '@octafuse/core';
 import { badRequest, conflict, notFound } from './errors';
 import { normalizeMetadataInput } from './shared';
+import { createAdminMoonlightKey, EXTERNAL_USERS_ENABLED_CONFIG_KEY } from './moonlight-key-issuance';
 import type { AdminUserCreateInput, AdminUserUpdateInput, AdminBudgetTransitionInput, JsonObject } from './types';
 
 const UUID_RE =
@@ -143,9 +145,17 @@ function isExternalSystemEmailUniqueViolation(error: unknown): boolean {
 }
 
 export async function createAdminUser(repos: GatewayRepositories, input: AdminUserCreateInput, actorId: string) {
+	if ((input.external_system != null || input.external_user_id != null)
+		&& (await repos.systemConfig.getConfig(EXTERNAL_USERS_ENABLED_CONFIG_KEY)) !== 'true') {
+		throw badRequest('External user support is disabled');
+	}
 	const emailTrim = String(input.email ?? '').trim();
 	if (!emailTrim) {
 		throw badRequest('email is required');
+	}
+	const moonlightGroupIds = [...new Set((input.moonlight_group_ids ?? []).map(id => String(id).trim()).filter(Boolean))];
+	if (moonlightGroupIds.length && (input.external_system != null || input.external_user_id != null)) {
+		throw badRequest('Initial MoonLight groups can only be assigned to a new internal user');
 	}
 	const budget_period = (input.budget_period ?? 'none') as BudgetPeriod;
 	const budget_max = input.budget_max === undefined ? 0 : input.budget_max;
@@ -167,6 +177,32 @@ export async function createAdminUser(repos: GatewayRepositories, input: AdminUs
 		} else {
 			throw badRequest('metadata must be a JSON object or JSON string');
 		}
+	}
+
+	if (moonlightGroupIds.length) {
+		if (repos.client.driver !== 'postgres') throw badRequest('MoonLight user authorization requires PostgreSQL');
+		const id = crypto.randomUUID();
+		const chargedCostFactors = Object.prototype.hasOwnProperty.call(input, 'charged_cost_factors')
+			? await resolveAdminChargedCostFactorsInput(repos, input.charged_cost_factors)
+			: null;
+		try {
+			await createAdminUserWithGroups(repos, {
+				insert: {
+					id, email: emailTrim.toLowerCase(), budgetMax: budget_max, budgetBase: budget_base, budgetSpent: 0,
+					budgetPeriod: budget_period, budgetResetAt: computeFirstReset(budget_period) || null, status: 'active',
+					metadata: metaString, chargedCostFactors, externalSystem: null, externalUserId: null,
+				},
+				groupIds: moonlightGroupIds, actorId, auditId: crypto.randomUUID(),
+			});
+		} catch (error) {
+			if (error instanceof Error && error.message.includes('group authorization changed')) {
+				throw conflict('MoonLight groups changed while creating the user. Review access and retry.');
+			}
+			throw error;
+		}
+		const info = await getUserInfo(repos, id);
+		if (!info) throw notFound('User not found');
+		return info;
 	}
 
 	let user;
@@ -195,7 +231,6 @@ export async function createAdminUser(repos: GatewayRepositories, input: AdminUs
 		const factorsJson = await resolveAdminChargedCostFactorsInput(repos, input.charged_cost_factors);
 		await repos.users.setUserChargedCostFactorsById(user.id, factorsJson);
 	}
-
 	const info = await getUserInfo(repos, user.id);
 	if (!info) throw notFound('User not found');
 	return info;
@@ -276,6 +311,9 @@ export async function updateAdminUser(repos: GatewayRepositories, raw: string, i
 		const bothSet = nextExternalSystem !== null && nextExternalUserId !== null;
 		if (!bothNull && !bothSet) {
 			throw badRequest('external_system and external_user_id must both be set or both empty');
+		}
+		if (bothSet && (await repos.systemConfig.getConfig(EXTERNAL_USERS_ENABLED_CONFIG_KEY)) !== 'true') {
+			throw badRequest('External user support is disabled');
 		}
 	}
 
@@ -663,7 +701,7 @@ export async function listAdminUserKeys(repos: GatewayRepositories, raw: string)
 export async function createAdminUserKey(
 	repos: GatewayRepositories,
 	raw: string,
-	input: { name?: string | null; metadata?: unknown; reason?: string },
+	input: { name?: string | null; metadata?: unknown; reason?: string; group_id?: string | null },
 	actorId: string
 ) {
 	const userId = await resolveAdminUserId(repos, raw);
@@ -683,12 +721,13 @@ export async function createAdminUserKey(
 			throw badRequest('metadata must be a JSON object or JSON string');
 		}
 	}
-	return createKey(repos, {
-		user_id: userId,
+	return createAdminMoonlightKey(repos, {
+		userId,
+		groupId: input.group_id,
 		name: input.name ?? null,
 		metadata: metaString,
-		provision_reason: input.reason,
-		actor_id: actorId,
+		reason: input.reason,
+		actorId,
 	});
 }
 

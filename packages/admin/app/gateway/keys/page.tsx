@@ -7,6 +7,7 @@ import { AdminPageTitle } from '@/components/admin-page-title';
  * API 密钥管理：列表分页（预算只读，来自 users JOIN）、创建（关联 user 或外部身份对）、
  * 编辑 name/metadata、吊销/激活、物理删除。
  */
+import { KeyModelPreview, type AccessGroup } from '@/app/gateway/keys/key-model-preview';
 import { useTranslations } from 'next-intl';
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -123,12 +124,14 @@ export default function GatewayKeysPage() {
   const [selectedKey, setSelectedKey] = useState<GatewayApiKey | null>(null);
   const [formData, setFormData] = useState({
     user_id: '',
+    group_id: '',
     email: '',
     external_system: '',
     external_user_id: '',
     name: '',
     metadata: '',
   });
+  const [authorizedGroups, setAuthorizedGroups] = useState<Array<{ id: string; name: string }>>([]);
   const [creationMode, setCreationMode] = useState<KeyCreationMode>('existingUser');
   const [freshCreatedKey, setFreshCreatedKey] = useState<string | null>(null);
   const [editFormData, setEditFormData] = useState({
@@ -137,6 +140,9 @@ export default function GatewayKeysPage() {
     metadata: '',
     rateLimitRpm: '',
   });
+  const [accessForm, setAccessForm] = useState({ groupId: '', mode: 'all' as 'all' | 'allowlist' | 'denylist', modelIds: '' });
+  const [accessGroups, setAccessGroups] = useState<AccessGroup[]>([]);
+  const [accessLoaded, setAccessLoaded] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -146,6 +152,28 @@ export default function GatewayKeysPage() {
   const [revealSecret, setRevealSecret] = useState(false);
   const permissions = useAdminPagePermissions();
   const canWrite = permissions.includes('user_keys.write');
+  useEffect(() => {
+    let active = true;
+    if (!showModal || creationMode !== 'existingUser' || !formData.user_id.trim()) {
+      setAuthorizedGroups([]);
+      return () => { active = false; };
+    }
+    void fetch('/api/admin/moonlight/users/' + encodeURIComponent(formData.user_id.trim()) + '/groups')
+      .then(readApiJson<Array<{ id: string; name: string; authorized: boolean; is_default?: boolean }>>)
+      .then(result => {
+        if (!active) return;
+        const groups = result.success && Array.isArray(result.data) ? result.data.filter(group => group.authorized) : [];
+        setAuthorizedGroups(groups);
+        setFormData(current => ({
+          ...current,
+          group_id: current.group_id && groups.some(group => group.id === current.group_id)
+            ? current.group_id
+            : (groups.find(group => group.is_default)?.id ?? (groups.length === 1 ? groups[0]!.id : '')),
+        }));
+      })
+      .catch(() => { if (active) setAuthorizedGroups([]); });
+    return () => { active = false; };
+  }, [creationMode, formData.user_id, showModal]);
   const [metadataExpanded, setMetadataExpanded] = useState(false);
   const requestSequence = useRef(0);
   const editRpmRef = useRef<HTMLInputElement>(null);
@@ -211,14 +239,15 @@ export default function GatewayKeysPage() {
     setSaveError('');
     setFormData((prev) =>
       mode === 'existingUser'
-        ? { ...prev, external_system: '', external_user_id: '', email: '' }
-        : { ...prev, user_id: '' }
+        ? { ...prev, external_system: '', external_user_id: '', email: '', group_id: '' }
+        : { ...prev, user_id: '', group_id: '' }
     );
   };
 
   const handleCreate = () => {
     setFormData({
       user_id: '',
+      group_id: '',
       email: '',
       external_system: '',
       external_user_id: '',
@@ -258,7 +287,7 @@ export default function GatewayKeysPage() {
     }
   };
 
-  const handleEdit = (key: GatewayApiKey, expandMetadata = false) => {
+  const handleEdit = async (key: GatewayApiKey, expandMetadata = false) => {
     setMetadataExpanded(expandMetadata);
     setSelectedKey(key);
     setRevealSecret(false);
@@ -268,13 +297,41 @@ export default function GatewayKeysPage() {
       metadata: formatApiKeyMetadataForEditor(key.metadata),
       rateLimitRpm: keyRpm(key) == null ? '' : String(keyRpm(key)),
     });
-    setShowEditModal(true);
+    setAccessForm({ groupId: '', mode: 'all', modelIds: '' });
+    setAccessGroups([]);
+    setAccessLoaded(false);
     setSaveError('');
+    try {
+      const response = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(key.id)}/access`);
+      const result = await readApiJson<{ key: { moonlight_group_id: string | null; moonlight_model_access_mode: 'all' | 'allowlist' | 'denylist'; moonlight_model_ids: string[] }; groups: AccessGroup[] }>(response);
+      if (result.success && result.data) {
+        setAccessGroups(result.data.groups);
+        setAccessForm({
+          groupId: result.data.key.moonlight_group_id ?? '',
+          mode: result.data.key.moonlight_model_access_mode ?? 'all',
+          modelIds: (result.data.key.moonlight_model_ids ?? []).join('\n'),
+        });
+        setAccessLoaded(true);
+      } else {
+        throw new Error(result.message || t('errors.accessLoad'));
+      }
+    } catch {
+      setSaveError(t('errors.accessLoad'));
+    }
+    setShowEditModal(true);
   };
 
   const handleEditSave = async () => {
     if (!selectedKey) return;
     setSaveError('');
+    if (!accessLoaded) {
+      setSaveError(t('errors.accessLoad'));
+      return;
+    }
+    if (!accessForm.groupId) {
+      setSaveError(t('errors.groupRequired'));
+      return;
+    }
     setIsSaving(true);
 
     try {
@@ -296,6 +353,17 @@ export default function GatewayKeysPage() {
 
       const data = await readApiJson(response);
       if (data.success) {
+        const modelIds = accessForm.modelIds.split(/[\s,]+/).map(value => value.trim()).filter(Boolean);
+        const accessResponse = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(selectedKey.id)}/access`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ group_id: accessForm.groupId, mode: accessForm.mode, ...(accessForm.mode === 'all' ? {} : { model_ids: modelIds }) }),
+        });
+        const accessData = await readApiJson(accessResponse);
+        if (!accessData.success) {
+          setSaveError(accessData.message || t('errors.accessSave'));
+          return;
+        }
         setShowEditModal(false);
         fetchKeys();
       } else {
@@ -858,6 +926,7 @@ export default function GatewayKeysPage() {
                         type="radio"
                         name="keyCreationMode"
                         checked={creationMode === mode}
+                        disabled={mode === 'externalIdentity'}
                         onChange={() => handleCreationModeChange(mode)}
                       />
                       <span>{t(`create.${mode}`)}</span>
@@ -946,6 +1015,13 @@ export default function GatewayKeysPage() {
                   </p>
                 </div>
               )}
+              {creationMode === 'existingUser' && <label className="block text-sm font-medium text-gray-700">
+                {t('moonlightGroup')}
+                <select value={formData.group_id} onChange={event => setFormData(current => ({ ...current, group_id: event.target.value }))} className={inputClass}>
+                  <option value="">{t('chooseAuthorizedGroup')}</option>
+                  {authorizedGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+                </select>
+              </label>}
               <div>
                 <label
                   htmlFor="create-key-name"
@@ -1153,6 +1229,30 @@ export default function GatewayKeysPage() {
                   {t('help.rateLimitRpm')}
                 </p>
               </div>
+              <section className="space-y-3 rounded-lg border border-gray-200 p-3">
+                <h3 className="text-sm font-medium text-gray-800">{t('moonlightAccess')}</h3>
+                <label className="block text-sm text-gray-700">
+                  {t('moonlightGroup')}
+                  <select value={accessForm.groupId} onChange={event => setAccessForm(current => ({ ...current, groupId: event.target.value }))} className={inputClass}>
+                    {!accessForm.groupId && <option value="" disabled>{t('unboundGroup')}</option>}
+                    {accessGroups.filter(group => group.authorized).map(group => <option key={group.id} value={group.id}>{group.name}{group.enabled ? '' : ` · ${t('disabledGroup')}`}</option>)}
+                  </select>
+                </label>
+                <label className="block text-sm text-gray-700">
+                  {t('modelAccessMode')}
+                  <select value={accessForm.mode} onChange={event => setAccessForm(current => ({ ...current, mode: event.target.value as 'all' | 'allowlist' | 'denylist' }))} className={inputClass}>
+                    <option value="all">{t('modelAccessAll')}</option>
+                    <option value="allowlist">{t('modelAccessAllowlist')}</option>
+                    <option value="denylist">{t('modelAccessDenylist')}</option>
+                  </select>
+                </label>
+                {accessForm.mode !== 'all' && <label className="block text-sm text-gray-700">
+                  {t('modelIds')}
+                  <textarea rows={3} value={accessForm.modelIds} onChange={event => setAccessForm(current => ({ ...current, modelIds: event.target.value }))} className={`${inputClass} font-mono text-xs`} placeholder={t('modelIdsHint')} />
+                </label>}
+                <KeyModelPreview groups={accessGroups} form={accessForm} />
+                {!accessForm.groupId && <p className="text-xs text-amber-700">{t('unboundHint')}</p>}
+              </section>
               <details
                 open={metadataExpanded}
                 onToggle={(event) => setMetadataExpanded(event.currentTarget.open)}
@@ -1292,7 +1392,7 @@ export default function GatewayKeysPage() {
                 <button
                   type="button"
                   onClick={handleEditSave}
-                  disabled={!canWrite || isSaving || isDeleting || statusTogglingId != null}
+                  disabled={!canWrite || !accessLoaded || isSaving || isDeleting || statusTogglingId != null}
                   className="h-9 rounded-lg admin-primary px-4 text-xs disabled:opacity-50"
                 >
                   {isSaving ? tCommon('savingDots') : tCommon('save')}

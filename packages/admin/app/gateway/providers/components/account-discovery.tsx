@@ -22,6 +22,7 @@ type Discovery = {
 	failure: { code: string; scope: string } | null;
 	summary: { version: string; balance: { value: number; unit: string; source: string; quota?: number; frozen?: number } } | null;
 	counts: { kind: Kind; total: number; removed: number }[]; items: Item[]; page_size: number;
+	unmatched_model_ids?: string[];
 	references: { item_id: string; name: string; gateway_group_id: string; gateway_model_id: string }[];
 };
 type Change = { item?: string; body: Record<string, unknown> };
@@ -156,6 +157,7 @@ export function AccountDiscovery({ url, endpoints, canWrite, choices, onBusy, re
 							{item.metadata.expires !== undefined && item.metadata.expires >= 0 && ` · ${t('expires')} ${format.dateTime(new Date(item.metadata.expires * 1000))}`}</p>}
 						{kind === 'key' && <p>{t(item.metadata.status)} {item.metadata.bindingVisible === false && common('unknown')} {item.metadata.inherited && t('inherited')} {item.metadata.autoGroups?.join(', ')} {item.metadata.modelLimitsEnabled && item.metadata.modelLimits}</p>}
 						{item.removed_at && <p className="text-amber-800">{t('removed')}</p>}
+						{state.unmatched_model_ids?.includes(item.id) && <p className="text-amber-800">{t('unmatchedModel')}</p>}
 						{item.ignored && <p>{t('ignored')}</p>}
 					</div>
 					{canWrite && kind === 'group' && <button type="button" className={button} onClick={() => update(item, { ignored: !item.ignored })}>

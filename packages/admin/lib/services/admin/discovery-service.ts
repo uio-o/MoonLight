@@ -168,7 +168,7 @@ export async function readDiscovery(client: PgClient, target: Target, query: Rec
 			WHERE account_id = ${account} AND kind = ${kind} ORDER BY removed_at DESC NULLS LAST, group_key, external_id, id
 			LIMIT 20 OFFSET ${(page - 1) * 20}`;
 		const references = routes && items.length ? await sql`SELECT DISTINCT i.id AS item_id, r.id AS resource_id, r.name,
-			m.id AS mapping_id, m.gateway_model_id, m.upstream_model_name, gr.gateway_group_id
+			m.id AS mapping_id, m.enabled AS mapping_enabled, m.gateway_model_id, m.upstream_model_name, gr.gateway_group_id
 			FROM octafuse_gateway.moonlight_discovery_items i
 			JOIN octafuse_gateway.moonlight_discovery_items k ON k.account_id = i.account_id AND k.kind = 'key'
 				AND (i.id = k.id OR (i.kind <> 'key' AND k.linked_group_key = i.group_key))
@@ -176,7 +176,11 @@ export async function readDiscovery(client: PgClient, target: Target, query: Rec
 			LEFT JOIN octafuse_gateway.moonlight_resource_model_mappings m ON m.resource_id = r.id
 			LEFT JOIN octafuse_gateway.moonlight_effective_group_model_resources gr ON gr.resource_id = r.id AND gr.gateway_model_id = m.gateway_model_id
 			WHERE i.id IN ${sql(items.map(item => item.id))} AND (i.kind <> 'model' OR m.upstream_model_name = i.external_id)` : [];
-		return { ...state, counts, items, references, page, page_size: 20 };
+		const mapped = new Set(references.filter(ref => ref.mapping_enabled).map(ref => ref.item_id));
+		const unmatched_model_ids = routes && kind === 'model'
+			? items.filter(item => !item.removed_at && !mapped.has(item.id)).map(item => item.id)
+			: undefined;
+		return { ...state, counts, items, references, unmatched_model_ids, page, page_size: 20 };
 	});
 }
 

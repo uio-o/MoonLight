@@ -135,6 +135,8 @@ export type ProxyFailoverResult = {
 };
 
 export type FailoverDispatchOptions = {
+	/** MoonLight revalidates authorization while synchronizing the final gate with revoke. */
+	beforeDispatch?: (startDispatch: () => Promise<ProxyDispatchResult>) => Promise<ProxyDispatchResult>;
 	affinityKey: string;
 	tierKeyPrefix: string;
 	strategy: RouteStrategyName;
@@ -204,6 +206,45 @@ const FAILOVER_ERROR_BODY_CHARS = 8192;
 /** 错误体迟迟不结束时放弃等待，先切下一候选。 */
 const FAILOVER_ERROR_BODY_READ_MS = 300;
 const FAILOVER_LOG_REASON_CHARS = 240;
+
+export class MoonlightDispatchAuthorizationRevokedError extends Error {
+	constructor() {
+		super('MoonLight authorization changed before upstream dispatch');
+		this.name = 'MoonlightDispatchAuthorizationRevokedError';
+	}
+}
+
+export function createMoonlightDispatchAuthorizationGate(
+	client: GatewayRepositories['client'],
+	access: { keyId: string; userId: string; groupId: string; modelId: string }
+): NonNullable<FailoverDispatchOptions['beforeDispatch']> {
+	return async (startDispatch) => {
+		if (client.driver !== 'postgres') throw new MoonlightDispatchAuthorizationRevokedError();
+		const result = await client.raw.begin(async tx => {
+			await tx`SELECT pg_advisory_xact_lock(hashtextextended(${access.userId}, 734219))`;
+			const rows = await tx`SELECT 1
+				FROM octafuse_gateway.api_keys k
+				JOIN octafuse_gateway.users u ON u.id = k.user_id AND u.status = 'active'
+				JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = k.moonlight_group_id AND g.enabled
+				JOIN octafuse_gateway.moonlight_user_group_authorizations a ON a.user_id = k.user_id AND a.gateway_group_id = g.id
+				WHERE k.id = ${access.keyId} AND k.user_id = ${access.userId} AND k.status = 'active' AND k.moonlight_enabled
+					AND k.moonlight_group_id = ${access.groupId}
+					AND (k.moonlight_model_access_mode = 'all'
+						OR (k.moonlight_model_access_mode = 'allowlist' AND k.moonlight_model_ids @> ${JSON.stringify([access.modelId])}::jsonb)
+						OR (k.moonlight_model_access_mode = 'denylist' AND NOT (k.moonlight_model_ids @> ${JSON.stringify([access.modelId])}::jsonb)))
+					FOR SHARE OF k, u, a`;
+			const groups = await tx`SELECT 1 FROM octafuse_gateway.moonlight_gateway_groups
+				WHERE id = ${access.groupId} AND enabled FOR SHARE`;
+			if (!rows.length || !groups.length) return null;
+			// Keep the authorization transaction open through credential resolution and the
+			// driver's initial HTTP request. This makes revocation linearize before or
+			// after the actual egress, never between the check and the first fetch.
+			return await startDispatch();
+		});
+		if (!result) throw new MoonlightDispatchAuthorizationRevokedError();
+		return result;
+	};
+}
 
 function providerLabel(route: RouteResult): string {
 	const name = route.providerName?.trim();
@@ -519,14 +560,16 @@ export async function failoverDispatch(
 		let upstreamRequestId: string | null = null;
 		let dispatchMeta: ProxyDispatchMeta | undefined;
 		try {
-			const dispatched = await dispatch(route, requestSignal, timing, timingAttempt, {
-				canFailover,
-			});
+			const startDispatch = () => dispatch(route, requestSignal, timing, timingAttempt, { canFailover });
+			const dispatched = options?.beforeDispatch
+				? await options.beforeDispatch(startDispatch)
+				: await startDispatch();
 			response = dispatched.response;
 			usagePromise = dispatched.usagePromise;
 			upstreamRequestId = dispatched.upstreamRequestId;
 			dispatchMeta = dispatched.meta;
 		} catch (err) {
+			if (err instanceof MoonlightDispatchAuthorizationRevokedError) throw err;
 			if (actual) {
 				actual.failure = isUpstreamClientAbortError(err) ? 'client_cancelled' : 'fetch';
 				captureFailedUsage(actual, '');

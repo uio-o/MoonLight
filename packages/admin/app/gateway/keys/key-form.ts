@@ -3,6 +3,7 @@ import { normalizeMetadataClient } from '@/lib/normalize-metadata-client';
 export type KeyCreationMode = 'existingUser' | 'externalIdentity';
 export type KeyCreateDraft = {
   user_id: string;
+  group_id?: string;
   email: string;
   external_system: string;
   external_user_id: string;
@@ -24,7 +25,10 @@ export function buildKeyCreatePayload(mode: KeyCreationMode, draft: KeyCreateDra
   if (mode === 'existingUser') {
     const id = draft.user_id.trim();
     if (!id) throw new Error('userRequired');
+    const groupId = draft.group_id?.trim();
+    if (!groupId) throw new Error('groupRequired');
     payload.user_id = id;
+    payload.group_id = groupId;
   } else {
     const system = draft.external_system.trim();
     const id = draft.external_user_id.trim();

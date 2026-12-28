@@ -7,10 +7,21 @@ export async function newApiFixture() {
 	const discarded = crypto.randomUUID();
 	const calls: string[] = [];
 	const started = Promise.withResolvers<void>();
-	const state = { fault: '', display: 'USD', retired: false, inventories: 0, hold: null as Promise<void> | null };
+	const state = { fault: '', display: 'USD', retired: false, inventories: 0, modelNames: null as string[] | null, hold: null as Promise<void> | null };
+	const modelCalls: { path: string; model: string }[] = [];
 	const server = createServer(async (req, res) => {
 		const id = tokens.findIndex(token => req.headers.authorization === 'Bearer ' + token) + 1;
 		const url = new URL(req.url!, 'http://localhost');
+		if (url.pathname.endsWith('/v1/chat/completions')) {
+			let body = '';
+			for await (const chunk of req) body += chunk;
+			const model = String((JSON.parse(body) as { model?: unknown }).model ?? '');
+			modelCalls.push({ path: url.pathname, model });
+			res.setHeader('Content-Type', 'application/json');
+			return res.end(JSON.stringify({ id: 'mock-chat', object: 'chat.completion', model,
+				choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+				usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+		}
 		calls.push(req.method + ' ' + url.pathname + url.search);
 		const { fault, retired } = state;
 		function reply(data: unknown) {
@@ -42,7 +53,7 @@ export async function newApiFixture() {
 			case '/panel/api/user/models':
 				if (fault === 'empty') return reply([]);
 				if (fault === 'models') return reply(null);
-				if (url.searchParams.get('group') === 'auto') return reply(['auto-model']);
+				if (url.searchParams.get('group') === 'auto') return reply(state.modelNames ?? ['auto-model']);
 				return reply(retired ? ['active'] : ['active', 'model-' + id, 'active']);
 			case '/panel/api/token/': {
 				const page = Number(url.searchParams.get('p'));
@@ -66,6 +77,6 @@ export async function newApiFixture() {
 	await once(server, 'listening');
 	const address = server.address();
 	if (!address || typeof address === 'string') throw new Error('No loopback listener');
-	return { base: 'http://127.0.0.1:' + address.port + '/panel', tokens, discarded, state, calls, waiting: started.promise,
+	return { base: 'http://127.0.0.1:' + address.port + '/panel', tokens, discarded, state, calls, modelCalls, waiting: started.promise,
 		close() { server.closeAllConnections(); server.close(); } };
 }

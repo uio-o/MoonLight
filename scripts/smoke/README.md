@@ -16,6 +16,8 @@ npm run test:gateway:postgres-smoke
 
 环境变量与开关见 **`test-node-core-routes.ts` 文件头注释**（`GATEWAY_BASE_URL`、`GATEWAY_MASTER_*`、`GATEWAY_SMOKE_SKIP_ADMIN` 等）。
 
+MoonLight 管理写入冒烟使用隔离 PostgreSQL。脚本创建或复用 `gateway-smoke` 分组，创建只授权该组的临时内部用户，分别验证显式选组和唯一组缺省签发。结束时清理临时用户和密钥，保留冒烟组供重复运行。
+
 ## 2. Core 写路径（无需 Proxy）
 
 ```bash

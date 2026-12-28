@@ -5,6 +5,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { InsertUserAuditLogParams } from '../user-audit-logs-types';
 import type { InsertUserBudgetAuditLogParams } from '../user-budget-audit-params';
 import type { InsertKeyParams } from '../api-keys-types';
+import type { InsertUserParams } from '../users-types';
 import type { InsertRequestLogParams } from '../request-logs-types';
 import type { GrantWalletCreditParams, GrantWalletCreditResult } from '../wallet-credit';
 import {
@@ -18,6 +19,7 @@ import {
 	userBudgetAuditToInsertRowForBudgetTx,
 	userBudgetAuditToInsertRowForCreateKey,
 	userBudgetAuditToInsertRowForUsageCharge,
+	userBudgetAuditToInsertRowFull,
 } from '../user-budget-audit-mapper';
 import { toUserAuditLogDrizzleInsert } from '../user-audit-drizzle-insert';
 import { splitChargeFromBudgetSnapshot } from '../../services/wallet-balance';
@@ -76,11 +78,21 @@ export async function createApiKeyWithAuditPg(
 	params: {
 		insert: InsertKeyParams;
 		audit: InsertUserBudgetAuditLogParams;
+		moonlightGroupId?: string;
 	}
 ): Promise<void> {
 	const now = nowIso();
 	const auditRow = userBudgetAuditToInsertRowForCreateKey(params.insert.userId, params.audit);
 	await client.drizzle.transaction(async (tx) => {
+		await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${params.insert.userId}, 734219))`);
+		if (params.moonlightGroupId) {
+			const authorization = await tx.execute(sql`SELECT 1
+				FROM octafuse_gateway.moonlight_user_group_authorizations a
+				JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = a.gateway_group_id
+				WHERE a.user_id = ${params.insert.userId} AND g.id = ${params.moonlightGroupId}
+				FOR KEY SHARE OF a, g`);
+			if (!authorization.length) throw new Error('Group authorization changed during key creation');
+		}
 		const status = params.insert.status ?? 'active';
 		await tx.insert(pgApiKeysTable).values({
 			id: params.insert.id,
@@ -92,6 +104,53 @@ export async function createApiKeyWithAuditPg(
 			lastUsedAt: null,
 			createdAt: now,
 			updatedAt: now,
+		});
+		if (params.moonlightGroupId) {
+			await tx.execute(sql`UPDATE octafuse_gateway.api_keys
+				SET moonlight_enabled = TRUE, moonlight_group_id = ${params.moonlightGroupId}
+				WHERE id = ${params.insert.id} AND user_id = ${params.insert.userId}`);
+		}
+		await tx.insert(pgUserAuditLogsTable).values(toUserAuditLogDrizzleInsert(auditRow, now));
+	});
+}
+
+export async function createAdminUserWithGroupsPg(
+	client: PostgresDatabaseClient,
+	params: { insert: InsertUserParams; groupIds: string[]; actorId: string; auditId: string }
+): Promise<void> {
+	const now = nowIso();
+	await client.drizzle.transaction(async tx => {
+		await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${params.insert.id}, 734219))`);
+		const groupIdList = sql.join(params.groupIds.map(id => sql`${id}`), sql`, `);
+		if (params.groupIds.length) {
+			const groups = await tx.execute(sql`SELECT id FROM octafuse_gateway.moonlight_gateway_groups
+				WHERE id IN (${groupIdList}) ORDER BY id FOR KEY SHARE`);
+			if (groups.length !== params.groupIds.length) throw new Error('MoonLight group authorization changed during user creation');
+		}
+		const user = params.insert;
+		await tx.insert(pgUsersTable).values({
+			id: user.id, email: user.email,
+			budgetMax: user.budgetMax == null ? null : String(roundGatewayMoney(user.budgetMax)),
+			budgetBase: String(roundGatewayMoney(user.budgetBase ?? 0)),
+			budgetSpent: String(roundGatewayMoney(user.budgetSpent ?? 0)),
+			budgetPeriod: user.budgetPeriod ?? 'none', budgetResetAt: user.budgetResetAt ?? null,
+			status: user.status ?? 'active', metadata: user.metadata ?? null,
+			chargedCostFactors: user.chargedCostFactors ?? null,
+			externalSystem: user.externalSystem ?? null, externalUserId: user.externalUserId ?? null,
+			createdAt: now, updatedAt: now,
+		});
+		if (params.groupIds.length) {
+			await tx.execute(sql`INSERT INTO octafuse_gateway.moonlight_user_group_authorizations (user_id, gateway_group_id, granted_by)
+				SELECT ${user.id}, id, ${params.actorId} FROM octafuse_gateway.moonlight_gateway_groups
+				WHERE id IN (${groupIdList})`);
+		}
+		const auditRow = userBudgetAuditToInsertRowFull(user.id, {
+			id: params.auditId, apiKeyId: null, eventType: 'user_created', actorType: 'admin', actorId: params.actorId,
+			reasonCode: 'user_provision_email', reasonText: 'User provisioned', beforeSpent: 0, deltaSpent: 0, afterSpent: 0,
+			beforeBudgetMax: null, afterBudgetMax: user.budgetMax ?? 0, beforeBudgetBase: null, afterBudgetBase: user.budgetBase ?? 0,
+			beforeBudgetPeriod: null, afterBudgetPeriod: user.budgetPeriod ?? 'none', beforeBudgetResetAt: null,
+			afterBudgetResetAt: user.budgetResetAt ?? null, changePayloadMerge: JSON.stringify({ provision_path: 'user_provision_email' }),
+			source: 'admin_users',
 		});
 		await tx.insert(pgUserAuditLogsTable).values(toUserAuditLogDrizzleInsert(auditRow, now));
 	});

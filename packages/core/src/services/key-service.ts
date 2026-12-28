@@ -39,6 +39,7 @@ export async function createKey(
 		metadata?: string | null;
 		provision_reason?: string | null;
 		actor_id?: string | null;
+		moonlight_group_id?: string | null;
 	}
 ): Promise<{ key: string; key_id: string }> {
 	const u = await repos.users.getById(params.user_id);
@@ -67,6 +68,7 @@ export async function createKey(
 	const userSnap = snapshotToJson(userRowToSnapshot(u));
 	await createApiKeyWithAudit(repos, {
 		insert: insertParams,
+		moonlightGroupId: params.moonlight_group_id ?? undefined,
 		audit: {
 			id: auditId,
 			apiKeyId: id,

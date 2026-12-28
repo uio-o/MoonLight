@@ -33,8 +33,11 @@ Authorization: Bearer sk-admin-<64 hex characters>
 |---|---|---|
 | `GET /groups` | `routes.read` | 返回分组列表和数量，包含计费、保本、粘性等配置 |
 | `POST /groups` | `routes.write` | JSON 必填 `name`，可选 `description`、`enabled`、`selection_strategy`、`prefer_request_protocol`、`allow_protocol_conversion`。创建成功返回 201，重名返回 409 |
+| `GET /user-groups` | `users.write` | 返回 `data.groups` 和 `data.external_users_enabled`。指定 `?user_id=` 后可查看每组的 `authorized`。另含 `enabled` 和 `is_default` |
+| `GET /users/:userId/groups` | `users.read` | 只列该用户已授权的组及默认、启用状态 |
 | `PUT /users/:userId/groups/:groupId` | `users.write` | 授权并记录操作人 |
 | `DELETE /users/:userId/groups/:groupId` | `users.write` | 撤销授权并返回解绑数量 `detached_keys` |
+| `GET /keys/:keyId/access` | `user_keys.read` | 回读绑定和模型策略。各组的 `model_ids` 仅包含已授权且启用的组中有启用映射和有效资源关系的模型，供保存前预览。实际调用还会检查协议、凭据和计价条件 |
 | `PATCH /keys/:keyId/access` | `user_keys.write` | JSON 必填已授权的 `group_id`。只传该字段会保留原模式和模型清单 |
 
 PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模型内部 ID 数组），省略数组时沿用已存清单。白名单必须非空，空黑名单允许组内全部可用模型。`all` 关闭限制并保留清单，恢复限制时须指定模式。非法输入返回 400，找不到密钥或相应授权时返回 404。
@@ -89,7 +92,7 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 
 | 方法与路径 | 权限 | 请求与结果 |
 |---|---|---|
-| `GET /sites/:site/accounts/:account/discovery` | `providers.read` | 返回最近成功时间、同步状态、余额及单位、分页条目和各类移除数。`kind` 可选 `group`（默认）、`key`、`model`，`page` 从 1 开始，每页 20 条。 |
+| `GET /sites/:site/accounts/:account/discovery` | `providers.read` | 返回最近成功时间、同步状态、余额及单位、分页条目和各类移除数。具有 `routes.read` 且查询 `kind=model` 时，`unmatched_model_ids` 列出当前页尚无启用映射的有效发现条目 ID。`kind` 可选 `group`（默认）、`key`、`model`，`page` 从 1 开始，每页 20 条。 |
 | `POST /sites/:site/accounts/:account/discovery` | `providers.write` | 提交 UUID `request_id` 和回读的 `version`，首次同步或轮换凭据时另提交 `base_url` 和 `management_token`。首次成功后固定站点管理地址和账号主体。成功返回 200，含 `version` 和 `removed`。 |
 | `PATCH /sites/:site/accounts/:account/discovery/:item` | `providers.write` | 提交 `request_id`、条目 `version`，对分组传 `ignored`，或对密钥传 `resource_id` 关联本地资源（传 `null` 解除）。关联资源须属于同账号，且已配置为独立的本地调用密钥。 |
 | `GET /discovery-counts` | `providers.read` | 返回以站点 ID 为键的未启用数。 |
@@ -139,7 +142,7 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 | `/admin/users/:id/budget/transition` | POST | `users` + `user_audit_logs`（原子转换） | 外部集成方 |
 | `/admin/users/:id/wallet/credit` | POST | `users.wallet_granted` + `user_audit_logs`（`wallet_credit`，`dedup_key` 幂等） | 门户加购、外部集成方 |
 | `/admin/keys` | GET | `api_keys` **JOIN** `users`（分页列表；预算只读） | Admin UI、外部集成方 |
-| `/admin/keys` | POST | `api_keys`（+ 可能 `users`） | 外部集成方、运维脚本 |
+| `/admin/keys` | POST | `api_keys`、`user_audit_logs`（已有用户） | 外部集成方、运维脚本 |
 | `/admin/keys/:id` | GET | `api_keys` **JOIN** `users` | 外部集成方、Admin UI |
 | `/admin/keys/:id` | PATCH, DELETE | `api_keys` | Admin UI、外部集成方 |
 | `/admin/keys/:id/logs` | GET | `api_key_request_logs`（Key 范围，分页） | 外部集成方、Admin UI |
@@ -303,7 +306,9 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 
 ### `POST /admin/users`
 
-按 **`(external_system, external_user_id)`** 幂等创建（若已存在则返回已有用户）；无外部对时每次新建随机 uuid 用户。请求体至少含 **`email`**；可选 `budget_max`、`budget_base`、`budget_period`、`metadata`、`charged_cost_factors` 等（与 `AdminUserCreateInput` 对齐）。外部对须同空或同非空。
+内部用户可传 `moonlight_group_ids` 字符串数组。建档和初始授权同事务提交，目标组不存在时整笔回滚。建档页面预选 `MOONLIGHT_DEFAULT_GATEWAY_GROUP_ID` 对应的组，管理员可调整。
+
+外部用户开关 `MOONLIGHT_EXTERNAL_USERS_ENABLED` 默认关闭。启用后先建档，再通过分组授权接口授予访问权。外部用户建档按 **`(external_system, external_user_id)`** 幂等创建（若已存在则返回已有用户）；无外部对时每次新建随机 uuid 用户。请求体至少含 **`email`**；可选 `budget_max`、`budget_base`、`budget_period`、`metadata`、`charged_cost_factors` 等（与 `AdminUserCreateInput` 对齐）。外部对须同空或同非空。
 
 `charged_cost_factors` 为 `{ "<models.id>": number | { "<route_group>" | "*": number } }`（倍率 ≥ 0）。数字覆盖该模型全部分组；对象先按本次 route group 匹配（trim 后小写），未命中再用 `"*"`。仅含 `"*"` 的对象写入时折叠成数字。`null` 或 `{}` 表示清空。未知目录模型 ID、未知 route group（`"*"` 除外，且须是该模型已有路由的分组）、负数或非对象会返回 **400**。创建后可在管理后台用户详情的用户专属倍率中按模型和路由组维护。
 
@@ -386,7 +391,7 @@ Query 与 `/v1/models` 对齐：
 
 ### `GET /admin/users/:id/keys` / `POST /admin/users/:id/keys`
 
-列出或在该用户下新建密钥（`POST` 体：`name`、`metadata`、`reason` 等）。响应与全局 `POST /admin/keys` 一致（返回明文 `key` 一次）。
+列出或在该用户下新建密钥（`POST` 体：`group_id`、`name`、`metadata`、`reason` 等）。响应与全局 `POST /admin/keys` 一致（返回明文 `key` 一次）。
 
 ### `PATCH /admin/users/:id/keys/:keyId` / `DELETE ...`
 
@@ -476,29 +481,30 @@ POST /admin/keys
 
 ### 请求体（二选一关联用户）
 
+两种身份和 `POST /admin/users/:id/keys` 均使用 PostgreSQL。每把密钥只绑定一个现存且已授权的 `group_id`。省略时优先选已授权的系统默认组，否则仅有一个授权组时选该组。多组无有效默认组、零授权、指定未授权组均返回 400。签发与撤权按用户串行，密钥、绑定、`key_created` 审计同事务提交。
+
 **路径 A — 已有网关用户**
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
 | `user_id` | 是 | 网关 `users.id`（须已存在） |
+| `group_id` | 按上文规则 | 已授权的网关组 ID |
 | `name` | 否 | 密钥显示名 |
 | `metadata` | 否 | JSON **对象**或可解析为对象的 JSON **字符串**；写入该 Key 行 |
 | `reason` | 否 | 写入本次新建密钥的 `key_created` 审计 `reason_text` |
 
-**路径 B — 按外部身份匹配或创建用户后再建密钥**
+**路径 B — 按已建档的外部身份签发密钥**
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
 | `external_system` | 是 | 与 `external_user_id` 成对；上游产品 / 租户标识 |
 | `external_user_id` | 是 | 上游用户标识 |
-| `email` | 是 | **新建**用户时写入 `users.email`；若外部对已存在则 **不会**用本次 email 覆盖库中已有邮箱 |
+| `group_id` | 按上文规则 | 已授权的网关组 ID |
 | `name` | 否 | 密钥显示名 |
 | `metadata` | 否 | 同上 |
 | `reason` | 否 | 同上 |
 
-路径 B 新建用户时，服务端为该用户写入默认预算：`budget_max = 0`、`budget_period = none` 等；后续请在 **Users** 管理接口中调整计划。
-
-`user_id` 与「`external_system` + `external_user_id`」不得混用为不完整组合（例如仅 `external_system` 无 `external_user_id` 会 **400**）。
+开启外部用户功能后，按 `external_system` 和 `external_user_id` 精确匹配现有用户。同一邮箱在不同来源下可对应独立用户。身份缺失、未建档、开关关闭或同时传 `user_id` 时返回 400。签发接口只写密钥和审计。
 
 ### 审计 `reason`（POST）
 
@@ -528,6 +534,7 @@ curl -X POST http://localhost:8789/api/admin/keys \
   -H "Content-Type: application/json" \
   -d '{
     "user_id": "550e8400-e29b-41d4-a716-446655440000",
+    "group_id": "authorized-group-id",
     "name": "integration-ci",
     "metadata": {"env":"staging"},
     "reason": "provision-from-billing"
@@ -543,7 +550,7 @@ curl -X POST http://localhost:8789/api/admin/keys \
   -d '{
     "external_system": "my-saas",
     "external_user_id": "acct_123",
-    "email": "user@example.com",
+    "group_id": "authorized-group-id",
     "name": "default-key"
   }'
 ```
@@ -556,7 +563,7 @@ curl -X POST http://localhost:8789/api/admin/keys \
 POST /admin/users/:id/keys
 ```
 
-请求体仅支持：`name`、`metadata`（对象或 JSON 字符串）、`reason`（可选）。响应信封与 `POST /admin/keys` 相同（`data.key`、`data.key_id` 等）。
+请求体支持 `group_id`、`name`、`metadata`（对象或 JSON 字符串）、`reason`（可选）。响应信封与 `POST /admin/keys` 相同（`data.key`、`data.key_id` 等）。
 
 ---
 

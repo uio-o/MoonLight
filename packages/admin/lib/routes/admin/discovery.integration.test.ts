@@ -13,15 +13,24 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	assert.equal(storage.client.driver, 'postgres');
 	const sql = storage.client.raw;
 	const app = createAdminApp();
+	const { createProxyApp } = await import(new URL('../../../../proxy/src/app.ts', import.meta.url).href);
+	const proxy = createProxyApp(async () => storage);
 	const site = crypto.randomUUID();
+	const a20User = site + '-m5-a20-user';
+	const secondGatewayGroup = site + '-m5-a20-group';
 	const actor = 'admin_key:' + site;
 	const url = '/admin/moonlight/sites/' + site;
-	const { base, tokens, discarded, state, calls, waiting, close } = await newApiFixture();
+	const { base, tokens, discarded, state, calls, modelCalls, waiting, close } = await newApiFixture();
 	t.after(async () => {
 		close();
 		try {
+			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${a20User}`;
+			await sql`DELETE FROM octafuse_gateway.api_keys WHERE id = ${site + '-m5-a20-key'}`;
+			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${a20User}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_group_model_resources WHERE gateway_group_id IN (${site}, ${site + '-m5-a20-group'})`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_group_models WHERE gateway_group_id IN (${site}, ${site + '-m5-a20-group'})`;
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`;
-			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${site}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id IN (${site}, ${secondGatewayGroup})`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id = ${site}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
 		} finally { await sql.end(); }
@@ -184,6 +193,105 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	assert.equal((await read()).snapshot_id, newer.snapshot_id);
 	assert.deepEqual(await local(), original);
 	assert.equal((await read(second)).items[0].removed_at, null);
+
+	// A20: real discovery sync, mapping API, model directory and upstream dispatch share this database.
+	const proxyKeyId = site + '-m5-a20-key';
+	const proxySecret = 'm5-a20-proxy-secret-' + site;
+	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max)
+		VALUES (${a20User}, ${a20User + '@example.test'}, 100)`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name, model_routing_enabled)
+		VALUES (${secondGatewayGroup}, ${secondGatewayGroup}, TRUE)`;
+	await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET model_routing_enabled = FALSE WHERE id IN (${site}, ${secondGatewayGroup})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id, priority)
+		VALUES (${secondGatewayGroup}, ${resource}, 10)`;
+	assert.equal((await request('/admin/moonlight/users/' + a20User + '/groups/' + site, 'PUT', {}, ['users.write'])).status, 201);
+	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled, moonlight_group_id)
+		VALUES (${proxyKeyId}, ${proxySecret}, ${a20User}, TRUE, ${site})`;
+	await sql`UPDATE octafuse_gateway.moonlight_resources SET status = 'active' WHERE id = ${resource}`;
+	const pendingUsage: Promise<unknown>[] = [];
+	const chatRequest = async () => {
+		const response = await proxy.request('/v1/chat/completions', {
+		method: 'POST', headers: { Authorization: 'Bearer ' + proxySecret, 'Content-Type': 'application/json' },
+		body: JSON.stringify({ model: site, messages: [{ role: 'user', content: 'A20 sync check' }] }),
+		}, {}, { waitUntil(promise: Promise<unknown>) { pendingUsage.push(promise); }, passThroughOnException() {}, props: {} });
+		await response.text();
+		await Promise.all(pendingUsage.splice(0));
+		return response;
+	};
+	async function directory() {
+		const res = await proxy.request('/v1/models', { headers: { Authorization: 'Bearer ' + proxySecret } });
+		assert.equal(res.status, 200);
+		return (await res.json() as { data: { id: string }[] }).data.map(item => item.id);
+	}
+	const accessPath = '/admin/moonlight/keys/' + proxyKeyId + '/access';
+	async function accessModels() {
+		const res = await request(accessPath, 'GET', undefined, ['user_keys.read']);
+		assert.equal(res.status, 200);
+		const { data } = await res.json() as { data: { groups: { id: string; model_ids: string[] }[] } };
+		return data.groups.find(group => group.id === site)?.model_ids;
+	}
+	assert.deepEqual(await directory(), [site]);
+	assert.deepEqual(await accessModels(), [site]);
+	assert.equal((await chatRequest()).status, 200);
+	assert.deepEqual(modelCalls.at(-1), { path: '/panel/v1/chat/completions', model: 'auto-model' });
+	const [deduplicated] = await sql`SELECT count(DISTINCT resource_id)::int AS count, count(DISTINCT gateway_group_id)::int AS groups
+		FROM octafuse_gateway.moonlight_effective_group_model_resources WHERE gateway_model_id = ${site}`;
+	assert.equal(deduplicated.count, 1);
+	assert.equal(deduplicated.groups, 2);
+	const mappingListPath = url + '/resources/' + resource + '/mappings';
+	const mappingList = await request(mappingListPath, 'GET', undefined, ['providers.read', 'routes.read']);
+	const mappingRows = (await mappingList.json() as { data: { mappings: { id: string; upstream_model_name: string }[] } }).data.mappings;
+	const oldMapping = mappingRows.find(item => item.upstream_model_name === 'auto-model');
+	assert.ok(oldMapping);
+	state.modelNames = ['renamed-model'];
+	await sync();
+	const renamedSnapshot = await read(path + '?kind=model', true);
+	const renamedModel = renamedSnapshot.items.find(item => item.external_id === 'renamed-model');
+	assert.ok(renamedModel && !renamedModel.removed_at);
+	assert.ok(renamedSnapshot.items.some(item => item.external_id === 'auto-model' && item.removed_at));
+	assert.ok(renamedSnapshot.unmatched_model_ids?.includes(renamedModel.id));
+	assert.equal((await read(path + '?kind=model')).unmatched_model_ids, undefined);
+	assert.equal(renamedSnapshot.references.some(item => item.item_id === renamedModel.id), false,
+		'the renamed discovery model is visibly unmatched until mapping repair');
+	const disabledOld = await request(mappingListPath + '/' + oldMapping.id, 'PATCH', { enabled: false });
+	assert.equal(disabledOld.status, 200);
+	assert.deepEqual(await accessModels(), []);
+	assert.deepEqual(await directory(), []);
+	const beforeDisabledCall = modelCalls.length;
+	assert.equal((await chatRequest()).status, 404);
+	assert.equal(modelCalls.length, beforeDisabledCall);
+	const replacementMapping = await request(mappingListPath, 'POST', {
+		gateway_model_id: site, upstream_model_name: 'renamed-model', upstream_protocol: 'openai', enabled: true,
+	});
+	assert.equal(replacementMapping.status, 201);
+	const replacementMappingId = (await replacementMapping.json() as { data: { id: string } }).data.id;
+	const repairedSnapshot = await read(path + '?kind=model', true);
+	assert.equal(repairedSnapshot.unmatched_model_ids?.includes(renamedModel.id), false);
+	assert.deepEqual(await directory(), [site]);
+	assert.deepEqual(await accessModels(), [site]);
+	assert.deepEqual(await local().then(rows => rows.map(row => row.name)), ['Alias']);
+	assert.equal(repairedSnapshot.references.some(item => item.mapping_id === replacementMappingId), true);
+	modelCalls.length = 0;
+	assert.equal((await chatRequest()).status, 200);
+	assert.deepEqual(modelCalls, [{ path: '/panel/v1/chat/completions', model: 'renamed-model' }]);
+	const grantPath = '/admin/moonlight/users/' + a20User + '/groups/' + site;
+	const revoke = await request(grantPath, 'DELETE', undefined, ['users.write']);
+	assert.equal(revoke.status, 200);
+	const [detachedKey] = await sql`SELECT moonlight_group_id FROM octafuse_gateway.api_keys WHERE id = ${proxyKeyId}`;
+	assert.equal(detachedKey.moonlight_group_id, null);
+	assert.equal((await request(grantPath, 'PUT', {}, ['users.write'])).status, 201);
+	assert.deepEqual(await directory(), []);
+	const outboundBeforeDenied = modelCalls.length;
+	const deniedAfterRegrant = await chatRequest();
+	assert.equal(deniedAfterRegrant.status, 403);
+	assert.equal(modelCalls.length, outboundBeforeDenied);
+	const explicitRebind = await request('/admin/moonlight/keys/' + proxyKeyId + '/access', 'PATCH',
+		{ group_id: site, mode: 'all' }, ['user_keys.write']);
+	assert.equal(explicitRebind.status, 200);
+	assert.deepEqual(await directory(), [site]);
+	assert.equal((await chatRequest()).status, 200);
+	assert.deepEqual(modelCalls.at(-1), { path: '/panel/v1/chat/completions', model: 'renamed-model' });
+	assert.equal((await sql`SELECT count(*)::int AS count FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${a20User} AND status = 'success'`)[0].count > 0, true);
 	assert.deepEqual([...new Set(calls)].sort(), [
 		'GET /panel/api/status', 'GET /panel/api/user/self', 'GET /panel/api/user/self/groups',
 		'GET /panel/api/user/models?group=auto', 'GET /panel/api/user/models?group=team%20%2F%20A',

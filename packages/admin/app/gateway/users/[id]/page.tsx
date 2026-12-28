@@ -10,6 +10,7 @@ import { AdminPageTitle } from '@/components/admin-page-title';
  * 单个网关用户：预算计划、关联密钥、请求日志与用户审计。
  */
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
+import { KeyModelPreview, type AccessGroup } from '@/app/gateway/keys/key-model-preview';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -211,6 +212,7 @@ export default function GatewayUserDetailPage() {
 
 function UserDetail({ userId }: { userId: string }) {
   const t = useTranslations('users');
+  const tKeys = useTranslations('keysPage');
   const tCommon = useTranslations('common');
   const tOptions = useTranslations('options');
   const tAudit = useTranslations('auditLogs');
@@ -293,14 +295,43 @@ function UserDetail({ userId }: { userId: string }) {
   const [freshApiKey, setFreshApiKey] = useState<string | null>(null);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyMeta, setNewKeyMeta] = useState('');
+  const [newKeyGroupId, setNewKeyGroupId] = useState('');
+  const [moonlightGroups, setMoonlightGroups] = useState<Array<{ id: string; name: string; enabled: boolean; authorized: boolean; is_default?: boolean }>>([]);
+  const [moonlightGroupSavingId, setMoonlightGroupSavingId] = useState<string | null>(null);
   const [keyError, setKeyError] = useState('');
   const [keysInlineError, setKeysInlineError] = useState('');
   const [keyStatusTogglingId, setKeyStatusTogglingId] = useState<string | null>(null);
   const [metaViewKey, setMetaViewKey] = useState<KeyRow | null>(null);
+  const [accessEditKey, setAccessEditKey] = useState<KeyRow | null>(null);
+  const [accessEditGroups, setAccessEditGroups] = useState<AccessGroup[]>([]);
+  const [accessEditForm, setAccessEditForm] = useState({ groupId: '', mode: 'all' as 'all' | 'allowlist' | 'denylist', modelIds: '' });
+  const [accessEditError, setAccessEditError] = useState('');
+  const [isAccessSaving, setIsAccessSaving] = useState(false);
   const [isKeySaving, setIsKeySaving] = useState(false);
   const modelPickerRef = useAdminDialog(showModelPicker, false, () => setShowModelPicker(false));
   const keyMetadataRef = useAdminDialog(Boolean(metaViewKey), false, () => setMetaViewKey(null));
+  const accessEditRef = useAdminDialog(Boolean(accessEditKey), isAccessSaving, () => setAccessEditKey(null));
   const newKeyRef = useAdminDialog(showNewKey, isKeySaving, () => setShowNewKey(false));
+  useEffect(() => {
+    if (!showNewKey && activeSection !== 'keys') return;
+    let active = true;
+    const groupsPath = canWriteUser
+      ? '/api/admin/moonlight/user-groups?user_id=' + encodeURIComponent(userId)
+      : '/api/admin/moonlight/users/' + encodeURIComponent(userId) + '/groups';
+    void fetch(groupsPath)
+      .then(readApiJson<Array<{ id: string; name: string; enabled: boolean; authorized: boolean; is_default?: boolean }> | { groups: Array<{ id: string; name: string; enabled: boolean; authorized: boolean; is_default?: boolean }> }>)
+      .then(result => {
+        if (!active) return;
+        const rows = result.success
+          ? Array.isArray(result.data) ? result.data : result.data?.groups ?? []
+          : [];
+        const authorized = rows.filter(row => row.authorized);
+        setMoonlightGroups(rows);
+        setNewKeyGroupId(current => current && authorized.some(row => row.id === current) ? current : (authorized.find(row => row.is_default)?.id ?? (authorized.length === 1 ? authorized[0]!.id : '')));
+      })
+      .catch(() => { if (active) setMoonlightGroups([]); });
+    return () => { active = false; };
+  }, [activeSection, canWriteUser, showNewKey, userId]);
   useEffect(() => {
     const section = new URLSearchParams(window.location.search).get('section');
     setActiveSectionState(section === 'billing' || section === 'keys' || section === 'activity' || section === 'models'
@@ -764,6 +795,22 @@ function UserDetail({ userId }: { userId: string }) {
     }
   };
 
+  const saveMoonlightGroupAccess = async (groupId: string, authorized: boolean) => {
+    setMoonlightGroupSavingId(groupId);
+    try {
+      const response = await fetch('/api/admin/moonlight/users/' + encodeURIComponent(userId) + '/groups/' + encodeURIComponent(groupId), {
+        method: authorized ? 'PUT' : 'DELETE',
+      });
+      const result = await readApiJson(response);
+      if (!result.success) throw new Error(result.message || t('groupAccessSaveFailed'));
+      setMoonlightGroups(current => current.map(group => group.id === groupId ? { ...group, authorized } : group));
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : t('groupAccessSaveFailed'));
+    } finally {
+      setMoonlightGroupSavingId(null);
+    }
+  };
+
   const createKey = async () => {
     setKeyError('');
     setIsKeySaving(true);
@@ -784,6 +831,7 @@ function UserDetail({ userId }: { userId: string }) {
         body: JSON.stringify({
           name: newKeyName.trim() || null,
           metadata,
+          group_id: newKeyGroupId || undefined,
           reason: 'gwui:user-detail',
         }),
       });
@@ -835,6 +883,52 @@ function UserDetail({ userId }: { userId: string }) {
       setKeysInlineError(t('errors.updateFailed'));
     } finally {
       setKeyStatusTogglingId(null);
+    }
+  };
+
+  const openAccessEditor = async (key: KeyRow) => {
+    setAccessEditKey(key);
+    setAccessEditError('');
+    setAccessEditGroups([]);
+    setAccessEditForm({ groupId: '', mode: 'all', modelIds: '' });
+    try {
+      const response = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(key.id)}/access`);
+      const result = await readApiJson<{ key: { moonlight_group_id: string | null; moonlight_model_access_mode: 'all' | 'allowlist' | 'denylist'; moonlight_model_ids: string[] }; groups: AccessGroup[] }>(response);
+      if (!result.success || !result.data) throw new Error(result.message || tKeys('errors.accessLoad'));
+      setAccessEditGroups(result.data.groups);
+      setAccessEditForm({
+        groupId: result.data.key.moonlight_group_id ?? '',
+        mode: result.data.key.moonlight_model_access_mode ?? 'all',
+        modelIds: (result.data.key.moonlight_model_ids ?? []).join('\n'),
+      });
+    } catch (error) {
+      setAccessEditError(error instanceof Error ? error.message : tKeys('errors.accessLoad'));
+    }
+  };
+
+  const saveAccessEditor = async () => {
+    if (!accessEditKey) return;
+    if (!accessEditForm.groupId) {
+      setAccessEditError(tKeys('unboundHint'));
+      return;
+    }
+    setIsAccessSaving(true);
+    setAccessEditError('');
+    try {
+      const modelIds = accessEditForm.modelIds.split(/[\s,]+/).map(value => value.trim()).filter(Boolean);
+      const response = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(accessEditKey.id)}/access`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ group_id: accessEditForm.groupId, mode: accessEditForm.mode, ...(accessEditForm.mode === 'all' ? {} : { model_ids: modelIds }) }),
+      });
+      const result = await readApiJson(response);
+      if (!result.success) throw new Error(result.message || tKeys('errors.accessSave'));
+      setAccessEditKey(null);
+      await loadKeys();
+    } catch (error) {
+      setAccessEditError(error instanceof Error ? error.message : tKeys('errors.accessSave'));
+    } finally {
+      setIsAccessSaving(false);
     }
   };
 
@@ -1463,6 +1557,15 @@ function UserDetail({ userId }: { userId: string }) {
               {t('newKey')}
             </button>}
           </div>
+          {canWriteUser && <fieldset className="mb-4 rounded-lg border border-gray-200 p-3" disabled={moonlightGroupSavingId !== null}>
+            <legend className="px-1 text-sm font-medium text-gray-800">{t('moonlightGroupAccess')}</legend>
+            {moonlightGroups.length === 0 ? <p className="text-xs text-gray-500">{t('noGatewayGroups')}</p> : <div className="grid gap-2 sm:grid-cols-2">
+              {moonlightGroups.map(group => <label key={group.id} className="flex min-w-0 items-center gap-2 text-sm text-gray-700">
+                <input type="checkbox" checked={group.authorized} disabled={moonlightGroupSavingId === group.id} onChange={event => void saveMoonlightGroupAccess(group.id, event.target.checked)} />
+                <span className="truncate">{group.name}{group.enabled ? '' : ` · ${t('disabledGroupShort')}`}</span>
+              </label>)}
+            </div>}
+          </fieldset>}
           {keysInlineError && (
             <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
               {keysInlineError}
@@ -1566,6 +1669,15 @@ function UserDetail({ userId }: { userId: string }) {
                       </button>
                     </td>
                     <td className="py-2 pl-4 text-right whitespace-nowrap align-top">
+                      {canWriteKeys && (
+                        <button
+                          type="button"
+                          onClick={() => void openAccessEditor(k)}
+                          className="mr-3 text-xs text-gray-700 hover:underline"
+                        >
+                          {tKeys('moonlightAccess')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={!canWriteKeys}
@@ -1914,12 +2026,86 @@ function UserDetail({ userId }: { userId: string }) {
         );
       })()}
 
+      {accessEditKey && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/40 p-3 sm:p-6" onClick={() => setAccessEditKey(null)}>
+          <div
+            ref={accessEditRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="user-key-access-title"
+            className="admin-content-dialog max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 shadow-panel outline-none sm:max-h-[calc(100dvh-3rem)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h3 id="user-key-access-title" className="text-base font-medium text-gray-900">{tKeys('moonlightAccess')}</h3>
+              <button type="button" onClick={() => setAccessEditKey(null)} className="text-gray-400 hover:text-gray-600" aria-label={tCommon('close')}>
+                <XMarkIcon className="h-5 w-5" />
+              </button>
+            </div>
+            {accessEditError && <div role="alert" className="mb-3 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-700">{accessEditError}</div>}
+            <fieldset disabled={isAccessSaving} className="space-y-3">
+              <label className="block text-sm text-gray-700">
+                {tKeys('moonlightGroup')}
+                <select
+                  value={accessEditForm.groupId}
+                  onChange={(event) => setAccessEditForm((current) => ({ ...current, groupId: event.target.value }))}
+                  className="mt-1 w-full rounded border border-gray-300 px-3 py-2 text-sm"
+                >
+                  {!accessEditForm.groupId && <option value="" disabled>{tKeys('unboundGroup')}</option>}
+                  {accessEditGroups.filter((group) => group.authorized).map((group) => (
+                    <option key={group.id} value={group.id}>{group.name}{!group.enabled && ' · ' + tKeys('disabledGroup')}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-sm text-gray-700">
+                {tKeys('modelAccessMode')}
+                <select
+                  value={accessEditForm.mode}
+                  onChange={(event) => setAccessEditForm((current) => ({ ...current, mode: event.target.value as 'all' | 'allowlist' | 'denylist' }))}
+                  className="mt-1 w-full rounded border border-gray-300 px-3 py-2 text-sm"
+                >
+                  <option value="all">{tKeys('modelAccessAll')}</option>
+                  <option value="allowlist">{tKeys('modelAccessAllowlist')}</option>
+                  <option value="denylist">{tKeys('modelAccessDenylist')}</option>
+                </select>
+              </label>
+              {accessEditForm.mode !== 'all' && (
+                <label className="block text-sm text-gray-700">
+                  {tKeys('modelIds')}
+                  <textarea
+                    rows={4}
+                    value={accessEditForm.modelIds}
+                    onChange={(event) => setAccessEditForm((current) => ({ ...current, modelIds: event.target.value }))}
+                    className="mt-1 w-full rounded border border-gray-300 px-3 py-2 font-mono text-xs"
+                    placeholder={tKeys('modelIdsHint')}
+                  />
+                </label>
+              )}
+              <KeyModelPreview groups={accessEditGroups} form={accessEditForm} />
+              {!accessEditForm.groupId && <p className="text-xs text-amber-700">{tKeys('unboundHint')}</p>}
+            </fieldset>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setAccessEditKey(null)} disabled={isAccessSaving} className="rounded border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">{tCommon('cancel')}</button>
+              <button type="button" onClick={() => void saveAccessEditor()} disabled={isAccessSaving || !accessEditForm.groupId} className="admin-primary rounded px-3 py-2 text-sm text-white disabled:opacity-50">{isAccessSaving ? tCommon('saving') : tCommon('save')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {canWriteKeys && showNewKey && (
         <div className="fixed inset-0 bg-gray-950/40 flex items-center justify-center z-50 p-3 sm:p-6">
           <div ref={newKeyRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="new-user-key-title" className="admin-content-dialog max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-3rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 shadow-panel outline-none">
             <h3 id="new-user-key-title" className="mb-4 text-base font-medium text-gray-900">{t('detailSections.newApiKey')}</h3>
             {keyError && <div role="alert" className="mb-3 p-2 bg-red-50 text-red-700 text-sm rounded">{keyError}</div>}
             <fieldset disabled={isKeySaving} className="space-y-3">
+              <div>
+                <label htmlFor="new-key-group" className="block text-sm text-gray-700 mb-1">{t('moonlightGroup')}</label>
+                <select id="new-key-group" value={newKeyGroupId} onChange={event => setNewKeyGroupId(event.target.value)} className="w-full border rounded px-3 py-2 text-sm">
+                  <option value="">{t('chooseAuthorizedGroup')}</option>
+                  {moonlightGroups.filter(group => group.authorized).map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+                </select>
+              </div>
               <div>
                 <label htmlFor="new-key-name" className="block text-sm text-gray-700 mb-1">
                   {t('fields.name')}</label>
