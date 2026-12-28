@@ -618,7 +618,7 @@ Kettu 内置浏览器使用本轮 Admin 构建和隔离 PostgreSQL，通过临�
 
 ## M7 候选终验（2026-12-28）
 
-`kettu/moonlight-m7-2` 与原候选 `kettu/m7-install-upgrade-recovery` 共用基线 `c2a4c0c8`。复验前比对原候选四份受跟踪文件的二进制差异和新增恢复脚本。原树保留首轮记录。本轮在独立工作树重新构建 Core、Proxy 与 Admin，使用 Node.js 24.24.0、PostgreSQL 16.16、Playwright Chromium 161.0.8219.4。测试库和页面库分别从空库执行 51 项迁移。
+`kettu/moonlight-m7-2` 与原候选 `kettu/m7-install-upgrade-recovery` 共用基线 `c2a4c0c8`。原候选有四份已跟踪文件改动，另有一份恢复脚本。对照原树核验 Git 对象，供应商删除服务、集成测试和恢复脚本的内容分别匹配 `37c07dd4`、`9dec4278` 和 `441f0966`。两份验收文档补入新构建的页面实测和容器待验范围。本轮在独立工作树重新构建 Core、Proxy 与 Admin，使用 Node.js 24.24.0、PostgreSQL 16.16、Playwright Chromium 161.0.8219.4。测试库和页面库分别从空库执行 51 项迁移。
 
 ### A01 供应商页面
 
