@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { createAdaptorServer } from '@hono/node-server';
 import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { test } from 'node:test';
 import { createPostgresStorageContext } from '@octafuse/core';
+import { getClientAbortPolicy } from '@octafuse/core/lib/client-abort-policy';
+import { resetUserModelCircuitStateForTests } from '../../services/user-model-circuit-breaker';
 import { recordUsage } from '../../services/usage-tracker';
 import { createProxyApp } from '../../app';
 import { readSseFrames } from '../../services/openai-text-sse-conversion';
@@ -957,10 +960,11 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 	});
 
 	for (const [ingress, upstream] of [
+		['chat', 'chat'], ['responses', 'responses'], ['messages', 'messages'],
 		['chat', 'responses'], ['responses', 'chat'], ['messages', 'chat'],
 		['chat', 'messages'], ['responses', 'messages'], ['messages', 'responses'],
 	] as const) {
-		await t.test(`${ingress} → ${upstream}: JSON, SSE, tools and persisted usage`, async () => {
+		await t.test(`A15: ${ingress} → ${upstream}: JSON, SSE, tools and persisted usage`, async () => {
 			await reset();
 			const target = await resource([upstream], 1);
 			const upstreamNative = upstream === 'messages'
@@ -970,6 +974,13 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 			const ordinary = await send(ingress);
 			assert.equal(ordinary.response.status, 200);
 			const answer = await ordinary.response.json();
+			const usage = answer.usage;
+			if (ingress === 'messages') {
+				assert.deepEqual([usage.input_tokens, usage.cache_read_input_tokens, usage.output_tokens], [10, 3, 5]);
+			} else {
+				assert.deepEqual([usage.prompt_tokens ?? usage.input_tokens, usage.completion_tokens ?? usage.output_tokens,
+					(usage.prompt_tokens_details ?? usage.input_tokens_details).cached_tokens], [13, 5, 3]);
+			}
 			if (ingress === 'chat') assert.deepEqual(answer.choices[0].message.tool_calls, [chatTool]);
 			if (ingress === 'responses') assert.equal(answer.output.find((item: { type: string }) => item.type === 'function_call').call_id, 'call_weather');
 			if (ingress === 'messages') assert.deepEqual(answer.content, [{ type: 'text', text: 'Weather' }, messageTool]);
@@ -979,14 +990,21 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 			assert.equal(streamed.response.status, 200);
 			const events = await payloads(streamed.response);
 			if (ingress === 'chat') {
+				assert.equal(events[0].choices[0].delta.role, 'assistant');
 				assert.equal(events.at(-1).usage.prompt_tokens, 13);
+				assert.equal(events.at(-1).usage.completion_tokens, 5);
+				assert.equal(events.at(-1).usage.prompt_tokens_details.cached_tokens, 3);
 				assert.equal(events.flatMap((entry) => entry.choices[0]?.delta.tool_calls ?? []).map((call) => call.function.arguments).join(''), args);
 			} else if (ingress === 'responses') {
+				assert.equal(events[0].type, 'response.created');
 				assert.equal(events.at(-1).type, 'response.completed');
 				assert.equal(events.at(-1).response.usage.input_tokens, 13);
+				assert.equal(events.at(-1).response.usage.output_tokens, 5);
+				assert.equal(events.at(-1).response.usage.input_tokens_details.cached_tokens, 3);
 				assert.equal(events.filter((entry) => entry.type === 'response.function_call_arguments.delta').map((entry) => entry.delta).join(''), args);
 			} else {
 				assert.equal(events[0].type, 'message_start');
+				assert.equal(events.at(-2).usage.input_tokens ?? events[0].message.usage.input_tokens, 10);
 				assert.equal(events.at(-1).type, 'message_stop');
 				assert.equal(events.at(-2).usage.output_tokens, 5);
 				assert.equal(events.filter((entry) => entry.delta?.type === 'input_json_delta').map((entry) => entry.delta.partial_json).join(''), args);
@@ -1237,6 +1255,148 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 					: { type: 'function_call_output', call_id: 'call_weather', output: 'sunny' });
 		}
 	});
+
+	await t.test('A28: HTTP client continues immediately after JSON and SSE completion', async (context) => {
+		await reset();
+		const target = await resource(['responses'], 1);
+		const ids = [prefix + '-http', prefix + '-http-stream'];
+		replies.set(target.path('responses'), (res, call) => call.body.stream
+			? sse(res, responsesFrames.map(frame => frame.replaceAll('resp_1', ids[1])))
+			: json(res, { ...responseCompletion, id: ids[0] }));
+		const gateway = createAdaptorServer({ fetch: app.fetch });
+		gateway.listen(0, '127.0.0.1');
+		await once(gateway, 'listening');
+		context.after(() => { gateway.close(); });
+		const address = gateway.address();
+		assert.ok(address && typeof address === 'object');
+		const request = (fields: object) => fetch('http://127.0.0.1:' + address.port + paths.responses, {
+			method: 'POST', headers, body: JSON.stringify({ model, ...requests.responses, store: true, ...fields }),
+		});
+		const first = await (await request({})).json();
+		assert.equal(first.id, ids[0]);
+		const continued = await request({ previous_response_id: first.id, stream: true });
+		assert.equal(continued.status, 200);
+		const second = (await payloads(continued)).at(-1).response;
+		assert.equal(second.id, ids[1]);
+		const last = await request({ previous_response_id: second.id });
+		assert.equal(last.status, 200);
+		await last.json();
+		const missing = await request({ previous_response_id: prefix + '-unknown' });
+		assert.equal(missing.status, 400);
+		assert.match((await missing.json()).error.message, /previous_response_id/);
+		assert.deepEqual(calls.map(call => call.body.previous_response_id), [undefined, ...ids]);
+	});
+
+	// Change only this process's cached policy, leaving parallel database suites isolated.
+	let policyTime = Date.now();
+	async function setPolicy(before_first_event: 'drain' | 'cancel', drain_timeout_ms = 1000) {
+		const systemConfig = { getConfig: async () => JSON.stringify({ before_first_event, drain_timeout_ms }) };
+		policyTime += 60_000;
+		const current = await getClientAbortPolicy({ systemConfig } as Parameters<typeof getClientAbortPolicy>[0], policyTime);
+		assert.equal(current.before_first_event, before_first_event);
+	}
+
+	for (const ingress of ['chat', 'responses', 'messages'] as const) {
+		for (const policy of ['drain', 'cancel'] as const) {
+			await t.test('A28: ' + ingress + ' cancellation with ' + policy, async context => {
+				await setPolicy(policy);
+				context.after(() => setPolicy('drain', 90_000));
+				for (const stage of ['headers', 'heartbeat', 'start', 'content']) {
+					await reset();
+					const first = await resource([ingress], 10);
+					await resource([ingress], 1);
+					const controller = new AbortController();
+					const frames = native[ingress].frames;
+					let finish: () => void;
+					replies.set(first.path(ingress), res => {
+						if (stage === 'headers') {
+							controller.abort();
+							json(res, { error: 'busy' }, 503);
+							return;
+						}
+						res.writeHead(200, { 'content-type': 'text/event-stream' });
+						// MoonLight holds protocol initialization until the first business event.
+						if (stage === 'heartbeat' || stage === 'start') {
+							res.write(stage === 'start' ? frames[0] : ': ping\n\n');
+							setTimeout(() => {
+								controller.abort();
+								res.end(frames.slice(stage === 'start' ? 1 : 0).join(''));
+							}, 15);
+							return;
+						}
+						const count = 2;
+						res.write(frames.slice(0, count).join(''));
+						finish = () => res.end(frames.slice(count).join(''));
+					});
+					const before = await balance();
+					const result = await send(ingress, { stream: true }, controller.signal);
+					if (stage === 'content') {
+						const reader = result.response.body!.getReader();
+						assert.equal((await reader.read()).done, false);
+						controller.abort();
+						finish!();
+						await reader.cancel().catch(() => {});
+					} else {
+						await result.response.text().catch(() => {});
+					}
+					await result.accounted();
+					const row = await settlement();
+					assert.equal(row.status, 'cancelled', stage);
+					assert.deepEqual(calls.map(call => call.path), [first.path(ingress)]);
+					if (stage === 'headers' || (stage !== 'content' && policy === 'cancel')) {
+						assert.deepEqual(await balance(), before);
+					} else check(row, 0.3, 0.8);
+				}
+			});
+		}
+
+		await t.test('A28: ' + ingress + ' errors follow the client protocol', async context => {
+			context.after(resetUserModelCircuitStateForTests);
+			await reset();
+			const upstream = ingress === 'messages' ? 'chat' : 'messages';
+			const before = await balance();
+			async function expectError(status: number, fields: object) {
+				const result = await send(ingress, fields);
+				const body = await result.response.json();
+				await result.accounted();
+				assert.equal(result.response.status, status, JSON.stringify(body));
+				assert.equal(body.type, ingress === 'messages' ? 'error' : undefined, JSON.stringify(body));
+				assert.ok(body.error.type && body.error.message, JSON.stringify(body));
+				assert.doesNotMatch(JSON.stringify(body), /mock-key/);
+				return body.error;
+			}
+			await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_access_mode = 'allowlist' WHERE id = ${keyId}`;
+			await expectError(403, {});
+			await sql`UPDATE octafuse_gateway.api_keys SET moonlight_model_access_mode = 'all' WHERE id = ${keyId}`;
+			await expectError(404, {});
+			const target = await resource([upstream], 1);
+			const unsupported = {
+				chat: { response_format: { type: 'json_object' } },
+				responses: { store: true },
+				messages: { thinking: { type: 'enabled', budget_tokens: 64 } },
+			};
+			await expectError(400, unsupported[ingress]);
+			assert.equal(calls.length, 0);
+			replies.set(target.path(upstream), res => json(res, { error: { message: 'bad mock-key' } }, 400));
+			await expectError(400, {});
+			await expectError(400, { stream: true });
+			assert.deepEqual(calls.map(call => call.path), [target.path(upstream), target.path(upstream)]);
+			await reset();
+			const direct = await resource([ingress], 1);
+			replies.set(direct.path(ingress), res => json(res, { error: 'bad mock-key' }, 503));
+			await expectError(503, {});
+			await expectError(503, { stream: true });
+			assert.deepEqual(calls.map(call => call.path), [direct.path(ingress), direct.path(ingress)]);
+			resetUserModelCircuitStateForTests();
+			replies.set(direct.path(ingress), res => json(res, { error: 'invalid' }, 400));
+			for (let i = 0; i < 3; i++) await expectError(400, {});
+			const blocked = await expectError(400, {});
+			assert.equal(blocked.code, 'circuit.client_error');
+			assert.ok(blocked.retry_after_seconds > 0);
+			assert.equal(calls.length, 5);
+			assert.deepEqual(await balance(), before);
+		});
+	}
 
 	await t.test('A28: bind native JSON and SSE history to its original Responses mapping and reject stale targets', async () => {
 		await reset();

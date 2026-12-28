@@ -61,7 +61,7 @@ export type Draft = Omit<GroupRouteSave, "request_id"> & {
 	id: string | null;
 	selection_strategy: string;
 	sticky_idle_ttl_seconds: number;
-	billing_mode: string;
+	billing_mode: "model_price" | "upstream_cost";
 	break_even_enabled: boolean;
 	billing_multiplier: string;
 };
@@ -103,6 +103,9 @@ export function payload(draft: Draft, request_id: string): GroupRouteSave {
 		policy_version,
 		prefer_request_protocol,
 		allow_protocol_conversion,
+		billing_mode,
+		billing_multiplier,
+		break_even_enabled,
 		models,
 	} = draft;
 	return {
@@ -113,6 +116,9 @@ export function payload(draft: Draft, request_id: string): GroupRouteSave {
 		policy_version,
 		prefer_request_protocol,
 		allow_protocol_conversion,
+		billing_mode,
+		billing_multiplier,
+		break_even_enabled,
 		models,
 	};
 }
@@ -144,6 +150,9 @@ export function matches(saved: Draft, pending: Pending) {
 			input.enabled,
 			input.prefer_request_protocol,
 			input.allow_protocol_conversion,
+			body.billing_mode === undefined ? null : input.billing_mode,
+			body.billing_multiplier === undefined ? null : input.billing_multiplier?.replace(/^0+(?=\d)/, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, ""),
+			body.break_even_enabled === undefined ? null : input.break_even_enabled,
 			models,
 		]);
 	}
@@ -263,53 +272,7 @@ export function preview(
 		preview: true,
 	}).map((candidate) => attempts.get(candidate.resourceId)!);
 }
-export class RequestError extends Error {
-	constructor(
-		message: string,
-		readonly status: number,
-		readonly code?: string,
-		readonly requestId?: string
-	) {
-		super(message);
-	}
-	confirmedRejection(requestId: string) {
-		if (this.requestId !== requestId) return;
-		if (this.status === 409 && this.code === "group_route_version_conflict")
-			return "version";
-		if (
-			[400, 404, 409].includes(this.status) &&
-			this.code === "group_route_save_rejected"
-		)
-			return "rejected";
-	}
-}
-export async function api<T>(
-	path: string,
-	method = "GET",
-	body?: GroupRouteSave
-): Promise<T> {
-	const response = await fetch("/api/admin/moonlight/" + path, {
-		method,
-		cache: "no-store",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-	});
-	const result = (await response.json()) as {
-		success: boolean;
-		message?: string;
-		code?: string;
-		request_id?: string;
-		data: T;
-	};
-	if (!response.ok || !result.success || !result.data)
-		throw new RequestError(
-			result.message ?? String(response.status),
-			response.status,
-			result.code,
-			result.request_id
-		);
-	return result.data;
-}
+export { api, RequestError } from '@/lib/moonlight-api';
 export function detail(id: string) {
 	return "groups/" + encodeURIComponent(id) + "/routes";
 }

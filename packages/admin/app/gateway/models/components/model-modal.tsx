@@ -47,6 +47,7 @@ import { tagBadgeClass } from '../model-utils';
 import type { ModelFormData, ModelFormKind, ModelListItem } from '../types';
 import { RelatedRoutesPanel } from '@/components/related-routes-panel';
 import { useModelRoutes } from '../use-model-routes';
+import { GatewayPrice } from './gateway-price';
 import { ModelPricingPanel } from './model-pricing-panel';
 import { ModelPricingJsonPreview } from './model-pricing-json-preview';
 
@@ -447,6 +448,7 @@ export function ModelModal(props: ModelModalProps) {
 					ref={contentRef}
 					className={`admin-dialog-body ${styles.body} min-h-0 flex-1 overflow-y-auto overscroll-contain`}
 				>
+					{editingModel && activeTab === 'pricing' && <GatewayPrice key={editingModel.id} model={editingModel.id} writable={canWrite && !busy} />}
 					<fieldset disabled={busy || (activeTab !== 'routes' && !canWrite)} className="m-0 min-w-0 border-0 p-0">
 						<section
 							id={`${id}-${activeTab}-panel`}

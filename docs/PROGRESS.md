@@ -1,6 +1,48 @@
 # MoonLight 2.0 本机进度与复验
 
-当前进度见 [M5 用户与密钥授权终验](#m5-用户与密钥授权终验)。
+当前进度见 [M6 第二阶段复验](#m6-第二阶段复验)。
+
+## M6 第二阶段复验
+
+2026-12-28，基线 `9254afa2`（PR #10），独立分支 `kettu/m6-remaining-acceptance`。Node.js 24.24.0、npm 11.21.3，PostgreSQL 16.16 隔离集群。自动化和管理页分别使用空库，均执行 51 项迁移。以下结果对应 [M6 验收行](ACCEPTANCE.md)。
+
+### 代理与独立工具
+
+- A15 在 [文本入口](../packages/proxy/src/routes/v1/moonlight-text.integration.test.ts)跑 Chat、Responses、Messages 三原生和六互转。每格各跑一次 JSON 和 SSE，记录真实回环 HTTP 路径、模型、工具参数和事件，核对日志输入 13（含缓存读 3）、输出 5、成本 0.30、用户扣费 0.80。Messages 原始非缓存输入为 10。
+- [REST 与 MCP 联测](../packages/admin/lib/routes/admin/moonlight-tools.integration.test.ts)使用实际管理和代理 Hono 应用及 PostgreSQL，拦截对外 fetch。管理端配置搜索、同步并启用 MCP 工具，代理端验证 REST 成功、上游失败和无效 Key，MCP 初始化、列表、Key 调用与工具异常。OAuth 覆盖动态注册、PKCE、授权同意、换取、刷新、旧令牌失效、撤销和 REST 越权。五条日志中 REST 成功扣 0.012，MCP 两次成功各扣 0.03，两种上游失败扣零，用户实扣合计 0.072。首次断言遗漏日志模型的 `tool:` 前缀，核对实际数据后修正。
+- A28 复现上一轮完成后紧邻续接偶发 400。Node HTTP 客户端经回环端口立即从 JSON 续接到 SSE，再从 SSE 续接到 JSON，客户端不等待记账。历史首次未命中时释放读事务，依次等待 10、25、50、100、200 毫秒，每次重新核对授权和历史。总等待最多 385 毫秒，另计查询时间。仍缺失、歧义或映射失效时返回 400，零出站。原目标故障时不改投其他目标。
+- 三入口分别验证权限 403、无路由 404、能力不足 400、转换上游 400、原生上游 503 和连续 400 后的熔断响应。修复权限等错误体扁平和 Messages 熔断缺少外层类型。最初连续注入的 400 影响后续独立样本，现单独断言熔断时无新增调用，并在用例结束清理进程内熔断状态。
+- 取消使用应用请求的 AbortSignal 与回环 HTTP 上游，预热本进程策略缓存。三个入口各跑 `drain`、`cancel` 两种策略和四个时机。响应头前取消并返回 503 时零扣费。注释心跳后、协议初始化后取消，继续读取模式按完整用量扣 0.80，立即取消模式零扣。业务内容后两者均扣 0.80。24 种组合均记录 cancelled、一次出站和一次结算。最初在客户端等待初始化帧导致首包超时，查明 MoonLight 在有候选时预读到业务事件，改在上游写出初始化帧后发出取消信号。另复验 A14、A25–A27、A32–A36 的主备、工具往返、图片生成与编辑、计费及无重放边界。
+
+### 管理入口和页面
+
+- A21、A22 在模型页手调 1.00 → 1.20，预览、勾选、应用并回读来源。分组页保存倍率 0.8 和开启保本，SQL 核对保存值。旧映射夹具在开启保本后因缺价返回 404，补充模拟上游独立基准后复测通过。管理 API 另以固定 OctaFuse、models.dev 响应测试选价和手调保护。浏览器回环 HTTP 目录地址被 URL 校验拒绝，页面验证使用手调来源。
+- A23、A24 在 Kettu 桌面浏览器使用隔离测试管理员，用户详情登记 USD 10，到账 20、赠额 5、可用 25。供应商账号登记 CNY 500、到账 100。分析页核对两条流水及分币种净额。用户详情首次使用非 UUID 夹具返回 404，改用 UUID 后通过。管理联测覆盖时段查询、共享余额、模拟发现差额、资金成本、退款、作废与并发回执。外部在线目录、供应商实际账单、付款平台和付费模型未接入。部署、升级恢复及跨版本历史归 M7。
+
+### 复验命令
+
+在仓库根运行。将 `DATABASE_URL`、`MOONLIGHT_TEST_DATABASE_URL` 指向同一个专用 PostgreSQL 16 测试库，`OCTAFUSE_WEBSITE_ROOT` 指向只读的官网模板副本。工具联测临时更新系统配置，结束后恢复。页面验证另在独立库运行迁移，用临时本地启动夹具加载管理后台。
+
+~~~bash
+npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+npm run build:node-index -w @octafuse/core
+npm run db:migrate:pg
+node_modules/.bin/tsx --test packages/proxy/src/routes/v1/moonlight-*.integration.test.ts
+npm exec -w @octafuse/admin -- tsx --test lib/routes/admin/{moonlight-tools,moonlight-billing,group-routes}.integration.test.ts
+GATEWAY_SMOKE_STRICT=1 npm run test:gateway:sql-storage-smoke
+npm run typecheck
+npm run lint -w @octafuse/admin
+npm run test:unit
+npm run test:docs
+npm run build -w @octafuse/core
+npm run build -w @octafuse/proxy
+npm run verify:proxy-bundle
+npm run build:docker -w @octafuse/admin
+git diff --check
+git diff --cached --check
+~~~
+
+全仓 2,819 项（含 Proxy 875、Admin 1,136）、单独重跑图文入口 79 项、管理入口 8 项、文档 4 项，均零失败、零跳过。差异与暂存区检查通过。严格 SQL 冒烟、全仓类型检查、Core、Proxy、Admin 独立构建与代理包校验通过。Admin ESLint 零错误，原有路由、模拟器、Worker 共 4 条警告。
 
 ## M6 第一阶段本地复验
 

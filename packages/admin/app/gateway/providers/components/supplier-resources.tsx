@@ -6,6 +6,7 @@ import { KeyIcon, UserCircleIcon } from '@heroicons/react/24/outline';
 import { useFeedback } from '@/components/feedback';
 import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
+import { WalletDetails } from '@/app/gateway/analytics/wallet/wallet';
 import { AccountDiscovery } from './account-discovery';
 import { deferQuery } from '@/lib/defer-query';
 import { SupplierMappingEditor } from './supplier-mapping-editor';
@@ -231,6 +232,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 					{canWrite && <button className={button} onClick={() => edit('accounts')}>{t('addAccount')}</button>}
 				</div>
 				<p className="text-xs leading-5 text-gray-500">{t('hint')}</p>
+				{account && <WalletDetails key={account.id} owner={account.id} supplier canWrite={canWrite} />}
 				{account && <div className="flex flex-wrap items-center justify-between gap-3">
 					{actions('accounts', account)}
 					{canWrite && <div className="flex flex-wrap gap-2">

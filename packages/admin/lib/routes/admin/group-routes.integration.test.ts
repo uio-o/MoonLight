@@ -190,6 +190,9 @@ test(
 		);
 		const draft = blank();
 		draft.name = site;
+		draft.billing_multiplier = "0.8";
+		draft.break_even_enabled = true;
+		await sql`UPDATE octafuse_gateway.moonlight_resource_model_mappings SET upstream_pricing_profile = ${price} WHERE resource_id IN (${first}, ${second})`;
 		const edge = (resource_id: string, priority: number) => ({
 			resource_id,
 			priority,
@@ -241,6 +244,9 @@ test(
 			).length,
 			0
 		);
+		for (const invalid of [{ billing_multiplier: "-1" }, { billing_mode: "free" }, { break_even_enabled: 1 }]) {
+			assert.equal((await create({ ...body, ...invalid })).status, 400);
+		}
 		const responses = await Promise.all([create(body), create(body)]);
 		assert.deepEqual(
 			responses.map((r) => r.status),
@@ -252,6 +258,8 @@ test(
 		assert.deepEqual(left, right);
 		ids.push(left.id);
 		const saved = await read(left.id);
+		assert.equal(Number(saved.billing_multiplier), 0.8);
+		assert.equal(saved.break_even_enabled, true);
 		assert.ok(matches(saved, { body, receipt: left }));
 		assert.equal((await create({ ...body, name: site + "-2" })).status, 409);
 		const path = "groups/" + left.id + "/routes";

@@ -311,11 +311,16 @@ export async function saveGroupRoute(
 		} = body;
 		const [saved] = await (id === null
 			? sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups
-				(id, name, description, enabled, prefer_request_protocol, allow_protocol_conversion, model_routing_enabled)
-				VALUES (${groupId}, ${name}, ${description}, ${enabled}, ${prefer_request_protocol}, ${allow_protocol_conversion}, TRUE)
+				(id, name, description, enabled, prefer_request_protocol, allow_protocol_conversion, model_routing_enabled,
+				 billing_mode, billing_multiplier, break_even_enabled)
+				VALUES (${groupId}, ${name}, ${description}, ${enabled}, ${prefer_request_protocol}, ${allow_protocol_conversion}, TRUE,
+				 ${body.billing_mode ?? "model_price"}, ${body.billing_multiplier ?? "1"}, ${body.break_even_enabled ?? false})
 				RETURNING policy_version`
 			: sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET name = ${name}, description = ${description}, enabled = ${enabled},
 				prefer_request_protocol = ${prefer_request_protocol}, allow_protocol_conversion = ${allow_protocol_conversion},
+				billing_mode = COALESCE(${body.billing_mode ?? null}, billing_mode),
+				billing_multiplier = COALESCE(${body.billing_multiplier ?? null}, billing_multiplier),
+				break_even_enabled = COALESCE(${body.break_even_enabled ?? null}, break_even_enabled),
 				model_routing_enabled = TRUE, policy_version = policy_version + 1, updated_at = NOW()
 				WHERE id = ${groupId} RETURNING policy_version`
 		).catch((error: unknown) => {

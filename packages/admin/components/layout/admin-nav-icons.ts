@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import type { AdminNavNameKey } from "@/lib/admin-nav";
 import {
+	WalletIcon,
 	HomeIcon,
 	KeyIcon,
 	CpuChipIcon,
@@ -40,6 +41,7 @@ export const ADMIN_NAV_ICONS: Record<
 	mcpServers: Squares2X2Icon,
 	modelUsage: ChartBarIcon,
 	providerUsage: ServerStackIcon,
+	wallet: WalletIcon,
 	userUsage: UsersIcon,
 	reliability: ShieldCheckIcon,
 	adminApiKeys: KeyIcon,

@@ -143,14 +143,26 @@ export async function postReceipt(repos: GatewayRepositories, owner: string, sup
 	});
 }
 
-export async function walletHistory(client: PgClient, owner: string, supplier: boolean) {
+export async function walletHistory(client: PgClient, owner: string, supplier: boolean, from?: string, until?: string) {
+	validatePeriod(from, until);
 	return client.raw.begin('isolation level repeatable read read only', async sql => {
+		const period = sql`created_at >= ${from ?? '-infinity'}::timestamptz AND created_at < ${until ?? 'infinity'}::timestamptz`;
 		if (!supplier) {
 			const [user] = await sql`SELECT wallet_granted, wallet_spent, wallet_granted - wallet_spent AS balance
 				FROM octafuse_gateway.users WHERE id = ${owner}`;
 			if (!user) throw notFound('User not found');
-			const entries = await sql`SELECT * FROM octafuse_gateway.moonlight_cash_ledger WHERE user_id = ${owner} ORDER BY created_at DESC`;
-			return { user, entries };
+			const entries = await sql`SELECT * FROM octafuse_gateway.moonlight_cash_ledger WHERE user_id = ${owner} AND ${period} ORDER BY created_at DESC`;
+			const usage = await sql`SELECT currency AS unit, sum(user_charge) AS charged, sum(upstream_cost) AS cost,
+				sum(user_charge - upstream_cost) AS margin, count(*) FILTER (WHERE upstream_cost IS NULL) AS unknown_costs
+				FROM octafuse_gateway.moonlight_settlements WHERE user_id = ${owner}
+				AND settled_at >= ${from ?? '-infinity'}::timestamptz AND settled_at < ${until ?? 'infinity'}::timestamptz GROUP BY currency`;
+			const cash = await sql`SELECT currency, sum(CASE WHEN entry_kind = 'refund' THEN -amount ELSE amount END) AS received_net
+				FROM octafuse_gateway.moonlight_cash_ledger WHERE user_id = ${owner} AND ${period} GROUP BY currency`;
+			const funding = await sql`SELECT key AS currency, sum(value::numeric) AS consumed
+				FROM octafuse_gateway.moonlight_supplier_ledger l JOIN octafuse_gateway.moonlight_settlements s USING(request_id),
+				jsonb_each_text(l.funding_cost) WHERE s.user_id = ${owner} AND l.kind = 'usage'
+				AND s.settled_at >= ${from ?? '-infinity'}::timestamptz AND s.settled_at < ${until ?? 'infinity'}::timestamptz GROUP BY key`;
+			return { user, entries, usage, cash, funding };
 		}
 		const wallets = await sql`SELECT wallet.*, account.last_discovered_at, account.last_discovery_status,
 			discovery.summary->'balance' AS observed, CASE WHEN discovery.summary->'balance'->>'unit' = wallet.unit
@@ -158,15 +170,19 @@ export async function walletHistory(client: PgClient, owner: string, supplier: b
 			FROM octafuse_gateway.moonlight_supplier_wallets wallet JOIN octafuse_gateway.moonlight_supplier_accounts account
 			ON account.id = wallet.account_id LEFT JOIN octafuse_gateway.moonlight_discovery_accounts discovery USING (account_id)
 			WHERE wallet.account_id = ${owner}`;
-		const entries = await sql`SELECT * FROM octafuse_gateway.moonlight_supplier_ledger WHERE account_id = ${owner} ORDER BY id DESC`;
+		const entries = await sql`SELECT * FROM octafuse_gateway.moonlight_supplier_ledger WHERE account_id = ${owner} AND ${period} ORDER BY id DESC`;
 		return { wallets, entries };
 	});
 }
 
-export async function reconciliation(client: PgClient, from?: string, until?: string) {
+function validatePeriod(from?: string, until?: string) {
 	const start = from ? Date.parse(from) : -Infinity;
 	const end = until ? Date.parse(until) : Infinity;
 	if (!(start < end)) throw badRequest('Invalid time range');
+}
+
+export async function reconciliation(client: PgClient, from?: string, until?: string) {
+	validatePeriod(from, until);
 	return client.raw.begin('isolation level repeatable read read only', async sql => {
 		const period = sql`created_at >= ${from ?? '-infinity'}::timestamptz AND created_at < ${until ?? 'infinity'}::timestamptz`;
 		const cash = await sql`WITH amounts AS (
@@ -185,6 +201,13 @@ export async function reconciliation(client: PgClient, from?: string, until?: st
 		const credits = await sql`SELECT unit, sum(CASE WHEN entry_kind = 'refund' THEN -credits ELSE credits END) AS granted,
 			sum(CASE WHEN entry_kind = 'refund' THEN -bonus ELSE bonus END) AS bonus
 			FROM octafuse_gateway.moonlight_cash_ledger WHERE ${period} AND unit IS NOT NULL GROUP BY unit ORDER BY unit`;
-		return { cash, usage, credits };
+		const wallets = await sql`SELECT w.account_id, w.unit, w.balance, a.name, p.name AS site
+			FROM octafuse_gateway.moonlight_supplier_wallets w JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = w.account_id
+			JOIN octafuse_gateway.providers p ON p.id = a.provider_id ORDER BY p.name, a.name, w.unit`;
+		const entries = await sql`SELECT user_id AS owner, entry_kind AS kind, amount, currency, credits, bonus, unit, external_ref, created_at
+			FROM octafuse_gateway.moonlight_cash_ledger WHERE ${period}
+			UNION ALL SELECT account_id, kind, paid, currency, quantity, bonus, unit, external_ref, created_at
+			FROM octafuse_gateway.moonlight_supplier_ledger WHERE kind <> 'usage' AND ${period} ORDER BY created_at DESC`;
+		return { cash, usage, credits, wallets, entries };
 	});
 }
