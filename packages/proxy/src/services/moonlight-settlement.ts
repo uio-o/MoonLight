@@ -14,6 +14,7 @@ import type { UsageFromStream } from './proxy';
 import type { MoonlightRouteTrace } from './moonlight-route-surface';
 
 export type MoonlightAttempt = {
+	responseTarget?: string;
 	resourceId: string;
 	resourceName: string;
 	supplierAccountId: string;
