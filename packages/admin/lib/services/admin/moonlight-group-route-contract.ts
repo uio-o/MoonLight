@@ -28,6 +28,9 @@ export interface GroupRouteSave {
 	enabled: boolean;
 	prefer_request_protocol: boolean;
 	allow_protocol_conversion: boolean;
+	billing_mode?: "model_price" | "upstream_cost";
+	billing_multiplier?: string;
+	break_even_enabled?: boolean;
 	models: ModelRoute[];
 }
 
@@ -143,6 +146,9 @@ export function parseGroupRouteSave(
 		"request_id",
 		"policy_version",
 		"models",
+		"billing_mode",
+		"billing_multiplier",
+		"break_even_enabled",
 		"name",
 		"description",
 		"enabled",
@@ -157,7 +163,14 @@ export function parseGroupRouteSave(
 	) {
 		throw badRequest("Invalid request ID");
 	}
-	const group = validateMoonlightGatewayGroupInput(settings);
+	const { billing_mode, billing_multiplier, break_even_enabled, ...routing } = settings;
+	if (billing_mode !== undefined && billing_mode !== "model_price" && billing_mode !== "upstream_cost")
+		throw badRequest("Invalid billing mode");
+	if (billing_multiplier !== undefined && (typeof billing_multiplier !== "string" || !/^\d{1,10}(?:\.\d{1,8})?$/.test(billing_multiplier)))
+		throw badRequest("Invalid billing multiplier");
+	if (break_even_enabled !== undefined && typeof break_even_enabled !== "boolean")
+		throw badRequest("Invalid break-even switch");
+	const group = validateMoonlightGatewayGroupInput(routing);
 	if (!group.ok) throw badRequest(group.message);
 	const {
 		name,
@@ -189,6 +202,9 @@ export function parseGroupRouteSave(
 		enabled,
 		prefer_request_protocol,
 		allow_protocol_conversion,
+		billing_mode,
+		billing_multiplier,
+		break_even_enabled,
 		models: routes,
 	};
 }

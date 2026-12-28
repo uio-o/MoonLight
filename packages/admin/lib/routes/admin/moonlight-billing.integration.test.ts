@@ -76,6 +76,9 @@ test('A21: preview and explicitly adopt a source without overwriting a manual pr
 	const dev = { ...reference, source: 'models.dev', provider: 'vendor', replace_manual: true };
 	await preview({ ...dev, source_model_id: 'invalid' }, 400);
 	const saved = await apply(dev, (await preview(dev)).revision);
+	const local = await request('prices/' + id, 'models.read');
+	assert.equal(local.profile, saved.pricing_profile);
+	assert.deepEqual(local.price_source, saved.price_source);
 	assert.equal(saved.price_source.unit, 'million_tokens');
 	assert.equal(saved.price_source.source_model_id, 'reference');
 	assert.equal(JSON.parse(saved.pricing_profile).tiers[0].cache_write_price, 1.1);
@@ -170,9 +173,17 @@ test('A21–A24: self-issued key, shared procurement cost, receipts and reversal
 	const refunded = await request(user, 'users.write', refund);
 	await request(user, 'users.write', { ...refund, amount: 8, external_ref: randomUUID() }, 409);
 	await request(user, 'users.write', { ...payment, amount: 11 }, 409);
-	assert.equal(Number((await request(user, 'users.read')).user.balance), 19);
+	const history = await request(user, 'users.read');
+	assert.equal(Number(history.user.balance), 19);
+	assert.equal(Number(history.cash[0].received_net), 7);
+	assert.equal(Number(history.funding[0].consumed), 294);
+	assert.equal(Number(history.usage[0].cost), 56);
+	assert.equal((await request(user + '?until=2000-01-01', 'users.read')).entries.length, 0);
+	await request(user + '?from=invalid', 'users.read', undefined, 400);
 	await request('reconciliation', 'analytics.users.read', undefined, 403);
 	const report = await request('reconciliation', '*');
+	assert.ok(report.wallets.some((row: { account_id: string }) => row.account_id === id));
+	assert.equal(report.entries.filter((row: { owner: string }) => row.owner === id).length, 7);
 	const byCurrency = (currency: string) => report.cash.find((row: { currency: string }) => row.currency === currency);
 	assert.equal(Number(byCurrency('CNY').net_expense), 569);
 	assert.equal(Number(byCurrency('CNY').consumed), 294);

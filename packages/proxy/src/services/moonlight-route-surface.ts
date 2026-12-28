@@ -527,7 +527,7 @@ export async function resolveMoonlightRouteSurface(
 	});
 
 	// Release the read transaction before planning, upstream I/O, or accounting.
-	const snapshot = await client.raw.begin(
+	const readSnapshot = () => client.raw.begin(
 		"isolation level repeatable read read only",
 		async (sql) => {
 			const access = await loadKeyAccess(sql, input.apiKey.keyId);
@@ -607,12 +607,24 @@ export async function resolveMoonlightRouteSurface(
 					AND s.gateway_group_id = ${access.moonlight_group_id} AND s.calculation_snapshot->>'modelId' = ${gatewayModel.id}
 					AND log.request_operation = 'responses' AND log.status = 'success' AND log.upstream_message_id = ${previous}
 					LIMIT 2`;
+				if (!history.length) return { kind: 'pending_history' } as const;
 				if (history.length !== 1 || !history[0].target) return unavailable();
 				previousTarget = history[0].target;
 			}
 			return { access, gatewayModel, requestProtocol, routeRows, previousTarget };
 		}
 	);
+	// Clients may continue at response.completed before the asynchronous settlement commits.
+	// Recheck authorization and history in a fresh snapshot, outside any lock or upstream attempt.
+	let snapshot = await readSnapshot();
+	for (const delay of [10, 25, 50, 100, 200]) {
+		if (snapshot.kind !== 'pending_history') break;
+		await new Promise(resolve => setTimeout(resolve, delay));
+		snapshot = await readSnapshot();
+	}
+	if (snapshot.kind === 'pending_history') {
+		return deny(400, GatewayErrorCode.responsesStateRouteUnavailable, 'previous_response_id has no unique eligible Responses target');
+	}
 	if (snapshot.kind) return snapshot;
 	const { access, gatewayModel, requestProtocol, routeRows } = snapshot;
 

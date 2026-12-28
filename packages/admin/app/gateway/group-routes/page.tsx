@@ -60,6 +60,7 @@ export default function GroupRoutesPage() {
 	const [closed, setClosed] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
+	const billing = useTranslations("moonlightBilling");
 	const [saved, setSaved] = useState(false);
 	const [search, setSearch] = useState("");
 	const [current, setCurrent] = useState<Draft>();
@@ -408,11 +409,24 @@ export default function GroupRoutesPage() {
 								</label>
 							</div>
 						</fieldset>
+						<fieldset className="ml-settings" disabled={locked}>
+							<label>{billing("mode")}
+								<select value={draft.billing_mode} onChange={e => patch({ billing_mode: e.target.value as Draft["billing_mode"] })}>
+									<option value="model_price">{t("price")}</option>
+									<option value="upstream_cost">{t("cost")}</option>
+								</select>
+							</label>
+							<label>{billing("multiplier")}
+								<input required inputMode="decimal" pattern="[0-9]{1,10}([.][0-9]{1,8})?" value={draft.billing_multiplier}
+									disabled={draft.billing_mode === "upstream_cost"} onChange={e => patch({ billing_multiplier: e.target.value })} />
+							</label>
+							<div className="ml-toggles">
+								<label><input type="checkbox" checked={draft.break_even_enabled} disabled={draft.billing_mode === "upstream_cost"}
+									onChange={e => patch({ break_even_enabled: e.target.checked })} />{t("breakEven")}</label>
+							</div>
+						</fieldset>
 						<small>
-							{t("costHint")} ·{" "}
-							{t(draft.billing_mode === "upstream_cost" ? "cost" : "price")} ×{" "}
-							{Number(draft.billing_multiplier)} · {t("breakEven")}{" "}
-							{t(draft.break_even_enabled ? "on" : "off")}
+							{t("costHint")}
 						</small>
 					</div>
 					{session.versionConflict && current && (
@@ -434,6 +448,9 @@ export default function GroupRoutesPage() {
 										enabled: draft.enabled,
 										prefer_request_protocol: draft.prefer_request_protocol,
 										allow_protocol_conversion: draft.allow_protocol_conversion,
+										billing_mode: draft.billing_mode,
+										billing_multiplier: draft.billing_multiplier,
+										break_even_enabled: draft.break_even_enabled,
 										models: draft.models,
 									},
 								});

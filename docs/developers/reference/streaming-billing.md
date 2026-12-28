@@ -134,7 +134,9 @@ flowchart LR
 
 ### 首事件判定与兼容边界
 
-**首事件与首个可见文字。** 上游发出初始化事件时可能已产生输入费用，因此取消策略允许在文字出现前进入计费阶段。当前预读和空闲计时共用 `createSseProgressScanner`，遇到非空、非注释行的首个字节就视为有进展，无需等待完整事件。空行和 `: keep-alive` 不算，`event: message_start` 和 `event: ping` 都算。若渠道在业务开始前持续发送具名心跳，应结合真实报文重新评估取消、首包超时和故障转移的影响。
+**MoonLight 文本预读。** 有备用目标或启用 `cancel` 时，MoonLight 用协议事件判断能否重放。Chat 的角色帧、Responses 的 `response.created`、Messages 的 `message_start` 会暂存到首个业务事件。此时断开仍适用首事件前策略。收到正文或工具增量后断开，两种策略都会在限时内读取剩余用量。客户端取消后不切换目标。
+
+**通用扫描器的首事件与首个可见文字。** 上游发出初始化事件时可能已产生输入费用，因此取消策略允许在文字出现前进入计费阶段。当前预读和空闲计时共用 `createSseProgressScanner`，遇到非空、非注释行的首个字节就视为有进展，无需等待完整事件。空行和 `: keep-alive` 不算，`event: message_start` 和 `event: ping` 都算。若渠道在业务开始前持续发送具名心跳，应结合真实报文重新评估取消、首包超时和故障转移的影响。
 
 **成功响应返回 JSON。** 普通非流式请求不受上述策略影响。若实际发给上游的请求仍为 `stream: true`，但 OpenAI 兼容的 Chat Completions 驱动收到 2xx 的 `application/json`，当前沿用非流式正文解析。暂时保留这一兼容路径。若出现实际渠道案例，需分别核对断开时的日志、等待期限和用量，不能直接套用 SSE 表格。非 2xx 错误另见[错误处理矩阵](../architecture/error-handling-matrix.md)。
 

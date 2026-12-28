@@ -18,6 +18,7 @@ import { ClipboardDocumentIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon, XMarkI
 import { InfoHintPopover } from '@/components/InfoHintPopover';
 import { useAdminDialog } from '@/components/use-admin-dialog';
 import { useFeedback } from '@/components/feedback';
+import { WalletDetails } from '@/app/gateway/analytics/wallet/wallet';
 import { useAdminPagePermissions } from '@/lib/admin-page-permissions';
 import { readApiJson } from '@/lib/api-json';
 import { instantToZonedDatetimeLocalInput, zonedDatetimeLocalInputToInstant } from '@/lib/business-timezone-client';
@@ -1012,6 +1013,7 @@ function UserDetail({ userId }: { userId: string }) {
           </button>
         </div>
       </div>
+      <WalletDetails owner={user.id} canWrite={canWriteUser && !hasChanges && !isSavingPlan} onSaved={loadUser} />
       <div
         role="tablist"
         aria-label={t('detailTitle')}

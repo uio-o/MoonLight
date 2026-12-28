@@ -9,7 +9,7 @@ export const ADMIN_PAGE_PERMISSIONS: Record<AdminNavNameKey, AdminPermission> = 
 	playground: 'routes.write', simulator: 'routes.write',
 	users: 'users.read', apiKeys: 'user_keys.read', requestLogs: 'logs.read', auditLogs: 'audit.read',
 	toolsConfig: 'rest.read', mcpServers: 'mcp.read', modelUsage: 'analytics.models.read',
-	providerUsage: 'analytics.providers.read', userUsage: 'analytics.users.read', reliability: 'analytics.reliability.read',
+	wallet: 'analytics.users.read', providerUsage: 'analytics.providers.read', userUsage: 'analytics.users.read', reliability: 'analytics.reliability.read',
 	adminApiKeys: 'admin_keys.read', config: 'config.read', maintenance: 'config.read',
 	roles: 'rbac.read', permissionAudit: 'rbac.audit.read',
 };
@@ -23,6 +23,7 @@ export type AdminPageAccess = {
 
 export function canOpenAdminPage(access: AdminPageAccess | null, page: AdminNavNameKey) {
 	if (!access) return false;
+	if (page === 'wallet' && !access.permissions.includes('analytics.providers.read')) return false;
 	return access.permissions.includes(ADMIN_PAGE_PERMISSIONS[page]);
 }
 

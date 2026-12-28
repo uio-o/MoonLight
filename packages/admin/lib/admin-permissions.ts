@@ -64,6 +64,7 @@ allow('POST', '/admin/moonlight/accounts/:owner/wallet', 'providers.write');
 allow('GET', '/admin/moonlight/users/:owner/wallet', 'users.read');
 allow('POST', '/admin/moonlight/users/:owner/wallet', 'users.write');
 allow('GET', '/admin/moonlight/reconciliation', 'analytics.users.read', { additional: ['analytics.providers.read'] });
+allow('GET', '/admin/moonlight/prices/:model', 'models.read');
 allow('POST', '/admin/moonlight/prices/preview', 'models.read');
 allow('POST', '/admin/moonlight/prices/apply', 'models.write');
 allow('GET', '/admin/moonlight/sites/:site', 'providers.read');

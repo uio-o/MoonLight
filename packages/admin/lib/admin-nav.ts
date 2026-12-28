@@ -18,6 +18,7 @@ export type AdminNavNameKey =
 	| 'mcpServers'
 	| 'modelUsage'
 	| 'providerUsage'
+	| 'wallet'
 	| 'userUsage'
 	| 'reliability'
 	| 'adminApiKeys'
@@ -86,6 +87,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
 		items: [
 			{ nameKey: 'modelUsage', href: '/gateway/analytics/models' },
 			{ nameKey: 'providerUsage', href: '/gateway/analytics/providers' },
+			{ nameKey: 'wallet', href: '/gateway/analytics/wallet' },
 			{ nameKey: 'userUsage', href: '/gateway/analytics/users' },
 			{ nameKey: 'reliability', href: '/gateway/analytics/reliability' },
 		],

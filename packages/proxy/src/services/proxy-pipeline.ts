@@ -268,10 +268,10 @@ export async function runProxyPipeline<TBody>(
 			await client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
 				(id, user_id, api_key_id, model_id, model_name, request_protocol, request_operation, status, error_message, created_at)
 				VALUES (${requestLogId}, ${apiKey.userId}, ${apiKey.keyId}, ${rawModelId}, ${rawModelId}, ${spec.requestProtocol}, ${spec.requestOperation}, 'error', ${moonlight.message + ' [' + moonlight.code + ']'}, ${new Date().toISOString()})`;
-			const response = moonlight.status === 400 ? await formatMoonlightTextError(error, spec.requestProtocol) : error;
+			const response = await formatMoonlightTextError(error, spec.requestProtocol);
 			return withGatewayRequestIdHeader(response, requestLogId);
 		}
-		return moonlight.status === 400 ? formatMoonlightTextError(error, spec.requestProtocol) : error;
+		return formatMoonlightTextError(error, spec.requestProtocol);
 	}
 	const moonlightResolved = moonlight.kind === 'resolved' ? moonlight : null;
 
@@ -293,11 +293,12 @@ export async function runProxyPipeline<TBody>(
 	const effectiveRouteGroup = explicitGroup?.trim() || 'default';
 
 	if (!hasPositiveTotalBalance(apiKey.budgetMax, apiKey.budgetSpent, apiKey.walletGranted, apiKey.walletSpent)) {
-		return gatewayErrorJson(c, {
+		const error = gatewayErrorJson(c, {
 			status: 403,
 			code: GatewayErrorCode.budgetExceeded,
 			message: 'Budget exceeded',
 		});
+		return moonlightResolved ? formatMoonlightTextError(error, spec.requestProtocol) : error;
 	}
 
 	const loaded: Awaited<ReturnType<typeof loadProxyRouteSurface>> = moonlightResolved
@@ -337,11 +338,12 @@ export async function runProxyPipeline<TBody>(
 				});
 			}
 		}
-		return gatewayErrorJson(c, {
+		const error = gatewayErrorJson(c, {
 			status: 404,
 			code: GatewayErrorCode.noRoute,
 			message: NO_AVAILABLE_ROUTE_MESSAGE,
 		});
+		return moonlightResolved ? formatMoonlightTextError(error, spec.requestProtocol) : error;
 	}
 
 	const blockedAfterRoutes = spec.afterRoutesResolved?.(c, { routes, body, rawModelId });
@@ -368,7 +370,15 @@ export async function runProxyPipeline<TBody>(
 		timing,
 		surfaceCategory: 'text',
 	});
-	if (circuitBlocked) return circuitBlocked;
+	if (circuitBlocked) {
+		if (moonlightResolved && spec.requestProtocol === 'anthropic') {
+			const { error } = await circuitBlocked.json<{ error: Record<string, unknown> }>();
+			return Response.json({ type: 'error', error }, {
+				status: circuitBlocked.status, headers: sanitizeRewrappedHeaders(circuitBlocked.headers),
+			});
+		}
+		return circuitBlocked;
+	}
 
 	const requestLogId = allocateRequestLogId();
 	const streamTimeouts = resolveStreamTimeouts(c.env);
@@ -406,7 +416,8 @@ export async function runProxyPipeline<TBody>(
 		await repos.client.raw`INSERT INTO octafuse_gateway.api_key_request_logs
 			(id, user_id, api_key_id, model_id, model_name, request_protocol, request_operation, status, error_message, created_at)
 			VALUES (${requestLogId}, ${apiKey.userId}, ${apiKey.keyId}, ${rawModelId}, ${rawModelId}, ${spec.requestProtocol}, ${spec.requestOperation}, 'error', 'Model not allowed for this key [gateway.scope_denied]', ${new Date().toISOString()})`;
-		return withGatewayRequestIdHeader(gatewayErrorJson(c, { status: 403, code: GatewayErrorCode.scopeDenied, message: 'Model not allowed for this key' }), requestLogId);
+		const denied = gatewayErrorJson(c, { status: 403, code: GatewayErrorCode.scopeDenied, message: 'Model not allowed for this key' });
+		return withGatewayRequestIdHeader(await formatMoonlightTextError(denied, spec.requestProtocol), requestLogId);
 	}
 	if (proxyResult.stickyMutationPromise) {
 		scheduleBackgroundWork(c, proxyResult.stickyMutationPromise);
@@ -529,7 +540,7 @@ export async function runProxyPipeline<TBody>(
 			})
 	);
 
-	const clientResponse = moonlightResolved && !response.ok && proxyResult.chosenRoute.adapter !== 'passthrough'
+	const clientResponse = moonlightResolved && !response.ok
 		? await formatMoonlightTextError(response, spec.requestProtocol)
 		: response;
 	return withGatewayRequestIdHeader(clientResponse, requestLogId);
@@ -542,7 +553,11 @@ async function formatMoonlightTextError(response: Response, protocol: string): P
 	}
 	const message = typeof payload?.error === 'string' ? payload.error : payload?.error?.message;
 	const code = response.headers.get('x-octafuse-error-code');
-	const type = response.status === 429 ? 'rate_limit_error' : response.status < 500 ? 'invalid_request_error' : protocol === 'anthropic' ? 'api_error' : 'server_error';
+	let type = protocol === 'anthropic' ? 'api_error' : 'server_error';
+	if (response.status < 500) type = 'invalid_request_error';
+	if (response.status === 429) type = 'rate_limit_error';
+	if (protocol === 'anthropic' && response.status === 403) type = 'permission_error';
+	if (protocol === 'anthropic' && response.status === 404) type = 'not_found_error';
 	const error = { type, message: typeof message === 'string' ? message : 'Upstream request failed' };
 	const headers = sanitizeRewrappedHeaders(response.headers);
 	headers.set('Content-Type', 'application/json');

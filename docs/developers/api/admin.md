@@ -9,6 +9,8 @@
 
 ## MoonLight 标准价
 
+`GET /admin/moonlight/prices/:model` 需要 `models.read`。路径参数为编码后的网关模型 ID。`profile` 返回当前生效的定价方案字符串（无价格时为 `null`），`price_source` 返回最近一次选价来源。旧数据和目录回退价可能缺少来源。
+
 `POST /admin/moonlight/prices/preview` 需要 `models.read`。传 `model_id` 和 `source`（`octafuse`、`models.dev` 或 `manual`）。源模型 `source_model_id` 默认同 ID。models.dev 另传 `provider`，支持输入、输出和缓存读写的每百万 Token 美元价，额外维度拒绝。手调传 `pricing_profile`。返回 `origin`、`current_source`、`manual`、`fields` 和 `revision`，价格按完整方案选择，默认未勾选。
 
 `POST /admin/moonlight/prices/apply` 需要 `models.write`。原参数附 `revision` 和 `selected: true`。旧版独立定价视作手调，目录替换手调还须 `replace_manual: true`。价格或版本过期返回 409。更新仅写入 MoonLight 网关标准价并保留前后审计。全局模型目录仍是无独立定价时的回退价，也供同名上游模型取价。
@@ -17,9 +19,11 @@
 
 `GET` 和 `POST /admin/moonlight/accounts/:owner/wallet` 按上游账号读取和登记，权限分别为 `providers.read` 和 `providers.write`。`/admin/moonlight/users/:owner/wallet` 对应用户及 `users.read`、`users.write`。写入传 `kind`、全局唯一 `external_ref`、三位大写现金币种 `currency`，按需传非负现金 `amount`、额度 `credits`、赠额 `bonus` 与 `note`。金额为数字，最多六位小数。额度单位取当前网关计费币种。回执重放返回原 `id` 和 `duplicate: true`，同号不同内容返回 409。
 
+钱包查询支持 ISO 时间 `from`（含）与 `until`（不含），按发生时间筛选 `entries`。账号返回当前 `wallets`，可按流水中的 `resource_id` 区分同账号下各资源。用户返回当前 `user.balance`、期间分币种净收款 `cash`、结算汇总 `usage` 和实际消耗对应的分币种资金成本 `funding`。
+
 - 采购支持 `opening`、`topup`、`package`（传 `valid_until`）、`expense`、`refund`、`adjust`（带符号额度且必填备注）。首笔建账后同单位的已知出站成本逐次入账。实付按币种累计，赠额参与分摊，消费和退回额度按当时加权单价出库。超出账面余额时资金成本标为未知。`void` 带 `related_id` 可冲销最后一笔人工记录，后续已有消耗时用退款或调账。已建账账号受外键保护。发现余额单位相同时返回 `difference`，保留最近成功时间和状态。
 - 用户 `cash_received` 入永久额度。`refund` 传原收款 `related_id` 和实际退回的金额、额度及赠额。`void` 只传目标 `related_id`、币种与新回执号等标识，按原值反向记账。有退款时先冲销退款。收款与永久额度审计同事务提交。
-- `GET /admin/moonlight/reconciliation` 同时需要 `analytics.users.read` 和 `analytics.providers.read`。可传 ISO 时间 `from`（含）和 `until`（不含）。`cash` 按币种列出供应商净支出、用户净实收、现金净支出与已折算的消耗，`credits` 按单位汇总净发放和赠额，`usage` 汇总账面成本、用户实扣、可计算差额与未知成本数。
+- `GET /admin/moonlight/reconciliation` 同时需要 `analytics.users.read` 和 `analytics.providers.read`。可传 ISO 时间 `from`（含）和 `until`（不含）。`cash` 按币种列出供应商净支出、用户净实收、现金净支出与已折算的消耗，`credits` 按单位汇总净发放和赠额，`usage` 汇总账面成本、用户实扣、可计算差额与未知成本数。`wallets` 列出当前站点和账号余额，`entries` 合并期间内用户收支与供应商人工流水。
 
 ## 认证
 
@@ -66,6 +70,8 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 | `GET /groups/:groupId/routes` | `routes.read` | 返回分组设置、策略版本及完整模型路由。未切换到逐模型路由的旧组通过兼容视图读取，返回零目标模型 |
 | `POST /group-routes` | `routes.write` | 一次创建分组和模型路由。提交新 UUID `request_id`、`name` 和 `models`，`policy_version` 省略或为 `null`。成功返回 201 和 `data: { id, policy_version }` |
 | `PUT /groups/:groupId/routes` | `routes.write` | 在同一事务中校验并替换整组路由。提交此前读到的 `policy_version`，版本不一致返回 409。成功返回 200 和同形状回执 |
+
+分组可一并提交 `billing_mode`（`model_price` 或 `upstream_cost`）、`billing_multiplier`（非负十进制字符串，最多 10 位整数和 8 位小数）和 `break_even_enabled`（布尔值）。创建时依次默认 `model_price`、`"1"`、`false`，编辑省略的字段沿用原值。计费和路由共用策略版本与回执。
 
 收到回执后，使用 `id` 请求整组配置，核对返回版本和拓扑。请求体上限为 4 MiB，超限返回 413。同一操作人以同一路径和规范化内容重试相同 `request_id` 时，服务端返回原回执。请求内容或操作人不符时返回 409。
 

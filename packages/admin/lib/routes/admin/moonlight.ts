@@ -34,7 +34,7 @@ for (const collection of ['accounts', 'users']) {
 		const owner = context.req.param('owner')!;
 		const supplier = collection === 'accounts';
 		try {
-			const data = context.req.method === 'GET' ? await walletHistory(repos.client, owner, supplier) :
+			const data = context.req.method === 'GET' ? await walletHistory(repos.client, owner, supplier, context.req.query('from'), context.req.query('until')) :
 				await postReceipt(repos, owner, supplier, context.get('principal').id, await context.req.json().catch(() => null));
 			return context.json({ success: true, data });
 		} catch (error) {
@@ -50,6 +50,18 @@ adminMoonlightRoutes.get('/reconciliation', async context => {
 	try {
 		const data = await reconciliation(client, context.req.query('from'), context.req.query('until'));
 		return context.json({ success: true, data });
+	} catch (error) { return supplierError(context, error); }
+});
+
+adminMoonlightRoutes.get('/prices/:model', async context => {
+	const { client } = context.get('repositories');
+	if (client.driver !== 'postgres') return jsonErr(context, 501, 'PostgreSQL required');
+	try {
+		const [row] = await client.raw`SELECT COALESCE(gm.pricing_profile, catalog.pricing_profile) AS profile, gm.price_source
+			FROM octafuse_gateway.moonlight_gateway_models gm LEFT JOIN octafuse_gateway.models catalog USING (id)
+			WHERE gm.id = ${context.req.param('model')}`;
+		if (!row) return jsonErr(context, 404, 'Gateway model not found');
+		return context.json({ success: true, data: row });
 	} catch (error) { return supplierError(context, error); }
 });
 
