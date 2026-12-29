@@ -70,12 +70,14 @@ build_images() {
 }
 build_images "$base_sha" "$base_context" "${base_sha:0:12}"
 build_images "$candidate_sha" "$candidate_context" "${candidate_sha:0:12}"
+docker build -f "$repo_root/Dockerfile.smoke-upstream" -t "moonlight-smoke-upstream:${candidate_sha:0:12}" "$repo_root"
 
 export COMPOSE_PROJECT_NAME="$project"
 export GATEWAY_PROXY_HOST_PORT="$proxy_port" GATEWAY_ADMIN_HOST_PORT="$admin_port" PG_HOST_PORT="$pg_port"
+export MOCK_IMAGE="moonlight-smoke-upstream:${candidate_sha:0:12}"
 export PROXY_IMAGE="moonlight-proxy:${base_sha:0:12}" ADMIN_IMAGE="moonlight-admin:${base_sha:0:12}" MIGRATE_IMAGE="moonlight-migrate:${base_sha:0:12}"
 compose_project_started=1
-docker compose --project-name "$project" -f "$compose_file" up -d --wait postgres
+docker compose --project-name "$project" -f "$compose_file" up -d --wait postgres mock-upstream
 docker compose --project-name "$project" -f "$compose_file" --profile migrate run --rm migrate
 docker compose --project-name "$project" -f "$compose_file" up -d --wait gateway-proxy gateway-admin
 export GATEWAY_BASE_URL="http://127.0.0.1:$proxy_port" GATEWAY_MASTER_URL="http://127.0.0.1:$admin_port"
@@ -85,7 +87,16 @@ run_service_smokes() {
   npm run test:gateway:node-smoke
   export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:$pg_port/${DATABASE_NAME:-octafuse}"
   npm run test:gateway:sql-storage-smoke
+  local proxy_result
+  proxy_result="$(npm run --silent test:compose:proxy-billing)"
+  record "$proxy_result"
+  local proxy_request_id
+  proxy_request_id="${proxy_result#*proxy_request_id=}"
+  proxy_request_id="${proxy_request_id%% *}"
+  [[ "$proxy_request_id" =~ ^[0-9a-f-]{36}$ ]]
   unset DATABASE_URL
+  assert_proxy_history "${DATABASE_NAME:-octafuse}" "$proxy_request_id"
+  LAST_PROXY_REQUEST_ID="$proxy_request_id"
 }
 count_audit_rows() {
   docker compose --project-name "$project" -f "$compose_file" exec -T postgres psql -U postgres -d "$1" -Atc \
@@ -97,7 +108,23 @@ assert_history_fixture() {
     "SELECT count(*) FROM octafuse_gateway.api_key_request_logs l JOIN octafuse_gateway.moonlight_settlements s ON s.request_id=l.id WHERE l.id='compose-gate-history' AND l.status='success' AND l.charged_cost=0.80 AND s.user_charge=0.80 AND s.upstream_cost=0.30" 2>/dev/null)"
   [[ "$found" == 1 ]]
 }
+assert_proxy_history() {
+  local database="$1" request_id="$2" found
+  found="$(docker compose --project-name "$project" -f "$compose_file" exec -T postgres psql -U postgres -d "$database" -Atc \
+    "SELECT count(*) FROM octafuse_gateway.api_key_request_logs l JOIN octafuse_gateway.moonlight_settlements s ON s.request_id=l.id WHERE l.id='$request_id' AND l.status='success' AND l.upstream_attempt_count=1 AND l.charged_cost=0.8 AND s.user_charge=0.8 AND s.upstream_cost=0.3" 2>/dev/null)"
+  [[ "$found" == 1 ]]
+  local has_supplier_ledger
+  has_supplier_ledger="$(docker compose --project-name "$project" -f "$compose_file" exec -T postgres psql -U postgres -d "$database" -Atc \
+    "SELECT to_regclass('octafuse_gateway.moonlight_supplier_ledger') IS NOT NULL" 2>/dev/null)"
+  if [[ "$has_supplier_ledger" == t ]]; then
+    local usage_rows
+    usage_rows="$(docker compose --project-name "$project" -f "$compose_file" exec -T postgres psql -U postgres -d "$database" -Atc \
+      "SELECT count(*) FROM octafuse_gateway.moonlight_supplier_ledger WHERE request_id='$request_id' AND kind='usage'" 2>/dev/null)"
+    [[ "$usage_rows" == 1 ]]
+  fi
+}
 run_service_smokes
+baseline_proxy_request_id="$LAST_PROXY_REQUEST_ID"
 record 'baseline admin API and synthetic writes passed'
 pre_upgrade_audit_count="$(count_audit_rows octafuse)"
 [[ "$pre_upgrade_audit_count" =~ ^[0-9]+$ ]]
@@ -121,6 +148,8 @@ docker compose --project-name "$project" -f "$compose_file" --profile migrate ru
 export DATABASE_NAME=octafuse
 docker compose --project-name "$project" -f "$compose_file" up -d --wait gateway-proxy gateway-admin
 run_service_smokes
+candidate_proxy_request_id="$LAST_PROXY_REQUEST_ID"
+assert_proxy_history octafuse "$baseline_proxy_request_id"
 post_upgrade_audit_count="$(count_audit_rows octafuse)"
 [[ "$post_upgrade_audit_count" -ge "$pre_upgrade_audit_count" ]]
 assert_history_fixture octafuse
@@ -133,6 +162,7 @@ DATABASE_NAME=octafuse_restored docker compose --project-name "$project" -f "$co
 restored_audit_count="$(count_audit_rows octafuse_restored)"
 [[ "$restored_audit_count" -eq "$pre_upgrade_audit_count" ]]
 assert_history_fixture octafuse_restored
+assert_proxy_history octafuse_restored "$baseline_proxy_request_id"
 record 'pre-upgrade backup restored and migrated in an isolated alternate database'
 
 docker compose --project-name "$project" -f "$compose_file" exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE octafuse_rollback'
@@ -146,6 +176,7 @@ export DATABASE_NAME=octafuse_restored
 docker compose --project-name "$project" -f "$compose_file" up -d --wait gateway-proxy gateway-admin
 run_service_smokes
 assert_history_fixture octafuse_restored
+assert_proxy_history octafuse_restored "$baseline_proxy_request_id"
 record 'candidate Admin and Proxy passed against alternate restored database'
 
 # Roll back the application images while keeping the upgraded database.
@@ -154,6 +185,8 @@ export PROXY_IMAGE="moonlight-proxy:${base_sha:0:12}" ADMIN_IMAGE="moonlight-adm
 export DATABASE_NAME=octafuse
 docker compose --project-name "$project" -f "$compose_file" up -d --wait gateway-proxy gateway-admin
 run_service_smokes
+assert_proxy_history octafuse "$baseline_proxy_request_id"
+assert_proxy_history octafuse "$candidate_proxy_request_id"
 record 'baseline app images passed against upgraded database'
 
 # Roll back with the pre-upgrade backup and baseline images.
@@ -162,4 +195,5 @@ export DATABASE_NAME=octafuse_rollback
 docker compose --project-name "$project" -f "$compose_file" up -d --wait gateway-proxy gateway-admin
 run_service_smokes
 assert_history_fixture octafuse_rollback
+assert_proxy_history octafuse_rollback "$baseline_proxy_request_id"
 record 'baseline app images passed against restored pre-upgrade database'
