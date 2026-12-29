@@ -83,5 +83,4 @@ volumes:
   upgrade_pg:
 
 networks:
-  isolated:
-    internal: true
+  isolated: {}
