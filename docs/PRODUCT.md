@@ -10,9 +10,10 @@ MoonLight 是面向个人、多站点与多模型的自托管网关。使用者�
 |---|---|---|
 | 上游已有 | 模型入口、路由池、分层策略、会话和缓存亲和、单密钥供应商、请求日志与计费、远程 MCP 聚合 | OctaFuse v2.23.0 源码及上游文档 |
 | 本机已验证 | 原版构建、单测、独立 PostgreSQL 迁移和代理与管理端核心冒烟 | [复验记录](PROGRESS.md) |
-| 首期已确认，分项推进 | 个人自用，长期只维护 PostgreSQL。供应商接入、发现、映射、分组路由、用户密钥、计费钱包和安装升级联调 | [首期 PRD](PRD-PHASE1.md) · [M1–M7](ROADMAP.md) |
+| 首期已完成 | 个人自用，长期只维护 PostgreSQL。M1–M7 功能和 LAX 隔离部署验收完成 | [首期 PRD 与验收细节](PRD-PHASE1.md) · [后续路线](ROADMAP.md) |
+| 后续阶段 | 用户人工试验、真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后评估独立建库 | [路线图](ROADMAP.md) · [上游与许可](UPSTREAM.md) |
 | 后续提议 | 健康监控、渠道和模型检验、排程与模型实验室 | [旧版功能参考](ROADMAP.md) |
-| 首版必交，待验收 | Chat Completions、Responses、Anthropic Messages 三种文本直接转发及六向转换。Gemini 与 OpenAI Images 双向非流式生图和兼容参考图编辑。始终使用用户指定模型的有效映射 | 文本九种组合验收 JSON、SSE、工具往返、状态与错误。图片按操作、参数和返回能力验收。见 [PRD 1.2](PRD-PHASE1.md) R4、C1–C3 |
+| 首期能力范围 | Chat Completions、Responses、Anthropic Messages 三种文本直接转发及六向转换。Gemini 与 OpenAI Images 双向非流式生图和兼容参考图编辑。始终使用用户指定模型的有效映射 | 产品范围以最终首期 PRD 的 M1–M7 为准。仓库 [PRD 1.2](PRD-PHASE1.md) 保留扩展的 A01–A36 验收细节 |
 
 ## 首期用户流程
 
