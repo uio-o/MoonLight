@@ -4,6 +4,8 @@
 
 ## 本机仓库边界
 
+当前 MoonLight 代码以 OctaFuse v2.23.0 为技术基线构建，属于兼容基线，`v2/develop` 是 MoonLight 当前集成分支，不是长期跟随 OctaFuse 的开发分支。后续仅在性能、稳定性或维护性有明确收益时，逐模块替换为 MoonLight 自身实现。每次替换保留行为等价验证、性能对照、回归测试及来源记录。现阶段仍保留 OctaFuse 代码，AGPL-3.0、版权、来源和修改说明义务继续适用。
+
 工作区根目录为 `/workspace/AI网关开发`。两个子目录各自拥有 Git 历史。
 
 | 本地位置 | 用途与固定点 |
@@ -24,23 +26,27 @@ git config --get remote.origin.tagOpt
 git -C ../references/moonlight-v1 rev-parse HEAD 'v1.0.0-rc15^{commit}'
 ```
 
-## 跟进上游的建议流程
+## 后续阶段和选择性评估
 
-1. 记录当前稳定版本、数据库迁移清单和工作区状态。只从 `upstream` 获取新变更，查看官方发布说明和标签实际指向。按发布标签选定目标。
-2. 从干净的 `v2/develop` 建临时集成分支。下列命令假设已将目标标签放入 `TARGET_TAG`，按实际目标修改分支名。先审查历史和迁移，再决定合并。
+首期 M1–M7 功能与 LAX 隔离部署验收已完成。后续顺序为用户人工试验、真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后评估独立建库。OctaFuse 更新评估不是长期开发方向，也不授权整包同步。
+
+只有在用户试验和前置验证后，才按[路线图待办](ROADMAP.md)逐项评估 OctaFuse 更新。对候选项记录与现有实现的重复、互补或冲突，选定后单独移植并回归；未选项记录放弃原因。选用迁移按 MoonLight 序列追加编号，在隔离库核验升级和回读。
+
+## 过渡期上游核对流程
+
+1. 记录当前 MoonLight 基线、OctaFuse 参考版本、数据库迁移清单和工作区状态。只从 `upstream` 获取核对材料，查看官方发布说明和标签实际指向。按候选功能选定比较范围，不以发布标签作为整包合并目标。
+2. 从干净的 `v2/develop` 建临时评估分支。下列命令假设已将参考标签放入 `TARGET_TAG`，按实际目标修改分支名。先审查历史、迁移和本地实现，再逐项决定是否移植。
 
 ```bash
 git fetch upstream --prune --no-tags
 git fetch upstream --no-tags "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}"
 git rev-parse "${TARGET_TAG}^{commit}"
 git log --oneline "v2.23.0..${TARGET_TAG}"
-git diff --stat v2.23.0 "$TARGET_TAG" -- packages/core packages/proxy packages/admin docker
-git switch -c sync/octafuse-next v2/develop
-git merge --no-ff --no-commit "$TARGET_TAG"
+git switch -c evaluate/octafuse-next v2/develop
+git diff --stat v2.23.0 "${TARGET_TAG}" -- packages/core packages/proxy packages/admin docker
 ```
 
-3. 保留本地项目指引和上游变更记录，检查迁移编号碰撞、路由兼容、密钥处理、协议与计费。合并进行中需要放弃时，在该临时分支执行 `git merge --abort`。验证通过后记录合并提交和上游 SHA，评审后进入 `v2/develop`。下一轮比较从已接入的上游标签开始。
-4. 发布前从验证过的集成提交推进 `v2/main`。日常变化写根目录 `Unreleased`，发版准备遵循[版本规范](maintainers/release-versioning.md)。远端发布、默认分支修改与镜像发布单独决策。
+3. 保留本地项目指引和上游变更记录，检查迁移编号碰撞、路由兼容、密钥处理、协议与计费。只对已选择的改动做独立移植，记录来源 SHA 与验证结果。发布流程沿用[版本规范](maintainers/release-versioning.md)，远端发布、默认分支修改与镜像发布单独决策。
 
 ## 数据库与发布回退
 
@@ -50,4 +56,4 @@ git merge --no-ff --no-commit "$TARGET_TAG"
 
 ## 许可
 
-2.0 基线为 [GNU AGPL v3](../LICENSE)。保留版权与许可说明，分发时按许可提供相应源码。修改版通过网络供用户交互时按第 13 条提供显著的对应源码获取方式。旧版按其[独立许可证](https://github.com/uio-o/MoonLight/blob/86dd4fe/LICENSE)执行，资产准入见[决策](DECISIONS.md)。
+当前实际保留的 OctaFuse 代码受 [GNU AGPL v3](../LICENSE) 约束，相关版权、来源和修改说明义务随这些代码继续存在。分发时按许可提供相应源码，修改版通过网络供用户交互时按第 13 条提供显著的对应源码获取方式。创建独立 MoonLight 仓库本身不会消除许可义务。独立建库前必须完成代码来源与许可审计，确认被替换、保留及新增部分的来源、版权、许可和修改说明，再按审计结论更新许可文件。旧版按其[独立许可证](https://github.com/uio-o/MoonLight/blob/86dd4fe/LICENSE)执行，资产准入见[决策](DECISIONS.md)。
