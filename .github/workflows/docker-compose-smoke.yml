@@ -8,6 +8,7 @@ on:
       - "Dockerfile.proxy"
       - "Dockerfile.admin"
       - "Dockerfile.migrate"
+      - "Dockerfile.smoke-upstream"
       - "docker/**"
       - "packages/core/**"
       - "packages/tool-engines/**"
@@ -24,6 +25,7 @@ on:
       - "Dockerfile.proxy"
       - "Dockerfile.admin"
       - "Dockerfile.migrate"
+      - "Dockerfile.smoke-upstream"
       - "docker/**"
       - "packages/core/**"
       - "packages/tool-engines/**"
@@ -164,3 +166,39 @@ jobs:
       - name: Teardown
         if: always()
         run: docker compose -f docker/compose/node-pg.yml down -v --remove-orphans || true
+
+  compose-upgrade-rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - name: Install smoke dependencies
+        run: npm ci --ignore-scripts --include=dev
+
+      - name: Run isolated Compose upgrade, restore and rollback gate
+        env:
+          BASE_SHA: c2a4c0c838e9717297da5d54cafc1e9719753412
+          CANDIDATE_SHA: ${{ github.sha }}
+          GATE_EVIDENCE_FILE: ${{ runner.temp }}/moonlight-compose-gate.json
+          GATEWAY_PROXY_HOST_PORT: "18787"
+          GATEWAY_ADMIN_HOST_PORT: "18789"
+          PG_HOST_PORT: "15432"
+        run: npm run test:compose:upgrade-gate
+
+      - name: Upload sanitized Compose gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonlight-compose-upgrade-rollback-${{ github.run_id }}
+          path: ${{ runner.temp }}/moonlight-compose-gate.json
+          if-no-files-found: warn
+          retention-days: 14

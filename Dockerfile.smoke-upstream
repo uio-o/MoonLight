@@ -1,0 +1,6 @@
+FROM node:24-alpine3.23
+WORKDIR /app
+COPY scripts/smoke/compose-mock-upstream.mjs ./compose-mock-upstream.mjs
+ENV PORT=18080
+EXPOSE 18080
+CMD ["node", "compose-mock-upstream.mjs"]

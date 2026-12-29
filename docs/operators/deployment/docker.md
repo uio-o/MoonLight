@@ -88,6 +88,8 @@ npm run verify:standalone -w @octafuse/admin
 
 代理服务的构建脚本检查产物是否残留对 `@octafuse/*` 的外部引用。管理后台的 `build:docker` 使用 Next.js 构建 standalone 并打包自定义入口，`verify:standalone` 把产物复制到临时目录，启动服务并请求 `/dashboard`。Cloudflare 部署使用[单独的 OpenNext 构建流程](./cloudflare.md)。
 
+需要验收镜像版本切换、Postgres 16 备份异库恢复与旧镜像回退时，使用仓库 CI 的 `compose-upgrade-rollback` 作业。该作业为每个提交 SHA 构建独立镜像，使用唯一 Compose project 和独立端口，在基线写入合成管理数据后升级数据库，并分别验证候选镜像、恢复库和基线镜像。它只适用于隔离验收环境，不要把生产数据库 URL 或真实凭据传给脚本。机器可读结果作为 CI artifact 保留 14 天，数据库转储不会上传。
+
 ### 单独启动容器
 
 完成[数据库迁移](#5-数据库迁移postgres-与-mysql)后，在宿主机设置 `DATABASE_URL`、`ADMIN_USERNAME` 和 `ADMIN_PASSWORD`。以下示例使用 Postgres。
