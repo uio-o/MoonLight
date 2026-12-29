@@ -50,6 +50,12 @@ npx tsx --test scripts/smoke/test-critical-write-paths.ts
 CI 设置 `GATEWAY_SMOKE_STRICT=1` 并显式提供临时库的管理凭证，执行管理读写、审计、多 Key、MCP 接入与并发扣费检查；缺少数据库配置、跳过关键检查或请求失败都会导致任务失败。
 数据库与容器在任务结束时删除，不访问生产环境。
 
+### Compose 镜像升级与恢复回退门禁
+
+`npm run test:compose:upgrade-gate` 使用独立 project、Postgres 16 卷和宿主机端口，从 `BASE_SHA` 与 `CANDIDATE_SHA` 的 Git 对象分别构建三类镜像。默认基线是 `c2a4c0c838e9717297da5d54cafc1e9719753412`，候选默认当前 `HEAD`。脚本先在基线镜像上执行管理 API 合成写入，再用候选迁移镜像升级原库、在新镜像上重跑写入冒烟，恢复升级前转储到独立数据库并运行候选迁移，最后分别验证基线镜像连接升级库与恢复库。CI 上传只含提交 SHA、Compose project、端口和断言名称的 JSON 结果，不上传数据库转储。
+
+脚本可设置 `BASE_SHA`、`CANDIDATE_SHA`、`GATEWAY_PROXY_HOST_PORT`、`GATEWAY_ADMIN_HOST_PORT`、`PG_HOST_PORT` 和 `GATE_EVIDENCE_FILE`。Compose project 名包含 run 标识和进程号，清理仅作用于该 project。
+
 `npm run test:unit` 包含关键写入事务契约与冒烟配置回归；`npm run typecheck` 检查所有包，包含 Core 测试源码。
 CI 还执行生产依赖审计（`scripts/ci/audit-prod.mjs`，仅对上游无修复版本的通告做带过期时间的豁免）、管理后台静态检查与 Proxy 打包检查。开发依赖审计需另行运行 `npm audit`。
 

@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: octafuse
+    ports:
+      - "127.0.0.1:${PG_HOST_PORT:-15432}:5432"
+    volumes:
+      - upgrade_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d octafuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    image: ${MIGRATE_IMAGE:?set MIGRATE_IMAGE}
+    environment:
+      DATABASE_DRIVER: postgres
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/${DATABASE_NAME:-octafuse}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  gateway-proxy:
+    image: ${PROXY_IMAGE:?set PROXY_IMAGE}
+    ports:
+      - "127.0.0.1:${GATEWAY_PROXY_HOST_PORT:-18787}:8787"
+    environment:
+      DATABASE_DRIVER: postgres
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/${DATABASE_NAME:-octafuse}
+      PORT: "8787"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+
+  gateway-admin:
+    image: ${ADMIN_IMAGE:?set ADMIN_IMAGE}
+    ports:
+      - "127.0.0.1:${GATEWAY_ADMIN_HOST_PORT:-18789}:8789"
+    environment:
+      DATABASE_DRIVER: postgres
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/${DATABASE_NAME:-octafuse}
+      PORT: "8789"
+      ADMIN_USERNAME: smoke
+      ADMIN_PASSWORD: synthetic-compose-gate-password
+      ADMIN_COOKIE_SECURE: "0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8789/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+volumes:
+  upgrade_pg:
