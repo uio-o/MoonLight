@@ -86,7 +86,6 @@ run_service_smokes() {
   export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:$pg_port/${DATABASE_NAME:-octafuse}"
   npm run test:gateway:sql-storage-smoke
   unset DATABASE_URL
-  assert_history_fixture "${DATABASE_NAME:-octafuse}"
 }
 count_audit_rows() {
   docker compose --project-name "$project" -f "$compose_file" exec -T postgres psql -U postgres -d "$1" -Atc \
@@ -146,6 +145,7 @@ docker compose --project-name "$project" -f "$compose_file" stop gateway-proxy g
 export DATABASE_NAME=octafuse_restored
 docker compose --project-name "$project" -f "$compose_file" up -d --wait gateway-proxy gateway-admin
 run_service_smokes
+assert_history_fixture octafuse_restored
 record 'candidate Admin and Proxy passed against alternate restored database'
 
 # Roll back the application images while keeping the upgraded database.
@@ -161,4 +161,5 @@ docker compose --project-name "$project" -f "$compose_file" stop gateway-proxy g
 export DATABASE_NAME=octafuse_rollback
 docker compose --project-name "$project" -f "$compose_file" up -d --wait gateway-proxy gateway-admin
 run_service_smokes
+assert_history_fixture octafuse_rollback
 record 'baseline app images passed against restored pre-upgrade database'
