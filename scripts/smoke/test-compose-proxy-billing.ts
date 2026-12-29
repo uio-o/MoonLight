@@ -31,6 +31,9 @@ try {
     await tx`INSERT INTO moonlight_supplier_accounts (id,provider_id,name,account_kind)
       VALUES ('compose-gate-account','compose-gate-provider','Synthetic account','custom')
       ON CONFLICT (id) DO NOTHING`;
+    await tx`INSERT INTO moonlight_supplier_wallets (account_id,unit,balance,basis)
+      VALUES ('compose-gate-account','USD',10,'{"USD":10}'::jsonb)
+      ON CONFLICT (account_id,unit) DO UPDATE SET balance=10,basis='{"USD":10}'::jsonb`;
     await tx`INSERT INTO moonlight_upstream_groups (id,supplier_account_id,external_id,name)
       VALUES ('compose-gate-upstream-group','compose-gate-account','compose-gate-upstream-group','Synthetic upstream')
       ON CONFLICT (id) DO NOTHING`;
