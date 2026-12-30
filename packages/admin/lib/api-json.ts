@@ -5,7 +5,7 @@ import { notifyAdminSessionExpired } from '@/lib/admin-session-events';
 import type { ApiResponse } from '@/lib/types';
 
 /** 期望 Worker 返回 `{ success, data?, message? }` 形态。 */
-export async function readApiJson<T>(response: Response): Promise<ApiResponse<T>> {
+export async function readApiJson<T>(response: Response): Promise<ApiResponse<T> & { code?: string }> {
 	if (response.status === 401 && response.url.includes('/api/admin')) {
 		notifyAdminSessionExpired();
 	}

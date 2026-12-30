@@ -69,6 +69,7 @@ test('M7: provider deletion returns 409 and retains supplier wallet and usage hi
 		method: 'DELETE',
 	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
 	assert.equal(response.status, 409);
+	assert.equal(((await response.clone().json()) as { code: string }).code, 'PROVIDER_WALLET_HISTORY_RETAINED');
 	const [provider] = await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${site}`;
 	const [discovery] = await sql`SELECT account_id FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
 	const wallets = await sql`SELECT unit, balance::float AS balance FROM octafuse_gateway.moonlight_supplier_wallets
@@ -85,13 +86,28 @@ test('M7: provider deletion returns 409 and retains supplier wallet and usage hi
 	]);
 });
 
+test('M8.2: provider deletion maps known foreign keys even when wrapped by the driver', async () => {
+	for (const [constraint, code] of [
+		['moonlight_resources_credential_ref_fkey', 'PROVIDER_ENDPOINT_RESOURCE_IN_USE'],
+		['model_routes_provider_id_fkey', 'PROVIDER_ROUTE_IN_USE'],
+		['moonlight_supplier_wallets_account_id_fkey', 'PROVIDER_WALLET_HISTORY_RETAINED'],
+	]) {
+		const repos = {
+			routes: { listModelRoutesWithJoins: async () => [] },
+			providers: { deleteProviderById: async () => { throw new Error('delete', { cause: { code: '23503', constraint } }); } },
+		} as unknown as Parameters<typeof deleteProviderService>[0];
+		await assert.rejects(deleteProviderService(repos, 'fixture'), { status: 409, code });
+	}
+});
+
 test('M7: unrelated provider deletion errors propagate unchanged', async () => {
 	for (const failure of [
-		Object.assign(new Error(), { code: '23503', constraint_name: 'model_routes_provider_id_fkey' }),
+		Object.assign(new Error(), { code: '23503', constraint_name: 'other_fkey' }),
 		new Error('delete', { cause: { code: '23503', constraint_name: 'other_fkey' } }),
 		Object.assign(new Error(), { code: '23505', constraint_name: 'moonlight_supplier_wallets_account_id_fkey' }),
 	]) {
 		const repos = {
+			client: { driver: 'd1' },
 			routes: { listModelRoutesWithJoins: async () => [] },
 			providers: { deleteProviderById: async () => { throw failure; } },
 		} as unknown as Parameters<typeof deleteProviderService>[0];
@@ -211,6 +227,10 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 			method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 		}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: [permission] } });
 	}
+	async function expectConflict(response: Response, code: string) {
+		assert.equal(response.status, 409);
+		assert.equal((await response.json() as { code: string }).code, code);
+	}
 	async function write(method: string, suffix: string, body?: object) {
 		const res = await request(method, suffix, body);
 		assert.ok(res.ok, suffix + ' ' + res.status);
@@ -246,11 +266,46 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	const [first, retry] = await Promise.all([write('POST', '/resources', input), write('POST', '/resources', input)]);
 	assert.equal(first, retry);
 	assert.equal(await write('POST', '/resources', { ...input, status: 'active', name: ' First key ', cost_multiplier: 1 }), first);
+	assert.equal((await request('POST', '/resources', { ...input, request_id: randomUUID(), name: 'Duplicate key', api_key: '  ' + input.api_key + '  ' })).status, 409);
 	for (const change of [{ name: 'Other' }, { supplier_account_id: other, upstream_group_id: foreign },
 		{ api_key: crypto.randomUUID() }, { cost_multiplier: 2 }]) {
 		assert.equal((await request('POST', '/resources', { ...input, ...change })).status, 409);
 	}
 	const second = await write('POST', '/resources', { ...input, request_id: crypto.randomUUID(), api_key: 'mock-second-2222', name: 'Second key' });
+	assert.equal((await request('PATCH', '/resources/' + second, { api_key: '  ' + input.api_key + '  ' })).status, 409);
+	const sharedPatchCredential = randomUUID();
+	const patchRace = await Promise.all([
+		request('PATCH', '/resources/' + first, {
+			request_id: randomUUID(),
+			api_key: sharedPatchCredential,
+		}),
+		request('PATCH', '/resources/' + second, {
+			request_id: randomUUID(),
+			api_key: sharedPatchCredential,
+		}),
+	]);
+	assert.deepEqual(patchRace.map((response) => response.status).sort(), [200, 409]);
+	const changedIndex = patchRace.findIndex((response) => response.status === 200);
+	await write('PATCH', '/resources/' + (changedIndex === 0 ? first : second), {
+		request_id: randomUUID(),
+		api_key: changedIndex === 0 ? input.api_key : 'mock-second-2222',
+	});
+	const concurrentCredential = randomUUID();
+	const concurrentCreates = await Promise.all(
+		['Concurrent A', 'Concurrent B'].map((name) =>
+			request('POST', '/resources', {
+				...input,
+				request_id: randomUUID(),
+				name,
+				api_key: concurrentCredential,
+			})
+		)
+	);
+	assert.deepEqual(concurrentCreates.map((response) => response.status).sort(), [201, 409]);
+	const concurrentCreated = (await concurrentCreates.find((response) => response.ok)!.json()) as { data: { id: string } };
+	await write('DELETE', '/resources/' + concurrentCreated.data.id);
+	const acrossAccounts = await write('POST', '/resources', { ...input, request_id: randomUUID(), supplier_account_id: other, upstream_group_id: foreign });
+	await write('DELETE', '/resources/' + acrossAccounts);
 	const direct = await write('POST', '/resources', { supplier_account_id: other, resource_kind: 'authorized_account', name: 'Direct', api_key: 'mock-direct-3333' });
 	await sql`INSERT INTO octafuse_gateway.models (id, display_name, vendor, created_at) VALUES (${site}, ${model}, 'other', NOW()) ON CONFLICT (id) DO NOTHING`;
 	const unregisteredModel = site + '-catalog-only';
@@ -277,7 +332,7 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	const snapshot = await (await request('GET', '')).json() as { data: { resources: { id: string; name: string; fingerprint: string }[] } };
 	assert.doesNotMatch(JSON.stringify(snapshot), /mock-(first|second|direct)/);
 	assert.deepEqual(snapshot.data.resources.map(r => [r.name, r.fingerprint]), [['Renamed', '…1111'], ['Second key', '…2222'], ['Direct', '…3333']]);
-	assert.equal((await request('PATCH', '/resources/' + first, { version: 'stale', name: 'Lost' })).status, 409);
+	await expectConflict(await request('PATCH', '/resources/' + first, { version: 'stale', name: 'Lost' }), 'SUPPLIER_VERSION_CONFLICT');
 	await sql`INSERT INTO octafuse_gateway.users (id, email, budget_max) VALUES (${site}, ${site + '@example.test'}, 100)`;
 	const price = JSON.stringify({ tiers: [{ upto: null, input_price: 0, output_price: 500_000 }] });
 		await sql`UPDATE octafuse_gateway.moonlight_gateway_models SET pricing_profile = ${price} WHERE id = ${site}`;
@@ -571,15 +626,130 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	const legacy = crypto.randomUUID();
 	await write('POST', '/admin/providers', { id: legacyProvider, name: legacyProvider, kind: '__custom__',
 		api_key: PROVIDER_IMPORT_PENDING_API_KEY, endpoints: { openai: { base: 'http://127.0.0.1:' + bound.port + '/legacy/v1' } } });
-	await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref)
-		VALUES (${legacy}, ${account}, ${legacy}, 'Legacy', ${legacyProvider})`;
+	// Commit a reference after the endpoint precheck, immediately before the real DELETE.
+	const providers = storage.repositories.providers;
+	const remove = providers.deleteProviderById.bind(providers);
+	const racedDelete = t.mock.method(providers, 'deleteProviderById', async (id: string) => {
+		assert.equal(id, legacyProvider);
+		await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref)
+			VALUES (${legacy}, ${account}, ${legacy}, 'Legacy', ${legacyProvider})`;
+		return remove(id);
+	});
+	await expectConflict(await request('DELETE', '/admin/providers/' + legacyProvider), 'PROVIDER_ENDPOINT_RESOURCE_IN_USE');
+	assert.equal(racedDelete.mock.callCount(), 1);
+	racedDelete.mock.restore();
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id)
 		VALUES (${groups[1]}, ${legacy})`;
 	await map(legacy);
 	await check();
+	async function checkLegacySummary(fingerprint?: string) {
+		const summary = (await listModelsService(storage.repositories)).find(item => item.id === site);
+		assert.ok(summary);
+		assert.equal(summary.resource_count ?? 0, fingerprint ? 1 : 0);
+		const resources = (summary.supplier_resources ?? []) as { resource: string; fingerprint: string }[];
+		assert.deepEqual(resources.map(item => [item.resource, item.fingerprint]), fingerprint ? [['Legacy', fingerprint]] : []);
+		assert.ok(!JSON.stringify(summary).includes('private_key'));
+		assert.ok(!JSON.stringify(summary).includes('credential'));
+	}
+	await checkLegacySummary();
+	const endpointPath = '/admin/providers/' + legacyProvider;
+	await write('PATCH', endpointPath, { api_key: null });
+	await checkLegacySummary();
+	await check();
+	const shortKey = randomUUID().slice(0, 4);
+	await write('PATCH', endpointPath, { api_key: shortKey, status: 'disabled' });
+	await checkLegacySummary();
+	await check();
+	await write('PATCH', endpointPath, { status: 'active' });
+	await checkLegacySummary('***');
+	const listed = await proxy.request('/v1/models', { headers: { Authorization: 'Bearer ' + key } });
+	assert.deepEqual((await listed.json()).data.map((row: { id: string }) => row.id), [model]);
 	const inherited = crypto.randomUUID();
 	await write('PATCH', '/admin/providers/' + legacyProvider, { api_key: inherited });
 	await check(legacy, inherited, '/legacy');
+	const assignedGroup = await write('POST', '/groups', {
+		name: 'Assigned legacy group',
+		supplier_account_id: account,
+	});
+	const assignment = { supplier_account_id: account, resource_kind: 'api_key', upstream_group_id: assignedGroup };
+	const legacyPath = '/resources/' + legacy;
+	for (const api_key of ['', '   ', null, PROVIDER_IMPORT_PENDING_API_KEY]) {
+		assert.equal((await request('PATCH', legacyPath, { ...assignment, api_key })).status, 400);
+	}
+	await expectConflict(await request('PATCH', legacyPath, { ...assignment, version: 'stale' }), 'SUPPLIER_VERSION_CONFLICT');
+	const secondLegacy = randomUUID();
+	await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref)
+		VALUES (${secondLegacy}, ${account}, ${secondLegacy}, 'Second legacy', ${legacyProvider})`;
+	const legacyPaths = [legacyPath, '/resources/' + secondLegacy];
+	const race = await Promise.all(legacyPaths.map(path => request('PATCH', path, assignment)));
+	assert.deepEqual(race.map(response => response.status).sort(), [200, 409]);
+	const loser = race.findIndex(response => response.status === 409);
+	await expectConflict(race[loser], 'SUPPLIER_DUPLICATE_CREDENTIAL');
+	await expectConflict(await request('PATCH', legacyPaths[1 - loser], assignment), 'SUPPLIER_LEGACY_ASSIGNMENT_CONFLICT');
+	const separateGroup = await write('POST', '/groups', { name: 'Second legacy group', supplier_account_id: account });
+	await write('PATCH', legacyPaths[loser], { ...assignment, upstream_group_id: separateGroup });
+	const expectedGroup = loser === 0 ? separateGroup : assignedGroup;
+	await write('DELETE', '/resources/' + secondLegacy);
+	// Override an unavailable inherited credential during assignment without changing the endpoint.
+	const unassigned = randomUUID();
+	await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref)
+		VALUES (${unassigned}, ${account}, ${unassigned}, 'Unassigned', ${legacyProvider})`;
+	await write('PATCH', endpointPath, { api_key: null });
+	const unassignedPath = '/resources/' + unassigned;
+	assert.equal((await request('PATCH', unassignedPath, assignment)).status, 400);
+	const override = randomUUID();
+	assert.equal(await write('PATCH', unassignedPath, { ...assignment, api_key: override }), unassigned);
+	const [overridden] = await sql`SELECT r.credential_ref, c.api_key = ${override} AS replaced
+		FROM octafuse_gateway.moonlight_resources r JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+		WHERE r.id = ${unassigned}`;
+	assert.deepEqual([overridden.credential_ref, overridden.replaced], [legacyProvider, true]);
+	await write('DELETE', unassignedPath);
+	await write('PATCH', endpointPath, { api_key: inherited });
+	await check(legacy, inherited, '/legacy');
+	const assigned = (await (await request('GET', '')).json()) as {
+		data: {
+			resources: {
+				id: string;
+				resource_kind: string;
+				upstream_group_id: string | null;
+				fingerprint: string | null;
+				inherited: boolean;
+			}[];
+		};
+	};
+	const assignedResource = assigned.data.resources.find((row) => row.id === legacy);
+	assert.deepEqual(assignedResource && [assignedResource.id, assignedResource.resource_kind, assignedResource.upstream_group_id], [
+		legacy,
+		'api_key',
+		expectedGroup,
+	]);
+	assert.ok(assignedResource?.fingerprint);
+	assert.equal(assignedResource?.inherited, false);
+	const [assignedStorage] = await sql`SELECT credential_ref FROM octafuse_gateway.moonlight_resources WHERE id = ${legacy}`;
+	assert.equal(assignedStorage?.credential_ref, legacyProvider);
+	assert.ok(!JSON.stringify(assigned).includes(inherited));
+	const [groupReference] =
+		await sql`SELECT count(*)::int AS count FROM octafuse_gateway.moonlight_gateway_group_resources WHERE gateway_group_id = ${groups[1]} AND resource_id = ${legacy}`;
+	assert.equal(groupReference.count, 1);
+	assert.equal((await sql`SELECT id FROM octafuse_gateway.moonlight_resource_model_mappings WHERE resource_id = ${legacy}`).length, 1);
+	const modelSummary = (await listModelsService(storage.repositories)).find((item) => item.id === site);
+	const summaryResources = modelSummary?.supplier_resources as {
+		resource: string;
+		fingerprint: string;
+	}[];
+	assert.ok(summaryResources.some((item) => item.resource === 'Legacy' && item.fingerprint === '…' + inherited.slice(-4)));
+	assert.ok(!JSON.stringify(modelSummary).includes(inherited));
+	const deleteEndpointProvider = await request('DELETE', '/admin/providers/' + legacyProvider);
+	assert.equal(deleteEndpointProvider.status, 409);
+	const deleteError = (await deleteEndpointProvider.json()) as {
+		message: string;
+		code: string;
+	};
+	assert.equal(deleteError.code, 'PROVIDER_ENDPOINT_RESOURCE_IN_USE');
+	assert.match(deleteError.message, /Delete the referencing resource first/);
+	await assert.rejects(sql`DELETE FROM octafuse_gateway.providers WHERE id = ${legacyProvider}`, (error) => (error as { code?: string }).code === '23503');
+	assert.equal((await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${legacyProvider}`).length, 1);
+	assert.equal((await sql`SELECT id FROM octafuse_gateway.moonlight_resources WHERE id = ${legacy}`).length, 1);
 	await write('PATCH', '/resources/' + legacy, { api_key: replacement });
 	await check(legacy, replacement, '/legacy');
 	for (const method of ['log', 'warn', 'error'] as const) {
@@ -602,6 +772,7 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	await write('PATCH', '/resources/' + legacy, { api_key: JSON.stringify({
 		type: 'service_account', private_key: privateKey, client_email: site + '@example.test', token_uri: origin + '/token',
 	}) });
+	await checkLegacySummary('sa:…test');
 	alerts.length = 0;
 	failure = 0;
 	stream = 'error';
@@ -611,6 +782,7 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	failure = 503;
 	await check(legacy, exchanged, '/legacy');
 	failure = 0;
+	await write('DELETE', '/resources/' + legacy);
 	await write('DELETE', '/admin/providers/' + legacyProvider);
 	await check();
 	await write('DELETE', '/admin/providers/' + site);

@@ -216,7 +216,7 @@ try {
 	await reconcile(source.sql, 1);
 	const after = await snapshot(source.sql);
 	assert.ok(after.has('moonlight_supplier_ledger'));
-	assert.equal(after.get('schema_migrations')?.length, 51);
+	assert.equal(after.get('schema_migrations')?.length, 52);
 	await runPostgresMigrations(source.url);
 	compare(after, await snapshot(source.sql), 'retry');
 

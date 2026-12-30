@@ -12,6 +12,7 @@ import {
 	ShareIcon,
 	ArrowUpRightIcon,
 } from '@heroicons/react/24/outline';
+import Link from 'next/link';
 import { useLocale, useTranslations } from 'next-intl';
 import { VendorIcon } from '@/components/model-vendor-icon';
 import { StatusSwitchTrack } from '@/components/status-switch-track';
@@ -90,6 +91,7 @@ export function ProviderCard(props: ProviderCardProps) {
 
 	const isList = view === 'list';
 	const t = useTranslations('providers.card');
+	const tSupplier = useTranslations('providers.supplier');
 	const discovery = useTranslations('providers.discovery');
 	const tKind = useTranslations('providers.kind');
 	const tFilters = useTranslations('providers.filters');
@@ -273,6 +275,10 @@ export function ProviderCard(props: ProviderCardProps) {
 						<span className="truncate">{statusLabel}</span>
 					</span>
 					<div className={isList ? 'contents' : 'ml-auto flex shrink-0 items-center gap-1'}>
+						<Link href={`/gateway/providers/${encodeURIComponent(provider.id)}/keys`} onClick={(event) => event.stopPropagation()}
+							className="pointer-events-auto inline-flex min-h-7 items-center rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+							{tSupplier('keyManager')}
+						</Link>
 						{canCopyKey ? (
 							<button
 								type="button"

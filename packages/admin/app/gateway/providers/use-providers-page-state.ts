@@ -21,6 +21,7 @@ import {
 	type ProviderSaveAttempt,
 	toggleProviderStatus,
 } from './provider-api';
+import { supplierMutationError } from './components/supplier-mutation-error';
 import {
 	formDataToEndpointsMap,
 	providerMatchesListFilter,
@@ -327,7 +328,7 @@ export function useProvidersPageState() {
 					setEditingProvider(null);
 					void refreshProviders();
 				} else {
-					notify('error', result.message || tCommon('failed'));
+					notify('error', supplierMutationError(result.status, result.code, tSupplier, tCommon('failed')));
 				}
 			} catch (error) {
 				console.error('Delete error:', error);
@@ -336,7 +337,7 @@ export function useProvidersPageState() {
 				setIsDeleting(false);
 			}
 		},
-		[confirm, notify, refreshProviders, tCommon, tModal]
+		[confirm, notify, refreshProviders, tCommon, tModal, tSupplier]
 	);
 
 	const loadImportCatalog = useCallback(async () => {
@@ -443,7 +444,7 @@ export function useProvidersPageState() {
 			const result = await confirmProviderSave(attempt);
 			if (result.state === 'rejected') {
 				pendingSave.current = null;
-				setSaveError(result.conflict ? tSupplier('conflict') : result.message);
+				setSaveError(result.conflict ? tSupplier('conflict') : tCommon('saveFailed'));
 				return;
 			}
 			setProviders(result.rows);

@@ -6,7 +6,7 @@ import { AdminPageTitle } from '@/components/admin-page-title';
 import { useAdminPagePermissions } from '@/lib/admin-page-permissions';
 
 /**
- * 上游供应商：CRUD、各协议 base URL 与单键 API Key；对应 Worker `/admin/providers`。
+ * 上游供应商：目录模板、协议端点与站点管理；上游凭据在独立 Key 管理页按资源管理。
  * 已配置实例支持卡片与列表切换；`?q=` / `?filter=` 持久化筛选（`useSearchParams` + Suspense）。
  */
 import { Suspense, useState } from 'react';

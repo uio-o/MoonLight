@@ -1,5 +1,7 @@
 {
 	"moonlightBilling": {
+		"walletConflict": "钱包状态与本次操作冲突。请刷新并核对余额与流水。",
+		"walletReferenceConflict": "此流水号已用于其他入账记录。请核对流水号和金额。",
 		"title": "钱包与收支",
 		"mode": "计费模式",
 		"multiplier": "分组倍率",
@@ -938,7 +940,20 @@
 			"unlinked": "未关联"
 		},
 		"supplier": {
+			"itemMissing": "记录不存在，请重新加载。",
+			"accessDenied": "没有执行此操作的权限。",
+			"invalidInput": "请检查填写的内容后重试。",
+			"providerRouteInUse": "仍有模型路由引用此供应商。请先移除或改绑对应目标。",
+			"legacyAssignmentConflict": "此旧资源已完成归属。请重新加载并核对所属账号和分组。",
+			"versionConflict": "记录已更新。请重新加载后再编辑。",
+			"duplicateCredential": "此账号的同一上游分组已有这把 Key。请编辑已有资源或使用其他 Key。",
 			"title": "账号与资源",
+			"resourceKind": "资源类型",
+			"groups": "上游分组",
+			"selectGroup": "选择上游分组",
+			"viewMappings": "查看模型映射",
+			"keyManagerTitle": "上游 Key 管理",
+			"backToProviders": "返回供应商",
 			"accounts": "上游账号",
 			"kind": "接入类型",
 			"custom": "手动",
@@ -954,6 +969,8 @@
 			"advanced": "高级设置",
 			"cost": "成本倍率",
 			"secret": "调用凭据",
+			"changeKey": "更换密钥",
+			"cancelKeyChange": "保留当前密钥",
 			"keep": "留空保留原凭据",
 			"api_key": "上游 Key",
 			"authorized_account": "独立授权账号",
@@ -978,7 +995,12 @@
 			"protocol": "协议",
 			"addMapping": "添加映射",
 			"noGatewayModels": "当前没有可映射的已启用网关模型。",
-			"manageGatewayModels": "前往网关模型"
+			"manageGatewayModels": "前往网关模型",
+			"assign": "确认归属",
+			"needsAssignment": "待归属",
+			"keyManager": "管理上游 Key",
+			"providerEndpointInUse": "仍有资源使用此端点。请先删除该资源，或停用供应商以保留其历史。",
+			"providerWalletHistoryRetained": "渠道钱包历史需要保留。请停用供应商，不要删除。"
 		},
 		"modal": {
 			"editTitle": "编辑供应商",
@@ -1022,7 +1044,7 @@
 			"note": "备注",
 			"notePlaceholder": "可选备注",
 			"deleteProvider": "删除供应商",
-			"confirmDelete": "删除该站点、下属账号、资源及相关引用？网关模型路由与下游 Key 将保留。",
+			"confirmDelete": "删除此供应商？若仍有资源引用其端点，请先删除对应资源。存在端点引用或钱包历史时删除会返回冲突。停用供应商可保留历史。",
 			"apiKeyRequired": "API Key *",
 			"apiKeyOptional": "API Key",
 			"apiKeyPlaceholder": "sk-…",

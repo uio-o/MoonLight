@@ -1,5 +1,7 @@
 {
 	"moonlightBilling": {
+		"walletConflict": "이 거래를 등록할 수 없습니다. 새로고침 후 잔액과 거래 내역을 확인하세요.",
+		"walletReferenceConflict": "다른 거래에서 사용 중인 참조 번호입니다. 번호와 금액을 확인하세요.",
 		"title": "지갑 및 수지",
 		"mode": "과금 방식",
 		"multiplier": "그룹 배율",
@@ -938,7 +940,20 @@
 			"unlinked": "연결 안 됨"
 		},
 		"supplier": {
+			"itemMissing": "기록을 찾을 수 없습니다. 새로고침하세요.",
+			"accessDenied": "이 작업을 수행할 권한이 없습니다.",
+			"invalidInput": "입력 내용을 확인하고 다시 시도하세요.",
+			"providerRouteInUse": "모델 경로가 이 공급자를 사용 중입니다. 해당 대상을 먼저 삭제하거나 변경하세요.",
+			"legacyAssignmentConflict": "이미 할당된 리소스입니다. 새로고침 후 계정과 그룹을 확인하세요.",
+			"versionConflict": "기록이 변경되었습니다. 새로고침 후 다시 수정하세요.",
+			"duplicateCredential": "이 계정의 선택한 그룹에서 이미 사용 중인 키입니다. 기존 리소스를 수정하거나 다른 키를 입력하세요.",
 			"title": "계정 및 리소스",
+			"resourceKind": "리소스 유형",
+			"groups": "업스트림 그룹",
+			"selectGroup": "업스트림 그룹 선택",
+			"viewMappings": "모델 매핑 보기",
+			"keyManagerTitle": "업스트림 키 관리",
+			"backToProviders": "공급자 목록으로 돌아가기",
 			"accounts": "업스트림 계정",
 			"kind": "연결 유형",
 			"custom": "수동",
@@ -954,6 +969,8 @@
 			"advanced": "고급 설정",
 			"cost": "비용 배율",
 			"secret": "호출 인증 정보",
+			"changeKey": "키 변경",
+			"cancelKeyChange": "현재 키 유지",
 			"keep": "공란이면 유지",
 			"api_key": "업스트림 키",
 			"authorized_account": "독립 인증 계정",
@@ -978,7 +995,12 @@
 			"protocol": "프로토콜",
 			"addMapping": "매핑 추가",
 			"noGatewayModels": "매핑할 수 있는 활성 게이트웨이 모델이 없습니다.",
-			"manageGatewayModels": "게이트웨이 모델 열기"
+			"manageGatewayModels": "게이트웨이 모델 열기",
+			"assign": "소속 확인",
+			"needsAssignment": "소속 대기",
+			"keyManager": "업스트림 키 관리",
+			"providerEndpointInUse": "이 엔드포인트를 참조하는 리소스가 있습니다. 해당 리소스를 먼저 삭제하거나 기록 보존을 위해 공급자를 비활성화하세요.",
+			"providerWalletHistoryRetained": "지갑 기록은 보존해야 합니다. 삭제하는 대신 공급자를 비활성화하세요."
 		},
 		"modal": {
 			"editTitle": "Provider 편집",
@@ -1022,7 +1044,7 @@
 			"note": "메모",
 			"notePlaceholder": "선택적 메모",
 			"deleteProvider": "Provider 삭제",
-			"confirmDelete": "사이트와 계정, 리소스 및 참조를 삭제할까요? 모델 경로와 하위 키는 유지됩니다.",
+			"confirmDelete": "이 공급자를 삭제할까요? 엔드포인트를 참조하는 리소스가 있으면 먼저 해당 리소스를 삭제하세요. 참조 또는 지갑 기록이 있으면 삭제 요청은 충돌을 반환합니다. 기록을 보존하려면 공급자를 비활성화하세요.",
 			"apiKeyRequired": "API Key *",
 			"apiKeyOptional": "API Key",
 			"apiKeyPlaceholder": "sk-…",

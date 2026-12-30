@@ -135,7 +135,7 @@ export async function postReceipt(repos: GatewayRepositories, owner: string, sup
 			UNION ALL SELECT id, user_id, false, receipt = ${JSON.stringify(entry)}::text::jsonb
 			FROM octafuse_gateway.moonlight_cash_ledger WHERE external_ref = ${entry.ref}`;
 		if (prior) {
-			if (prior.owner !== owner || prior.supplier !== supplier || !prior.matches) throw conflict('Receipt reference conflict');
+			if (prior.owner !== owner || prior.supplier !== supplier || !prior.matches) throw conflict('Receipt reference conflict', 'WALLET_REFERENCE_CONFLICT');
 			return { id: prior.id, duplicate: true };
 		}
 		const saved = supplier ? await postSupplier(sql, owner, actor, entry) : await postCash(sql, owner, actor, entry);

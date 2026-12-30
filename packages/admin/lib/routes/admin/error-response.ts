@@ -6,8 +6,8 @@ import type { Context } from 'hono';
 import { isAdminServiceError } from '@/lib/services/admin/errors';
 
 /** 返回 `{ success: false, message }` JSON，不经过 Hono `c.json`（与部分路由错误体一致）。 */
-export function jsonErr(c: Context, status: number, message: string) {
-	return new Response(JSON.stringify({ success: false as const, message }), {
+export function jsonErr(c: Context, status: number, message: string, code?: string) {
+	return new Response(JSON.stringify({ success: false as const, message, ...(code ? { code } : {}) }), {
 		status,
 		headers: { 'content-type': 'application/json; charset=utf-8' },
 	});
@@ -19,7 +19,7 @@ export function jsonErr(c: Context, status: number, message: string) {
 export function handleAdminRouteError(c: Context, error: unknown, fallbackMessage: string) {
 	if (error instanceof CatalogUnavailableError) return jsonErr(c, 503, error.message);
 	if (isAdminServiceError(error)) {
-		return jsonErr(c, error.status, error.message);
+		return jsonErr(c, error.status, error.message, error.code);
 	}
 	console.error('[admin] route error:', error);
 	return jsonErr(c, 500, fallbackMessage);

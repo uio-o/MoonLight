@@ -113,11 +113,11 @@ export async function confirmProviderSave(attempt: ProviderSaveAttempt) {
 
 export async function deleteProvider(
 	id: string
-): Promise<{ success: true } | { success: false; message: string }> {
+): Promise<{ success: true } | { success: false; status: number; code?: string }> {
 	const response = await fetch(`/api/admin/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
 	const data = await readApiJson(response);
 	if (data.success) return { success: true };
-	return { success: false, message: data.message || 'Delete failed' };
+	return { success: false, status: response.status, code: data.code };
 }
 
 export async function fetchImportCatalog(): Promise<ProviderImportCatalogRow[]> {

@@ -1,5 +1,7 @@
 {
 	"moonlightBilling": {
+		"walletConflict": "この取引を登録できません。更新して残高と取引履歴を確認してください。",
+		"walletReferenceConflict": "この参照番号は別の取引で使用中です。番号と金額を確認してください。",
 		"title": "ウォレットと収支",
 		"mode": "課金方式",
 		"multiplier": "グループ倍率",
@@ -938,7 +940,20 @@
 			"unlinked": "未関連付け"
 		},
 		"supplier": {
+			"itemMissing": "レコードが見つかりません。再読み込みしてください。",
+			"accessDenied": "この操作を実行する権限がありません。",
+			"invalidInput": "入力内容を確認して再試行してください。",
+			"providerRouteInUse": "このプロバイダーはモデルルートで使用中です。対象を削除するか、別のプロバイダーに変更してください。",
+			"legacyAssignmentConflict": "このリソースは割り当て済みです。再読み込みしてアカウントとグループを確認してください。",
+			"versionConflict": "レコードが更新されました。再読み込みしてから編集してください。",
+			"duplicateCredential": "このアカウントの選択したグループでは、このキーを使用中です。既存のリソースを編集するか、別のキーを入力してください。",
 			"title": "アカウントとリソース",
+			"resourceKind": "リソース種別",
+			"groups": "上流グループ",
+			"selectGroup": "上流グループを選択",
+			"viewMappings": "モデルマッピングを表示",
+			"keyManagerTitle": "上流キー管理",
+			"backToProviders": "プロバイダーに戻る",
 			"accounts": "上流アカウント",
 			"kind": "接続タイプ",
 			"custom": "手動",
@@ -954,6 +969,8 @@
 			"advanced": "詳細設定",
 			"cost": "原価倍率",
 			"secret": "呼び出し用認証情報",
+			"changeKey": "キーを変更",
+			"cancelKeyChange": "現在のキーを保持",
 			"keep": "空欄で変更なし",
 			"api_key": "上流キー",
 			"authorized_account": "単独認証アカウント",
@@ -978,7 +995,12 @@
 			"protocol": "プロトコル",
 			"addMapping": "マッピングを追加",
 			"noGatewayModels": "マッピング可能な有効なゲートウェイモデルがありません。",
-			"manageGatewayModels": "ゲートウェイモデルを開く"
+			"manageGatewayModels": "ゲートウェイモデルを開く",
+			"assign": "帰属を確認",
+			"needsAssignment": "帰属待ち",
+			"keyManager": "上流キーを管理",
+			"providerEndpointInUse": "このエンドポイントを使用するリソースがあります。先にそのリソースを削除するか、履歴を保持するためプロバイダーを無効にしてください。",
+			"providerWalletHistoryRetained": "ウォレット履歴は保持する必要があります。削除せずプロバイダーを無効にしてください。"
 		},
 		"modal": {
 			"editTitle": "Provider を編集",
@@ -1022,7 +1044,7 @@
 			"note": "メモ",
 			"notePlaceholder": "任意のメモ",
 			"deleteProvider": "Provider を削除",
-			"confirmDelete": "サイトとアカウント、リソース、参照を削除しますか？モデルルートと下流キーは保持されます。",
+			"confirmDelete": "このプロバイダーを削除しますか？エンドポイントを参照するリソースを先に削除してください。参照またはウォレット履歴がある場合、削除は競合になります。履歴を残すには無効にしてください。",
 			"apiKeyRequired": "API Key *",
 			"apiKeyOptional": "API Key",
 			"apiKeyPlaceholder": "sk-…",

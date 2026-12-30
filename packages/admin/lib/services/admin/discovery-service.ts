@@ -77,7 +77,7 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 		const row = await lock(sql, target);
 		const replay = await receipt(sql, id, hash);
 		if (replay) return { replay };
-		if (row.version !== body.version) throw conflict('Reload the account');
+		if (row.version !== body.version) throw conflict('Reload the account', 'SUPPLIER_VERSION_CONFLICT');
 		if (!['new_api', 'sub2api'].includes(row.account_kind)) throw badRequest('Unsupported account type');
 		const [saved] = await sql`SELECT subject, management_token, running, attempt_id,
 			attempted_at > clock_timestamp() - interval '75 seconds' AS fresh
@@ -195,7 +195,7 @@ export async function updateDiscovery(client: PgClient, target: Target, item: st
 		const [row] = await sql`SELECT kind, group_key, removed_at, xmin::text AS version
 			FROM octafuse_gateway.moonlight_discovery_items WHERE account_id = ${account} AND id = ${item} FOR UPDATE`;
 		if (!row) throw notFound('Discovery item not found');
-		if (body.version !== row.version) throw conflict('Reload discovery');
+		if (body.version !== row.version) throw conflict('Reload discovery', 'SUPPLIER_VERSION_CONFLICT');
 		if (row.kind === 'group' && typeof body.ignored === 'boolean' && body.resource_id === undefined) {
 			await sql`UPDATE octafuse_gateway.moonlight_discovery_items SET ignored = ${body.ignored} WHERE id = ${item}`;
 		} else if (row.kind === 'key' && body.ignored === undefined && (body.resource_id === null || typeof body.resource_id === 'string')) {

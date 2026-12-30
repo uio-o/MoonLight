@@ -664,3 +664,9 @@ npx tsx scripts/smoke/test-moonlight-recovery.ts
 `smoke-node-pg` 用 Compose 构建迁移、Proxy 和 Admin 镜像。PostgreSQL 就绪后执行 51 项迁移，零跳过。Proxy 的 `/health` 与 Admin 的 `/` 均通过健康检查。严格模式开启（`GATEWAY_SMOKE_STRICT=1`），管理端与写入检查均启用。鉴权、管理写入、审计日志、并发扣费、跨池扣费和钱包发放幂等均通过，随后清理容器、网络及测试卷。
 
 真实商业上游、实际成图与扣费、生产升级、跨主机备份和发布未实测。
+
+## M8.2 本地复验
+
+2026-12-30，基线 `fc735e0c`，Node.js 24.24.0、隔离 PostgreSQL 16.16。[恢复脚本](../scripts/smoke/test-moonlight-recovery.ts)从 0049 升至 0052，用 `pg_dump` 备份并用 `pg_restore` 恢复到新库。两库重跑各跳过 52 项迁移，恢复和源库隔离检查均匹配 46 个关系。恢复密钥请求 `/v1/chat/completions` 返回 200，回环模拟上游仅收到一次请求。按请求 ID 核对日志、结算与钱包用量，用户扣费 0.80，上游成本 0.30。
+
+Playwright 使用 Chromium 161、管理端 standalone 和同次构建的静态资源。在 1280 和 390 像素宽度从供应商卡片进入上游 Key 管理（Upstream key management），分别新增两把 Key，验证改名、取消换密钥、实际替换、重复凭据 409、映射刷新回读和旧资源归属，均通过且无横向溢出。中、英、日、韩四种语言均验证账号发现和钱包的错误提示与重试。浏览器模拟读取失败和发现同步异常，钱包流水号冲突由隔离库实际触发，修正后保存成功。全程使用合成数据，未接入真实供应商。
