@@ -4,12 +4,14 @@
 export class AdminServiceError extends Error {
 	/** HTTP 状态码，如 400 / 404 / 409 */
 	status: number;
+	code?: string;
 
 	/** @param status HTTP 状态码 @param message 返回给客户端的英文 message（与现有 API 一致） */
-	constructor(status: number, message: string) {
+	constructor(status: number, message: string, code?: string) {
 		super(message);
 		this.name = 'AdminServiceError';
 		this.status = status;
+		this.code = code;
 	}
 }
 
@@ -24,8 +26,8 @@ export function notFound(message: string): AdminServiceError {
 }
 
 /** 构造 409 冲突（如主键已存在）。 */
-export function conflict(message: string): AdminServiceError {
-	return new AdminServiceError(409, message);
+export function conflict(message: string, code?: string): AdminServiceError {
+	return new AdminServiceError(409, message, code);
 }
 
 /** 路由层判断是否为已映射的 `AdminServiceError`。 */

@@ -1,7 +1,7 @@
 /**
  * 管理后台 `models` + `model_tags`：列表/详情（含路由计数）、创建、部分更新、无路由删除、模型目录导入。
  */
-import type { GatewayRepositories } from '@octafuse/core';
+import { fingerprintProviderApiKey, PROVIDER_IMPORT_PENDING_API_KEY, type GatewayRepositories } from '@octafuse/core';
 import { catalogScheduleKeysEqual } from '@octafuse/core/db/pricing-schedule';
 import { normalizeModelRoutePolicyInput } from '@octafuse/core/db/model-route-policy';
 import {
@@ -267,19 +267,28 @@ async function readSupplierAssociations(repos: GatewayRepositories) {
 	const associations = await repos.client.raw`
 		SELECT m.gateway_model_id, COUNT(DISTINCT a.provider_id)::int AS supplier_count,
 			COUNT(DISTINCT r.id)::int AS resource_count,
-			COALESCE(jsonb_agg(DISTINCT jsonb_build_object('site', p.name, 'resource', r.name, 'fingerprint',
-				CASE WHEN rc.api_key IS NOT NULL THEN '…' || right(rc.api_key, 4)
-				ELSE '…' || right(COALESCE(p.api_key, ''), 4) END))
-				FILTER (WHERE r.id IS NOT NULL), '[]'::jsonb) AS supplier_resources
+			jsonb_agg(DISTINCT jsonb_build_object('id', r.id, 'site', p.name, 'resource', r.name, 'credential', auth.secret)) AS resources
 		FROM octafuse_gateway.moonlight_resource_model_mappings m
 		JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = m.gateway_model_id AND gm.enabled
 		JOIN octafuse_gateway.moonlight_resources r ON r.id = m.resource_id AND r.status = 'active'
-		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
+		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id AND a.status = 'active'
 		JOIN octafuse_gateway.providers p ON p.id = a.provider_id AND p.status = 'active'
 		LEFT JOIN octafuse_gateway.moonlight_resource_credentials rc ON rc.resource_id = r.id
-		WHERE m.enabled GROUP BY m.gateway_model_id
+		LEFT JOIN octafuse_gateway.moonlight_upstream_groups ug ON ug.id = r.upstream_group_id AND ug.supplier_account_id = a.id
+		JOIN octafuse_gateway.providers endpoint ON endpoint.status = 'active'
+			AND endpoint.id = COALESCE(r.credential_ref, CASE WHEN rc.resource_id IS NOT NULL THEN a.provider_id END)
+		CROSS JOIN LATERAL (SELECT CASE WHEN rc.resource_id IS NULL THEN endpoint.api_key ELSE rc.api_key END AS secret) auth
+		WHERE m.enabled AND (r.upstream_group_id IS NULL OR ug.status = 'active')
+			AND btrim(auth.secret) NOT IN ('', ${PROVIDER_IMPORT_PENDING_API_KEY})
+		GROUP BY m.gateway_model_id
 	`;
-	return new Map(associations.map(row => [row.gateway_model_id, row]));
+	type Resource = { site: string; resource: string; credential: string };
+	return new Map(associations.map(({ gateway_model_id, supplier_count, resource_count, resources }) => [gateway_model_id, {
+		gateway_model_id, supplier_count, resource_count,
+		supplier_resources: (resources as Resource[]).map(({ site, resource, credential }) => ({
+			site, resource, fingerprint: fingerprintProviderApiKey(credential),
+		})),
+	}]));
 }
 
 /**

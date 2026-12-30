@@ -1,9 +1,21 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { supplierMutationError } from '../../providers/components/supplier-mutation-error';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'next-intl';
-import { api } from '@/lib/moonlight-api';
+import { api, RequestError } from '@/lib/moonlight-api';
 import { useBillingCurrency } from '@/lib/use-billing-currency';
+
+function useWalletError() {
+	const common = useTranslations('common');
+	const t = useTranslations('moonlightBilling');
+	const supplier = useTranslations('providers.supplier');
+	return useCallback((error: unknown, fallback: 'saveFailed' | 'requestFailed') => {
+		if (!(error instanceof RequestError)) return common(fallback);
+		if (error.status === 409) return t(error.code === 'WALLET_REFERENCE_CONFLICT' ? 'walletReferenceConflict' : 'walletConflict');
+		return supplierMutationError(error.status, error.code, supplier, common(fallback));
+	}, [common, t, supplier]);
+}
 
 const field = 'block w-full min-w-0 rounded-md border bg-white p-2 text-sm';
 const button = 'rounded-md border bg-white px-3 py-2 text-sm disabled:opacity-50';
@@ -47,6 +59,7 @@ function Receipt({ supplier, path, onSaved }: { supplier: boolean; path: string;
 	const [kind, setKind] = useState(supplier ? 'topup' : 'cash_received');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
+	const walletError = useWalletError();
 	const [saved, setSaved] = useState('');
 	const kinds = supplier ? ['opening', 'topup', 'package', 'expense', 'adjust', 'refund', 'void'] : ['cash_received', 'refund', 'void'];
 	const fields = ['amount', 'credits', 'bonus'].filter(name => {
@@ -74,7 +87,7 @@ function Receipt({ supplier, path, onSaved }: { supplier: boolean; path: string;
 			setSaved(t(result.duplicate ? 'duplicate' : 'saved') + ' · ' + result.id);
 			form.reset();
 			onSaved();
-		} catch (e) { setError(String(e)); }
+		} catch (e) { setError(walletError(e, 'saveFailed')); }
 		finally { setBusy(false); }
 	}
 	return <form onSubmit={submit} className="space-y-2 rounded-md border bg-gray-50 p-3 text-xs">
@@ -105,16 +118,17 @@ export function Wallet({ owner, supplier = false, canWrite, onSaved }: WalletPro
 	const [report, setReport] = useState<Report>();
 	const [resource, setResource] = useState('');
 	const [error, setError] = useState('');
+	const walletError = useWalletError();
 	const path = owner ? (supplier ? 'accounts/' : 'users/') + encodeURIComponent(owner) + '/wallet' : 'reconciliation';
 	useEffect(() => {
 		let current = true;
 		api<Report>(path + '?' + query).then(data => {
 			if (current) { setReport(data); setError(''); }
 		}).catch(e => {
-			if (current) { setReport(undefined); setError(String(e)); }
+			if (current) { setReport(undefined); setError(walletError(e, 'requestFailed')); }
 		});
 		return () => { current = false; };
-	}, [path, query, revision]);
+	}, [path, query, revision, walletError]);
 	function filter(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		const params = new URLSearchParams();

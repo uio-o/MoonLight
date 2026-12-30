@@ -19,7 +19,7 @@ export const adminMoonlightRoutes = new Hono<AdminEnv>();
 adminMoonlightRoutes.use('*', requireAdminPrincipal);
 
 function supplierError(c: Context, error: unknown) {
-	if (isAdminServiceError(error)) return jsonErr(c, error.status, error.message);
+	if (isAdminServiceError(error)) return jsonErr(c, error.status, error.message, error.code);
 	// Database errors can contain bound credentials. Never forward or log their details.
 	const code = (error as { code?: string })?.code;
 	if (code === '23505') return jsonErr(c, 409, 'Duplicate account name or direct authorization');
@@ -38,7 +38,7 @@ for (const collection of ['accounts', 'users']) {
 				await postReceipt(repos, owner, supplier, context.get('principal').id, await context.req.json().catch(() => null));
 			return context.json({ success: true, data });
 		} catch (error) {
-			if ((error as { code?: string }).code === '23505') return jsonErr(context, 409, 'Duplicate wallet reference');
+			if ((error as { code?: string }).code === '23505') return jsonErr(context, 409, 'Duplicate wallet reference', 'WALLET_REFERENCE_CONFLICT');
 			return supplierError(context, error);
 		}
 	});

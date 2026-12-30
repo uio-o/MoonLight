@@ -9,10 +9,22 @@ import { generateCustomProviderId } from '@/lib/custom-provider-icon';
 import { WalletDetails } from '@/app/gateway/analytics/wallet/wallet';
 import { AccountDiscovery } from './account-discovery';
 import { deferQuery } from '@/lib/defer-query';
+import { assignmentAccountKind, toggleKeyReplacement } from './supplier-key-form';
+import { loadSupplierData, supplierMutationError, supplierRequestError } from './supplier-mutation-error';
 import { SupplierMappingEditor } from './supplier-mapping-editor';
 
 type Collection = 'accounts' | 'groups' | 'resources';
-type Item = { id: string; name: string; status: string; version: string };
+type Item = {
+	id: string;
+	name: string;
+	status: string;
+	version: string;
+	account_kind?: 'new_api' | 'sub2api' | 'custom';
+	resource_kind?: 'api_key' | 'authorized_account' | 'legacy';
+	upstream_group_id?: string | null;
+	cost_multiplier?: string;
+	fingerprint?: string | null;
+};
 type Account = Item & { account_kind: 'new_api' | 'sub2api' | 'custom' };
 type Group = Item & { supplier_account_id: string };
 type Resource = Group & {
@@ -31,6 +43,8 @@ type Draft = {
 	accountId?: string;
 	name: string;
 	kind: string;
+	secretRequired: boolean;
+	replaceSecret: boolean;
 	secret: string;
 	cost: string;
 };
@@ -65,24 +79,35 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const resources = site?.resources.filter(r => r.supplier_account_id === account?.id) ?? [];
 	const groups = site?.groups.filter(g => g.supplier_account_id === account?.id) ?? [];
 	const load = useCallback(async () => {
-		const result = await readApiJson<Site>(await fetch(url, { cache: 'no-store' }));
-		if (!result.success || !result.data) throw new Error();
-		setSite(result.data);
-		return result.data;
+		const data = await loadSupplierData<Site>(url);
+		setSite(data);
+		return data;
 	}, [url]);
 	const refresh = useCallback(() => {
 		setError('');
-		void load().catch(() => setError(common('requestFailed')));
-	}, [load, common]);
+		void load().catch(error => setError(supplierRequestError(error, t, common('requestFailed'))));
+	}, [load, common, t]);
 	useEffect(() => {
 		if (visible && !site) return deferQuery(refresh);
 	}, [visible, site, refresh]);
 
 	function edit(collection: Collection, item?: Item, groupId?: string) {
 		setError('');
-		setDraft({ collection, item, groupId, accountId: account?.id, name: item?.name ?? '', secret: '',
-			kind: item && 'account_kind' in item ? String(item.account_kind) : 'custom',
-			cost: item && 'cost_multiplier' in item ? String(Number(item.cost_multiplier)) : '1' });
+		const resourceGroupId = item?.upstream_group_id ?? undefined;
+		const existingResourceKind = item?.resource_kind;
+		const resourceKind = existingResourceKind === 'legacy' ? (resourceGroupId ? 'api_key' : 'authorized_account') : existingResourceKind;
+		setDraft({
+			collection,
+			item,
+			groupId: groupId ?? resourceGroupId,
+			accountId: account?.id,
+			name: item?.name ?? '',
+			secret: '',
+			kind: item?.account_kind ?? resourceKind ?? (groupId ? 'api_key' : 'custom'),
+			secretRequired: !item || ('fingerprint' in item && !item.fingerprint),
+			replaceSecret: false,
+			cost: item && 'cost_multiplier' in item ? String(Number(item.cost_multiplier)) : '1',
+		});
 	}
 
 	async function submit(change: Mutation, requestId: string = generateCustomProviderId()) {
@@ -98,7 +123,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 			const result = await readApiJson<{ id: string; version: string }>(response);
 			if (!result.success || !result.data) {
 				setPending(undefined);
-				setError(response.status === 409 ? t('conflict') : result.message || common('saveFailed'));
+				setError(supplierMutationError(response.status, result.code, t, common('saveFailed')));
 				return;
 			}
 			const { id, version } = result.data;
@@ -108,10 +133,13 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 				// Acknowledged creates must not become a second POST after a concurrent edit.
 				if (method === 'POST') setDraft(undefined);
 				setPending(undefined);
-				setError(t('conflict'));
+				setError(t('versionConflict'));
 				return;
 			}
 			if (collection === 'accounts') setSelected(id);
+			if (collection === 'resources' && typeof (fields as Record<string, unknown> | undefined)?.supplier_account_id === 'string') {
+				setSelected((fields as Record<string, string>).supplier_account_id);
+			}
 			setDraft(undefined);
 			setPending(undefined);
 		} catch {
@@ -133,6 +161,10 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 			if (!item) {
 				fields.resource_kind = groupId ? 'api_key' : 'authorized_account';
 				fields.upstream_group_id = groupId;
+			} else if ('resource_kind' in item && item.resource_kind === 'legacy') {
+				fields.supplier_account_id = form.accountId;
+				fields.resource_kind = form.kind;
+				fields.upstream_group_id = form.kind === 'api_key' ? form.groupId : null;
 			}
 			if (form.secret.trim()) fields.api_key = form.secret.trim();
 			fields.cost_multiplier = Number(form.cost);
@@ -142,10 +174,11 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 
 	function actions(collection: Collection, item: Item) {
 		const active = item.status === 'active';
+		const needsAssignment = collection === 'resources' && item.resource_kind === 'legacy';
 		return <div className="flex flex-wrap items-center gap-3 text-xs">
 			<span className={active ? 'text-emerald-700' : 'text-gray-500'}>{active ? common('active') : common('inactive')}</span>
 			{canWrite && <>
-				<button type="button" className="text-gray-700 hover:underline" onClick={() => edit(collection, item)}>{t('edit')}</button>
+				<button type="button" className="text-gray-700 hover:underline" onClick={() => edit(collection, item)}>{t(needsAssignment ? 'assign' : 'edit')}</button>
 				<button type="button" onClick={() => void submit({ collection, item, method: 'PATCH', fields: { status: active ? 'disabled' : 'active' } })}>
 					{active ? t('disable') : t('enable')}
 				</button>
@@ -168,11 +201,11 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 				<div className="min-w-0 break-all">
 					<span className="font-medium">{resource.name}</span>
 					<code className="ml-2 text-xs text-gray-600">{resource.fingerprint ?? t('missing')}</code>
-					<p className="mt-1 text-xs text-gray-500">{resource.inherited ? t('inherited') : t(resource.resource_kind)} · {t('mapped', { count: resource.mapping_count })}</p>
+					<p className="mt-1 text-xs text-gray-500">{resource.resource_kind === 'legacy' ? t('needsAssignment') : resource.inherited ? t('inherited') : t(resource.resource_kind)} · {t('mapped', { count: resource.mapping_count })}</p>
 				</div>
 			</div>
-			<div className="flex items-center gap-3">
-				{canWrite && <SupplierMappingEditor siteId={siteId} resourceId={resource.id} reload={load} />}
+			<div className="flex min-w-0 flex-wrap items-center gap-3">
+				<SupplierMappingEditor siteId={siteId} resourceId={resource.id} reload={load} canWrite={canWrite} />
 				{actions('resources', resource)}
 			</div>
 		</div>;
@@ -184,8 +217,11 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		refresh={load} onBusy={busy => { setBusy(busy); setSaving(busy); }}
 		choices={resources.filter(r => r.resource_kind === 'api_key').map(r => ({ id: r.id,
 			label: [groups.find(g => g.id === r.upstream_group_id)?.name, r.name, r.fingerprint].filter(Boolean).join(' · ') }))} />;
-	const heading = draft?.item ? t('edit') : draft?.collection === 'resources'
-		? t(draft.groupId ? 'addKey' : 'addDirect') : t(draft?.collection === 'groups' ? 'addGroup' : 'addAccount');
+	const heading = draft?.item
+		? t(draft.collection === 'resources' && draft.item.resource_kind === 'legacy' ? 'assign' : 'edit')
+		: draft?.collection === 'resources'
+		? t(draft.groupId ? 'addKey' : 'addDirect')
+		: t(draft?.collection === 'groups' ? 'addGroup' : 'addAccount');
 	return <div className="space-y-4 pb-5 text-sm text-gray-800" aria-busy={saving}>
 		{error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-50 p-3 text-red-700">
 			{error}
@@ -197,7 +233,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		{site?.provider.status === 'disabled' && <p className="text-xs text-amber-800">{t('paused')}</p>}
 		{draft && <form className="provider-credentials" onSubmit={event => { event.preventDefault(); save(draft); }}>
 			<fieldset disabled={saving || Boolean(pending)} className="min-w-0 space-y-3">
-				<legend className="font-medium">{heading} · {draft.item?.name ?? (draft.collection === 'accounts' ? t('accounts') : account?.name)}</legend>
+				<legend className="block max-w-full whitespace-normal break-words font-medium">{heading} · {draft.item?.name ?? (draft.collection === 'accounts' ? t('accounts') : account?.name)}</legend>
 				<div className="grid gap-3 sm:grid-cols-2">
 					<label>{common('name')}<input className={input} autoFocus required maxLength={160} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
 					{draft.collection === 'accounts' && <label>{t('kind')}
@@ -205,13 +241,109 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 							{(['custom', 'new_api', 'sub2api'] as const).map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}
 						</select>
 					</label>}
-					{draft.collection === 'resources' && <label>{t('secret')}
-						<input type="password" autoComplete="new-password" className={input} required={!draft.item} placeholder={draft.item ? t('keep') : ''}
-							value={draft.secret} onChange={e => setDraft({ ...draft, secret: e.target.value })} />
-					</label>}
+					{draft.collection === 'resources' && (
+						<div className="min-w-0">
+							{Boolean(draft.item?.fingerprint) && (
+								<button
+									type="button"
+									className={button}
+									aria-label={draft.replaceSecret ? t('cancelKeyChange') : t('changeKey')}
+									aria-pressed={draft.replaceSecret}
+									onClick={() => setDraft(toggleKeyReplacement(draft))}
+								>
+									{draft.replaceSecret ? t('cancelKeyChange') : t('changeKey')}
+								</button>
+							)}
+							{(draft.secretRequired || draft.replaceSecret) && (
+								<label className="mt-2 block min-w-0">
+									{t('secret')}
+									<input
+										type="password"
+										autoComplete="new-password"
+										className={input}
+										aria-label={t('secret')}
+										required pattern=".*\S.*"
+										value={draft.secret}
+										onChange={(event) => setDraft({ ...draft, secret: event.target.value })}
+									/>
+								</label>
+							)}
+						</div>
+					)}
 				</div>
 				{draft.collection === 'resources' && <>
-					<p className="text-xs leading-5 text-gray-500">{t('auth', { kind: t(account?.account_kind ?? 'custom') })}</p>
+					{draft.item?.resource_kind === 'legacy' && (
+						<div className="grid min-w-0 gap-3 sm:grid-cols-3 [&>label]:min-w-0">
+							<label>
+								{t('accounts')}
+								<select
+									className={input}
+									required
+									value={draft.accountId ?? ''}
+									onChange={(event) =>
+										setDraft({
+											...draft,
+											accountId: event.target.value,
+											groupId: undefined,
+										})
+									}
+								>
+									{site?.accounts.map((account) => (
+										<option key={account.id} value={account.id}>
+											{account.name} · {t(account.account_kind)}
+										</option>
+									))}
+								</select>
+							</label>
+							<label>
+								{t('resourceKind')}
+								<select
+									className={input}
+									value={draft.kind}
+									onChange={(event) =>
+										setDraft({
+											...draft,
+											kind: event.target.value,
+											groupId: undefined,
+										})
+									}
+								>
+									<option value="api_key">{t('api_key')}</option>
+									<option value="authorized_account">{t('authorized_account')}</option>
+								</select>
+							</label>
+							{draft.kind === 'api_key' && (
+								<label>
+									{t('groups')}
+									<select
+										className={input}
+										required
+										value={draft.groupId ?? ''}
+										onChange={(event) =>
+											setDraft({
+												...draft,
+												groupId: event.target.value || undefined,
+											})
+										}
+									>
+										<option value="">{t('selectGroup')}</option>
+										{site?.groups
+											.filter((group) => group.supplier_account_id === draft.accountId)
+											.map((group) => (
+												<option key={group.id} value={group.id}>
+													{group.name}
+												</option>
+											))}
+									</select>
+								</label>
+							)}
+						</div>
+					)}
+					<p className="text-xs leading-5 text-gray-500">
+						{t('auth', {
+							kind: t(assignmentAccountKind(site?.accounts ?? [], draft.accountId)),
+						})}
+					</p>
 					<details><summary className="cursor-pointer text-xs">{t('advanced')}</summary>
 						<label className="mt-2 block max-w-xs">{t('cost')}<input className={input} type="number" min="0" step="0.00000001" required value={draft.cost} onChange={e => setDraft({ ...draft, cost: e.target.value })} /></label>
 					</details>

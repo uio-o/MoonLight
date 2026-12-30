@@ -5,6 +5,7 @@ import { useFormatter, useTranslations } from 'next-intl';
 import { parseProviderEndpoints } from '@octafuse/core/provider-endpoints';
 import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
+import { loadSupplierData, supplierMutationError, supplierRequestError } from './supplier-mutation-error';
 import { deferQuery } from '@/lib/defer-query';
 
 type Kind = 'group' | 'key' | 'model';
@@ -59,16 +60,15 @@ export function AccountDiscovery({ url, endpoints, canWrite, choices, onBusy, re
 	const [error, setError] = useState('');
 	const [pending, setPending] = useState<Change>();
 	const load = useCallback(async () => {
-		const result = await readApiJson<Discovery>(await fetch(url + '?kind=' + kind + '&page=' + page, { cache: 'no-store' }));
-		if (!result.success || !result.data) throw new Error();
-		setState(result.data);
-		return result.data;
+		const data = await loadSupplierData<Discovery>(url + '?kind=' + kind + '&page=' + page);
+		setState(data);
+		return data;
 	}, [url, kind, page]);
 	const reload = useCallback(() => {
 		setError('');
 		setBusy(true);
-		void load().catch(() => setError(common('requestFailed'))).finally(() => setBusy(false));
-	}, [load, common]);
+		void load().catch(error => setError(supplierRequestError(error, supplier, common('requestFailed')))).finally(() => setBusy(false));
+	}, [load, common, supplier]);
 	useEffect(() => deferQuery(reload), [reload]);
 
 	async function submit(change: Change) {
@@ -81,15 +81,15 @@ export function AccountDiscovery({ url, endpoints, canWrite, choices, onBusy, re
 			});
 			if (response.status >= 500) throw new Error();
 			const result = await readApiJson<{ id: string; version: string }>(response);
-			if (!result.data) {
+			if (!result.data || (!result.success && response.status !== 422)) {
 				setPending(undefined);
-				setError(response.status === 409 ? supplier('conflict') : result.message || common('saveFailed'));
+				setError(supplierMutationError(response.status, result.code, supplier, common('saveFailed')));
 				return;
 			}
 			const latest = await load();
 			if (!change.item) await refresh();
 			const saved = change.item ? latest.items.find(i => i.id === change.item) : latest;
-			if (saved?.version !== result.data.version) setError(supplier('conflict'));
+			if (saved?.version !== result.data.version) setError(supplier('versionConflict'));
 			else if (result.success && !change.item) setToken('');
 			setPending(undefined);
 		} catch {
@@ -132,7 +132,7 @@ export function AccountDiscovery({ url, endpoints, canWrite, choices, onBusy, re
 					</button>
 				</div>
 			</form>}
-			{state.failure && <p role="alert" className="text-amber-800">{t('failed')} · {t(state.failure.code)} · {state.failure.scope}</p>}
+			{state.failure && <p role="alert" className="text-amber-800">{t('failed')} · {t.has(state.failure.code) ? t(state.failure.code) : common('requestFailed')}</p>}
 			<div role="status" className="flex flex-wrap gap-x-4 gap-y-2">
 				<span>{t('last')} {state.last_discovered_at ? format.dateTime(new Date(state.last_discovered_at), { dateStyle: 'short', timeStyle: 'medium' }) : common('unknown')}</span>
 				<span>{t('balance')} {balance ? format.number(balance.value, { maximumFractionDigits: 10 }) + ' ' + balance.unit : common('unknown')}</span>

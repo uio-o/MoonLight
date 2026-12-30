@@ -243,7 +243,7 @@ export async function updateProviderService(
 		if (repos.providers.updateProviderReturningVersion) {
 			const version = await repos.providers.updateProviderReturningVersion(id, patch, expected);
 			if (version) return version;
-			if (expected) throw conflict('Provider changed. Reload and retry.');
+			if (expected) throw conflict('Provider changed. Reload and retry.', 'SUPPLIER_VERSION_CONFLICT');
 			throw notFound('Provider not found');
 		}
 		const updated = await repos.providers.updateProviderByPatch(id, patch);
@@ -253,10 +253,17 @@ export async function updateProviderService(
 	});
 }
 
-function isSupplierWalletReference(error: unknown): boolean {
-	if (!error || typeof error !== 'object') return false;
+function providerDeleteConstraint(error: unknown) {
+	if (!error || typeof error !== 'object') return;
 	const pg = error as { code?: unknown; constraint_name?: unknown; constraint?: unknown };
-	return pg.code === '23503' && (pg.constraint_name ?? pg.constraint) === 'moonlight_supplier_wallets_account_id_fkey';
+	if (pg.code === '23503') return pg.constraint_name ?? pg.constraint;
+}
+
+function endpointInUse() {
+	return conflict(
+		'Cannot delete provider: a resource still references this endpoint. Delete the referencing resource first, or disable the provider.',
+		'PROVIDER_ENDPOINT_RESOURCE_IN_USE'
+	);
 }
 
 /**
@@ -267,17 +274,32 @@ export async function deleteProviderService(repos: GatewayRepositories, id: stri
 	const referencingRoutes = await repos.routes.listModelRoutesWithJoins({ providerId: id });
 	if (referencingRoutes.length > 0) {
 		throw conflict(
-			`Cannot delete provider: ${referencingRoutes.length} model route(s) still reference it. Delete or reassign those routes first.`
+			`Cannot delete provider: ${referencingRoutes.length} model route(s) still reference it. Delete or reassign those routes first.`,
+			'PROVIDER_ROUTE_IN_USE'
 		);
+	}
+
+	if (repos.client?.driver === 'postgres') {
+		const [reference] = await repos.client.raw`SELECT id FROM octafuse_gateway.moonlight_resources WHERE credential_ref = ${id} LIMIT 1`;
+		if (reference) {
+			throw endpointInUse();
+		}
 	}
 
 	try {
 		const changes = await repos.providers.deleteProviderById(id);
 		if (!changes) throw notFound('Provider not found');
 	} catch (error) {
-		if (isSupplierWalletReference(error) || (error instanceof Error && isSupplierWalletReference(error.cause))) {
+		// A reference can be committed between the prechecks and DELETE.
+		const constraint = providerDeleteConstraint(error) ?? providerDeleteConstraint(error instanceof Error ? error.cause : undefined);
+		if (constraint === 'moonlight_resources_credential_ref_fkey') throw endpointInUse();
+		if (constraint === 'model_routes_provider_id_fkey') {
+			throw conflict('Cannot delete provider: model routes still reference it.', 'PROVIDER_ROUTE_IN_USE');
+		}
+		if (constraint === 'moonlight_supplier_wallets_account_id_fkey') {
 			throw conflict(
-				'Cannot delete provider: MoonLight supplier wallet history must be retained. Disable the provider instead.'
+				'Cannot delete provider: MoonLight supplier wallet history must be retained. Disable the provider instead.',
+				'PROVIDER_WALLET_HISTORY_RETAINED'
 			);
 		}
 		throw error;
