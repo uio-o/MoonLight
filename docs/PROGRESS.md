@@ -4,6 +4,57 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## M8.4 逐资源模型映射候选（2026-12-31）
+
+实际 Git 根为 `/workspace/AI网关开发-worktrees/AI-kettu-m8-4/moonlight`，候选分支为 `kettu/m8-4`，基线为 `ea148c016ca9e90c211d56b4c030c34422c60795`（PR #16）。源仓为 `/workspace/AI网关开发/moonlight`，核对本地 `v2/develop` 与远端跟踪引用一致。候选仅供本地审核与验收。
+
+- 供应商详情与 Key 管理页提供模型映射。可选择资源读取模型、手填上游名、逐条或批量确认，支持声明端点操作。映射停用前回读引用组与优先级，提交时核对映射版本和影响。恢复沿用映射 ID。引用组详情遵循 `routes.read`。
+- 分组的两个编辑视角和协议预览复用同一候选判定。补映射在组编辑页打开供应商面板，保留原草稿、操作、视角和筛选。返回时刷新目录并核对组版本。组保存按每个新增目标被选入时的操作重验，操作上下文随保存回执校验。
+- Node.js 24.24.0 和回环 PostgreSQL 16.16 上，供应商、账号授权、发现、Sub2API、分组、代理文本及图片联测 110/110 通过，零跳过。编辑器、四语供应商错误及调度单测 19/19 通过。管理端类型检查、Admin standalone 构建、Proxy 构建通过。
+- Kettu 浏览器在本 Bot 会话不可用。Playwright 1.66.1 与 Chromium 161 在 1280 × 900 和 390 × 844 下用临时管理员、独立数据库和回环夹具验证。供应商详情标签可用方向键切换，零资源有添加入口，独立调用账号行可进入映射。发现请求只使用所选 Key，同名推荐零写入。三把 Key 中 A/B 确认映射，只有 A/B 在两个分组视角可加入。组内补映射后返回刷新，浏览器后退保留草稿，主备和权重保存并重载一致。停用对话展示引用组，取消零写入，停用后按原 ID 恢复。错配资源、旧版本、旧影响数据均被拒绝。
+- 真实 Node 代理经 `/v1/models` 与 `/v1/chat/completions` 核对模型可见性和夹具出站。常态出站 A，A 返回 503 时按序切换至 B，C 零次。Responses 的优先协议与允许转换四种组合依次出站 B 的 Responses、A 的 Messages、B 的 Responses、B 的 Responses。B 同时声明 Responses 和 Messages，每次只选一个端点。协议组合通过管理 API 修改能力及分组策略后，用实际代理请求验证。
+- `npm run test:docs` 的链接和待发布说明两项通过。图片目录生成用例缺少独立 `octafuse-website` 模板。初次使用 PostgreSQL 18 时供应商历史约束的 SQLSTATE 与基线测试预期不同，已改用约定的 PostgreSQL 16 重跑。浏览器未专项覆盖 320px、200% 放大、批量部分失败、组返回时目录刷新失败或并发改组。真实上游、独立审核和独立验收仍按工作流执行。
+
+### 第二轮独立复核返修
+
+- 返修沿用上述候选工作树。修复前的联测复现两类计费组在 PUT 省略计费字段时写入缺价资源，以及无凭据资源在映射列表误报端点可用。修复后，保本组和上游成本组均返回 400，配置和版本保持原值。映射列表与分组目录对无凭据资源均报告端点不可用。
+- PostgreSQL 映射能力参数统一通过 `::text::jsonb` 绑定。管理 API 联测验证能力 PATCH 拒绝过期版本和过期影响，拒绝后保留原能力，正确提交后按原映射 ID 回读新能力。
+- 浏览器在修复前复现单条确认后残留 Responses 勾选。修复后，单条确认和加入待确认列表均清空当前操作选择。批量确认后回读第一条的显式 Chat 和 Responses 声明，以及第二条的默认 Chat。分组浏览器后退仍恢复草稿，候选目录刷新通过。历史监听仅在映射上下文变化时订阅和清理，Key 管理页的 JSX 属性已拆行。
+- 第二轮在相同的隔离环境复跑七个联测文件，110 项通过，零跳过。定向单测 19 项通过，管理端类型检查及 Admin、Proxy 构建通过。Playwright 在 1280 × 900 和 390 × 844 下复跑映射、草稿、主备重载和代理场景。文档链接和待发布说明通过，图片目录生成仍缺少独立官网模板。测试使用的数据库、服务及夹具均已清理。
+
+### 第三轮独立验收返修
+
+- 复现上游 Key 管理页的 `react-hooks/set-state-in-effect` 错误。Key 页在 Suspense 边界内从 Next.js 的路由查询参数直接派生 `resource`，查询参数变化时重新初始化当前资源的视图。全量管理端 lint 退出 0，仍有 5 条既有警告。类型检查和 Admin、Proxy 生产构建通过。
+- 浏览器脚本新增 Key 深链回归，检查目标行获得焦点、映射页预选、同页切换查询参数及浏览器后退均更新资源、清除参数后恢复普通入口，以及通过 Key 行直接打开该资源的映射。
+- Node.js 24.24.0 和回环 PostgreSQL 16.16 上，53 项迁移、110 项联测、25 项定向单测通过，测试零跳过。Kettu 浏览器在当前会话不可用，Playwright 1.66.1 在 1280 × 900 和 390 × 844 下通过新增场景及既有映射、草稿、主备和实际代理回归。文档链接和待发布说明通过，图片目录生成缺少独立官网模板。测试使用的数据库、服务及夹具均已清理。
+
+### 复跑本地候选
+
+在候选根目录安装锁定依赖。准备有建库权限的专用回环 PostgreSQL 16 连接，并将其设为 `MOONLIGHT_TEST_DATABASE_URL`。首次数据库联测前，用同一测试连接执行正式迁移。浏览器脚本会另建随机数据库，启动回环 Admin、Proxy 及合成上游，自行登录，完成后关闭服务并删除临时库。Playwright Chromium 需要相应的系统库与字体。
+
+```bash
+npm ci
+DATABASE_URL="$MOONLIGHT_TEST_DATABASE_URL" npm run db:migrate:pg
+npm run build:node-index -w @octafuse/core
+npm run lint -w @octafuse/admin
+npm run typecheck:admin
+node_modules/.bin/tsx --tsconfig packages/admin/tsconfig.json --test \
+  packages/admin/app/gateway/group-routes/editor.test.ts \
+  packages/admin/app/gateway/providers/components/supplier-mutation-error.test.ts \
+  packages/admin/lib/services/admin/provider-import-preset.test.ts \
+  packages/core/src/moonlight-routing.test.ts
+node_modules/.bin/tsx --tsconfig packages/admin/tsconfig.json --test --test-concurrency=1 \
+  packages/admin/lib/routes/admin/{supplier,account-access,discovery,sub2api,group-routes}.integration.test.ts \
+  packages/proxy/src/routes/v1/moonlight-{text,image}.integration.test.ts
+npm run build:docker -w @octafuse/admin
+npm run build -w @octafuse/proxy
+cp -R packages/admin/public packages/admin/.next/standalone/packages/admin/
+cp -R packages/admin/.next/static packages/admin/.next/standalone/packages/admin/.next/
+npm install --no-save --package-lock=false --ignore-scripts playwright-core@1.66.1
+node_modules/.bin/playwright-core install chromium --only-shell
+node_modules/.bin/tsx scripts/smoke/test-moonlight-m84-browser.mjs
+```
+
 ## M8.3.1 New API 普通用户授权与合并候选（2026-12-31）
 
 在候选工作树 `/workspace/AI网关开发-worktrees/AI-kettu-m8-3/moonlight` 从 `ec986662` 原位新建 `kettu/m8-3-1`，保留既有未暂存候选并纳入此分支。基线时有 23 个修改和 5 个新增，未清理、覆盖或重置。

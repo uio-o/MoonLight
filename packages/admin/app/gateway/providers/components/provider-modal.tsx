@@ -71,7 +71,7 @@ type ProviderModalProps = {
 	catalogRows: ProviderImportCatalogRow[];
 	catalogLoading: boolean;
 	catalogError: string;
-	initialTab?: "basic" | "endpoints" | "params" | "routes" | "supplier";
+	initialTab?: "basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings";
 	initialAccount?: string;
 	initialResource?: string;
 	editingProvider: GatewayProvider | null;
@@ -645,8 +645,9 @@ export function ProviderModal(props: ProviderModalProps) {
 		: undefined;
 
 	const [activeTab, setActiveTab] = useState<
-		"basic" | "endpoints" | "params" | "routes" | "supplier"
+		"basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings"
 	>("basic");
+	const managingResources = activeTab === "supplier" || activeTab === "mappings";
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const titleId = useId();
 	const tabsId = useId();
@@ -659,12 +660,12 @@ export function ProviderModal(props: ProviderModalProps) {
 		Boolean(editingProvider) && !showApiKey && !apiKeyFocused;
 	const [apiKeyCopied, setApiKeyCopied] = useState(false);
 	const mainTabs: Array<{
-		key: "basic" | "endpoints" | "params" | "routes" | "supplier";
+		key: "basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings";
 		label: string;
 		Icon: typeof InformationCircleIcon;
 	}> = [
 		{ key: "basic", label: t("basicInfo"), Icon: InformationCircleIcon },
-		...(editingProvider ? [{ key: "supplier" as const, label: tSupplier("title"), Icon: KeyIcon }] : []),
+		...(editingProvider ? [{ key: "supplier" as const, label: tSupplier("title"), Icon: KeyIcon }, { key: "mappings" as const, label: tSupplier("mappingTab"), Icon: AdjustmentsHorizontalIcon }] : []),
 		{
 			key: "endpoints",
 			label: t("endpointSettings"),
@@ -851,7 +852,8 @@ export function ProviderModal(props: ProviderModalProps) {
 								role="tab"
 								id={`${tabsId}-${key}`}
 								aria-selected={activeTab === key}
-								aria-controls={`${tabsId}-${key}-panel`}
+								aria-controls={key === "mappings" ? `${tabsId}-supplier-panel` : `${tabsId}-${key}-panel`}
+								disabled={busy}
 								onClick={() => {
 									setActiveTab(key);
 									setShowEndpointsJson(false);
@@ -1321,12 +1323,13 @@ export function ProviderModal(props: ProviderModalProps) {
 						</section>
 
 						{editingProvider && (
-							<section hidden={activeTab !== "supplier"} role="tabpanel"
-								id={`${tabsId}-supplier-panel`} aria-labelledby={`${tabsId}-supplier`}>
+							<section hidden={!managingResources} role="tabpanel"
+								id={`${tabsId}-supplier-panel`} aria-labelledby={`${tabsId}-${activeTab === "mappings" ? "mappings" : "supplier"}`}>
 								<SupplierResources canReadRoutes={canReadRoutes} key={editingProvider.id} siteId={editingProvider.id} endpoints={editingProvider.endpoints}
 									initialAccount={initialAccount}
 									initialResource={initialResource}
-									visible={activeTab === "supplier"} canWrite={canWrite} setBusy={setSupplierBusy} />
+									visible={managingResources} mapping={activeTab === "mappings"}
+									onOpenMapping={() => setActiveTab("mappings")} canWrite={canWrite} setBusy={setSupplierBusy} />
 							</section>
 						)}
 						{editingProvider && canReadRoutes ? (
@@ -1348,7 +1351,7 @@ export function ProviderModal(props: ProviderModalProps) {
 
 				<div className="provider-dialog-footer flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-gray-50 px-5 py-4 sm:px-7">
 					<div className="flex flex-wrap items-center gap-2">
-						{activeTab !== "supplier" && editingProvider && canWrite &&
+						{!managingResources && editingProvider && canWrite &&
 							(deleteDisabledReason ? (
 								<InfoHintPopover
 									label={t("deleteProvider")}
@@ -1373,9 +1376,9 @@ export function ProviderModal(props: ProviderModalProps) {
 							className="rounded-md border border-gray-300 px-4 py-2 text-gray-700 hover:bg-gray-50"
 							disabled={busy}
 						>
-							{tCommon(activeTab === "supplier" ? "close" : "cancel")}
+							{tCommon(managingResources ? "close" : "cancel")}
 						</button>
-						{activeTab !== "supplier" && editingProvider && canWrite && (
+						{!managingResources && editingProvider && canWrite && (
 							<button
 								type="button"
 								onClick={() => onDuplicate(editingProvider)}
@@ -1386,7 +1389,7 @@ export function ProviderModal(props: ProviderModalProps) {
 								{tCommon("duplicate")}
 							</button>
 						)}
-						{activeTab !== "supplier" && canWrite && <button
+						{!managingResources && canWrite && <button
 							type="button"
 							onClick={() => void onSave()}
 							disabled={busy}

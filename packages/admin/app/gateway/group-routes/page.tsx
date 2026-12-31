@@ -11,6 +11,7 @@ import { AdminPageTitle } from "@/components/admin-page-title";
 import { useAdminPageAccess } from "@/lib/admin-page-permissions";
 import {
 	api,
+	availableTargets,
 	blank,
 	detail,
 	matches,
@@ -23,6 +24,7 @@ import {
 	type Receipt,
 } from "./editor";
 import { Topology } from "./topology";
+import { MappingPanel, type MappingContext } from "./mapping-panel";
 import { CurrentVersion } from "./current-version";
 import "./group-routes.css";
 
@@ -37,13 +39,15 @@ type Session = {
 	dirty: boolean;
 	listSearch?: string;
 	listScroll?: number;
+	mapping?: MappingContext;
+	candidateOperations?: NonNullable<Pending["body"]["candidate_operations"]>;
 };
 function start(draft: Draft): Session {
 	return { draft, filter: "", view: "model", dirty: !draft.id };
 }
 function persist(key: string, session: Session | null) {
 	try {
-		if (session?.dirty) sessionStorage.setItem(key, JSON.stringify(session));
+		if (session && (session.dirty || session.mapping)) sessionStorage.setItem(key, JSON.stringify(session));
 		else sessionStorage.removeItem(key);
 	} catch {
 		/* Keep the in-memory draft when browser storage is unavailable. */
@@ -65,6 +69,14 @@ export default function GroupRoutesPage() {
 	const [search, setSearch] = useState("");
 	const [current, setCurrent] = useState<Draft>();
 	const draft = session?.draft;
+	const mapping = session?.mapping;
+	const canMap = access?.permissions.includes("providers.read") && access.permissions.includes("providers.write");
+	const [mappingNotice, setMappingNotice] = useState("");
+	const [mappingRefreshFailed, setMappingRefreshFailed] = useState(false);
+	const mappingBusy = useRef(false);
+	const closeMappingRef = useRef<() => Promise<void>>(async () => {});
+	const mappingFocus = useRef<HTMLElement | null>(null);
+	const mappingReturn = useRef<MappingContext | null>(null);
 	const editing = !!draft && !!catalog && !closed;
 	const page = useRef<HTMLDivElement>(null);
 	const heading = useRef<HTMLHeadingElement>(null);
@@ -78,6 +90,15 @@ export default function GroupRoutesPage() {
 	const workspace = () =>
 		page.current?.closest(".admin-workspace") ?? document.scrollingElement;
 	useLayoutEffect(() => {
+		if (mappingReturn.current !== null && editing && !mapping && !busy) {
+			const card = [...(page.current?.querySelectorAll<HTMLElement>("[data-route-model]") ?? [])].find(item => item.dataset.routeModel === mappingReturn.current?.model);
+			const target = mappingFocus.current?.isConnected ? mappingFocus.current : card ?? heading.current;
+			target?.focus({ preventScroll: true });
+			const container = workspace();
+			if (container) container.scrollTop = mappingReturn.current.scroll;
+			mappingReturn.current = null;
+			return;
+		}
 		if (!restore.current) return;
 		restore.current = false;
 		const previous = editing ? editorFocus.current : listFocus.current;
@@ -92,7 +113,7 @@ export default function GroupRoutesPage() {
 		const scroll = workspace();
 		if (scroll)
 			scroll.scrollTop = editing ? editorScroll.current : listScroll.current;
-	}, [editing]);
+	}, [editing, mapping, busy]);
 	useLayoutEffect(() => {
 		if (current) currentHeading.current?.focus();
 	}, [current]);
@@ -130,7 +151,7 @@ export default function GroupRoutesPage() {
 						listScroll.current = restored.listScroll ?? 0;
 					}
 				} catch {
-					sessionStorage.removeItem(key);
+					/* Session storage may be unavailable. */
 				}
 			})
 			.catch((e) => setError(e.message));
@@ -148,13 +169,71 @@ export default function GroupRoutesPage() {
 		persist(key, state);
 		setSaved(false);
 	}
+	function openMapping(model: string, trigger: HTMLElement, site?: string, resource?: string) {
+		if (!session || locked || !canMap) return;
+		const scroll = workspace()?.scrollTop ?? 0;
+		mappingFocus.current = trigger;
+		setMappingNotice("");
+		setMappingRefreshFailed(false);
+		change({ ...session, mapping: { model, site, resource, scroll } });
+		window.history.pushState({ ...window.history.state, moonlightMapping: key }, "");
+		const container = workspace();
+		if (container) container.scrollTop = 0;
+	}
+	async function refreshAfterMapping(context?: MappingContext) {
+		if (!session || !draft) return;
+		const route = draft.models.find(route => route.gateway_model_id === context?.model);
+		const operation = session.operation ?? "responses";
+		const before = new Set(route && catalog ? availableTargets(draft, route, catalog, operation).map(target => target.resource) : []);
+		setBusy(true);
+		setMappingRefreshFailed(false);
+		try {
+			const [options, latest] = await Promise.all([
+				api<Catalog>("group-route-catalog"), draft.id ? api<Draft>(detail(draft.id)) : null,
+			]);
+			setCatalog(options);
+			if (route) setMappingNotice(t("mappingRefreshed", { count: availableTargets(draft, route, options, operation).filter(target => !before.has(target.resource)).length }));
+			if (latest && latest.policy_version !== draft.policy_version) {
+				change({ ...session, dirty: true, mapping: undefined, versionConflict: true });
+				setCurrent(latest);
+			}
+		} catch { setMappingRefreshFailed(true); }
+		finally { setBusy(false); }
+	}
+	async function closeMapping() {
+		if (!session?.mapping) return;
+		const context = session.mapping;
+		mappingReturn.current = context;
+		change({ ...session, mapping: undefined });
+		await refreshAfterMapping(context);
+	}
+	useLayoutEffect(() => {
+		closeMappingRef.current = closeMapping;
+	});
+	useEffect(() => {
+		if (!mapping || !canMap) return;
+		const back = () => {
+			if (mappingBusy.current) {
+				window.history.pushState({ ...window.history.state, moonlightMapping: key }, "");
+				return;
+			}
+			void closeMappingRef.current();
+		};
+		window.addEventListener("popstate", back);
+		return () => window.removeEventListener("popstate", back);
+	}, [mapping, canMap, key]);
 	function patch(values: Partial<Draft>) {
-		if (session && writable && !session.pending)
-			change({
-				...session,
-				dirty: true,
-				draft: { ...session.draft, ...values },
-			});
+		if (!session || !writable || session.pending) return;
+		const previous = new Map(session.draft.models.map(route => [route.gateway_model_id, new Set(route.targets.map(target => target.resource_id))]));
+		const remembered = new Map(session.candidateOperations?.map(entry => [JSON.stringify([entry.model_id, entry.resource_id]), entry.operation]));
+		const operation = session.operation ?? "responses";
+		const candidateOperations = values.models?.flatMap(route => route.targets.flatMap(target => {
+			const model_id = route.gateway_model_id;
+			const resource_id = target.resource_id;
+			const addedFor = remembered.get(JSON.stringify([model_id, resource_id])) ?? (previous.get(model_id)?.has(resource_id) ? undefined : operation);
+			return addedFor ? [{ model_id, resource_id, operation: addedFor }] : [];
+		})) ?? session.candidateOperations;
+		change({ ...session, candidateOperations, dirty: true, draft: { ...session.draft, ...values } });
 	}
 	async function open(id?: string, trigger?: HTMLElement) {
 		if (session?.pending) {
@@ -186,7 +265,7 @@ export default function GroupRoutesPage() {
 		setError("");
 		setSaved(false);
 		let pending = session.pending ?? {
-			body: payload(draft, crypto.randomUUID()),
+			body: { ...payload(draft, crypto.randomUUID()), candidate_operations: session.candidateOperations },
 		};
 		change({ ...session, dirty: true, pending });
 		try {
@@ -202,7 +281,7 @@ export default function GroupRoutesPage() {
 			const actual = await api<Draft>(detail(pending.receipt!.id));
 			if (!matches(actual, pending)) throw new Error(t("mismatch"));
 			await refresh();
-			change({ ...session, draft: actual, pending: undefined, dirty: false });
+			change({ ...session, draft: actual, pending: undefined, candidateOperations: undefined, dirty: false });
 			setSaved(true);
 		} catch (e) {
 			if (!pending.receipt && e instanceof RequestError) {
@@ -250,7 +329,7 @@ export default function GroupRoutesPage() {
 	const locked = !writable || busy || !!session?.pending;
 	return (
 		<div className="ml-page" ref={page}>
-			<header className="ml-title">
+			<header className="ml-title" hidden={!!mapping && !!canMap}>
 				<AdminPageTitle>{t("title")}</AdminPageTitle>
 				<div className="ml-actions">
 					<button
@@ -327,9 +406,15 @@ export default function GroupRoutesPage() {
 					{!groups.length && <p>{catalog ? t("noGroups") : t("loading")}</p>}
 				</section>
 			}
+			{mapping && canMap && <MappingPanel context={mapping}
+				modelName={catalog?.models.find(model => model.id === mapping.model)?.name ?? mapping.model}
+				onBusy={value => { mappingBusy.current = value; }} close={() => {
+					if (window.history.state?.moonlightMapping === key) window.history.back();
+					else void closeMapping();
+				}} />}
 			{session && draft && catalog && (
 				<form
-					hidden={!editing}
+					hidden={!editing || (!!mapping && !!canMap)}
 					onFocusCapture={(e) => {
 						const target = e.target as HTMLElement;
 						if (
@@ -459,6 +544,9 @@ export default function GroupRoutesPage() {
 							}}
 						/>
 					)}
+					{mappingNotice && <p role="status">{mappingNotice}</p>}
+					{mappingRefreshFailed && <div role="alert" className="ml-error">{t("mappingRefreshFailed")} <button type="button" disabled={busy}
+						onClick={() => void refreshAfterMapping()}>{t("refresh")}</button></div>}
 					<Topology
 						group={draft}
 						catalog={catalog}
@@ -473,6 +561,7 @@ export default function GroupRoutesPage() {
 						setOperation={(operation) => change({ ...session, operation })}
 						setView={(view) => change({ ...session, view })}
 						setFilter={(filter) => change({ ...session, filter })}
+						onMap={canMap ? openMapping : undefined}
 						update={(models) => patch({ models })}
 					/>
 					<footer className="ml-savebar">

@@ -222,10 +222,10 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 			'upstream.invalid_request': { enabled: true, priority: 'P3' },
 		} })) : readConfig(name));
 	const path = '/admin/moonlight/sites/' + site;
-	function request(method: string, suffix: string, body?: object, permission: AdminPermission = method === 'GET' ? 'providers.read' : 'providers.write') {
+	function request(method: string, suffix: string, body?: object, permission: AdminPermission = method === 'GET' ? 'providers.read' : 'providers.write', extra: AdminPermission[] = ['routes.read']) {
 		return admin.request(suffix.startsWith('/admin/') ? suffix : path + suffix, {
 			method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-		}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: [permission] } });
+		}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: [permission, ...extra] } });
 	}
 	async function expectConflict(response: Response, code: string) {
 		assert.equal(response.status, 409);
@@ -534,6 +534,65 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	const referencedMappingSnapshot = await request('GET', '/resources/' + first + '/mappings');
 	const referencedMappingData = await referencedMappingSnapshot.json() as { data: { mappings: { groups: { id: string }[] }[] } };
 	assert.equal(referencedMappingData.data.mappings[0]?.groups.length, 2);
+	const restricted = await (await request('GET', '/resources/' + first + '/mappings', undefined, 'providers.read', [])).json() as typeof referencedMappingData;
+	assert.equal(restricted.data.mappings[0]?.groups, null);
+	const mappingPath = '/resources/' + first + '/mappings';
+	const capabilityInput = { gateway_model_id: site, upstream_model_name: 'm84-capabilities', upstream_protocol: 'openai', enabled: true, confirm_new: true };
+	assert.equal((await request('POST', mappingPath, { ...capabilityInput,
+		capabilities: { endpoints: [{ protocol: 'anthropic', operation: 'responses' }] } })).status, 400);
+	const capabilities = { endpoints: [{ protocol: 'openai', operation: 'chat' }, { protocol: 'openai', operation: 'responses' }] };
+	const duplicate = await Promise.all([request('POST', mappingPath, { ...capabilityInput, capabilities }), request('POST', mappingPath, { ...capabilityInput, capabilities })]);
+	assert.deepEqual(duplicate.map(response => response.status).sort(), [201, 409]);
+	const capabilityResource = await (await request('GET', mappingPath)).json() as { data: { mappings: { id: string; version: string; impact: string; upstream_model_name: string; endpoints: { protocol: string; operation: string; usable: boolean }[] }[] } };
+	const capabilityMapping = capabilityResource.data.mappings.find(mapping => mapping.upstream_model_name === capabilityInput.upstream_model_name)!;
+	assert.deepEqual(capabilityMapping.endpoints.map(endpoint => endpoint.operation), ['chat', 'responses']);
+	const statusPath = mappingPath + '/' + capabilityMapping.id;
+	await expectConflict(await request('PATCH', statusPath, { enabled: false, version: capabilityMapping.version, impact: 'stale' }), 'SUPPLIER_VERSION_CONFLICT');
+	const disabled = await request('PATCH', statusPath, { enabled: false, version: capabilityMapping.version, impact: capabilityMapping.impact });
+	assert.equal(disabled.status, 200);
+	const disabledVersion = (await disabled.json() as { data: { version: string } }).data.version;
+	await expectConflict(await request('PATCH', statusPath, { enabled: true, version: capabilityMapping.version }), 'SUPPLIER_VERSION_CONFLICT');
+	const enabled = await request('PATCH', statusPath, { enabled: true, version: disabledVersion });
+	assert.equal(enabled.status, 200);
+	const enabledMapping = (await enabled.json() as { data: { id: string; version: string } }).data;
+	assert.equal(enabledMapping.id, capabilityMapping.id);
+	const revised = { endpoints: [{ protocol: 'openai', operation: 'responses' }] };
+	await expectConflict(await request('PATCH', statusPath, {
+		enabled: true, version: disabledVersion, impact: capabilityMapping.impact, capabilities: revised,
+	}), 'SUPPLIER_VERSION_CONFLICT');
+	await expectConflict(await request('PATCH', statusPath, {
+		enabled: true, version: enabledMapping.version, impact: 'stale', capabilities: revised,
+	}), 'SUPPLIER_VERSION_CONFLICT');
+	const unchanged = await (await request('GET', mappingPath)).json() as typeof capabilityResource;
+	const unchangedMapping = unchanged.data.mappings.find(mapping => mapping.id === capabilityMapping.id)!;
+	assert.deepEqual(unchangedMapping.endpoints.map(endpoint => endpoint.operation), ['chat', 'responses']);
+	assert.equal(unchangedMapping.version, enabledMapping.version);
+	const updated = await request('PATCH', statusPath, {
+		enabled: true, version: enabledMapping.version, impact: unchangedMapping.impact, capabilities: revised,
+	});
+	assert.equal(updated.status, 200);
+	const savedCapabilities = (await updated.json() as { data: { id: string; version: string; capabilities: unknown } }).data;
+	assert.equal(savedCapabilities.id, capabilityMapping.id);
+	assert.notEqual(savedCapabilities.version, enabledMapping.version);
+	assert.deepEqual(savedCapabilities.capabilities, revised);
+	const refreshed = await (await request('GET', mappingPath)).json() as typeof capabilityResource;
+	assert.deepEqual(refreshed.data.mappings.find(mapping => mapping.id === capabilityMapping.id)?.endpoints
+		.map(({ protocol, operation }) => ({ protocol, operation })), revised.endpoints);
+	await sql`DELETE FROM octafuse_gateway.moonlight_resource_model_mappings WHERE id = ${capabilityMapping.id}`;
+	const withoutCredential = crypto.randomUUID();
+	await sql`INSERT INTO octafuse_gateway.moonlight_resources(id,supplier_account_id,external_id,name)
+		VALUES(${withoutCredential},${account},${withoutCredential},'Missing credential')`;
+	const missingPath = '/resources/' + withoutCredential + '/mappings';
+	await write('POST', missingPath, { gateway_model_id: site, upstream_model_name: 'm84-missing-credential', upstream_protocol: 'openai', enabled: true });
+	const missing = await (await request('GET', missingPath)).json() as typeof capabilityResource;
+	const catalogResponse = await request('GET', '/admin/moonlight/group-route-catalog', undefined, 'routes.read');
+	assert.equal(catalogResponse.status, 200);
+	const routing = await catalogResponse.json() as { data: { mappings: { resource_id: string; available: boolean; endpoints: { usable: boolean }[] }[] } };
+	const unroutable = routing.data.mappings.find(mapping => mapping.resource_id === withoutCredential)!;
+	assert.equal(unroutable.available, false);
+	assert.equal(unroutable.endpoints[0].usable, false);
+	assert.equal(missing.data.mappings[0].endpoints[0].usable, false);
+	await sql`DELETE FROM octafuse_gateway.moonlight_resources WHERE id = ${withoutCredential}`;
 	const sharedModelMapping = await request('POST', '/resources/' + second + '/mappings', {
 		gateway_model_id: site, upstream_model_name: 'mapped-chat-secondary-key', upstream_protocol: 'openai', enabled: true,
 	});

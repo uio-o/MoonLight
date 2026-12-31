@@ -1,9 +1,9 @@
 'use client';
 
 import '../../providers-workspace.css';
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import { ArrowLeftIcon, KeyIcon } from '@heroicons/react/24/outline';
 import { AdminPageTitle } from '@/components/admin-page-title';
@@ -14,8 +14,18 @@ import { SupplierResources } from '../../components/supplier-resources';
 type Provider = { id: string; name: string; endpoints?: string | null };
 
 export default function ProviderKeysPage() {
+	const common = useTranslations('common');
+	return (
+		<Suspense fallback={<div role="status" className="p-4 text-sm text-gray-600">{common('loading')}</div>}>
+			<ProviderKeysContent />
+		</Suspense>
+	);
+}
+
+function ProviderKeysContent() {
 	const params = useParams<{ id: string }>();
 	const id = params.id;
+	const resource = useSearchParams().get('resource') ?? undefined;
 	const t = useTranslations('providers.supplier');
 	const common = useTranslations('common');
 	const canWrite = useAdminPagePermissions().includes('providers.write');
@@ -23,6 +33,7 @@ export default function ProviderKeysPage() {
 	const [error, setError] = useState('');
 	const [attempt, setAttempt] = useState(0);
 	const [busy, setBusy] = useState(false);
+	const [mapping, setMapping] = useState(false);
 
 	useEffect(() => {
 		let active = true;
@@ -79,8 +90,15 @@ export default function ProviderKeysPage() {
 					</div>
 				) : provider ? (
 					<section className="min-w-0 rounded-2xl border border-gray-200 bg-white p-3 shadow-sm sm:p-5" aria-label={t('keyManagerTitle')}>
+						<div className="mb-4 flex flex-wrap gap-2">
+							{[false, true].map(mode => <button key={String(mode)} type="button" aria-pressed={mapping === mode} disabled={busy}
+								className="rounded border px-3 py-2 text-sm aria-pressed:bg-slate-100" onClick={() => setMapping(mode)}>{t(mode ? 'mappingTab' : 'title')}</button>)}
+						</div>
 						<SupplierResources
-							key={provider.id}
+							mapping={mapping}
+							onOpenMapping={() => setMapping(true)}
+							key={provider.id + ':' + (resource ?? '')}
+							initialResource={resource}
 							siteId={provider.id}
 							endpoints={provider.endpoints}
 							visible

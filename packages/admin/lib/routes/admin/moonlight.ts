@@ -9,7 +9,7 @@ import { hasAdminPermission } from '@/lib/admin-principal';
 import { previewDiscovery, readDiscovery, syncDiscovery, updateDiscovery, verifyDiscovery } from '@/lib/services/admin/discovery-service';
 import { discoverResource } from '@/lib/services/admin/key-discovery';
 import { discoveryGroups } from '@/lib/services/admin/discovery-groups';
-import { disableSupplierMapping, listSupplierMappings, saveSupplierMapping } from '@/lib/services/admin/supplier-mappings';
+import { setSupplierMappingStatus, listSupplierMappings, saveSupplierMapping } from '@/lib/services/admin/supplier-mappings';
 import { jsonErr } from './error-response';
 import { validateMoonlightGatewayGroupInput } from '@octafuse/core';
 import type { AdminEnv } from '@/lib/admin-env';
@@ -141,7 +141,7 @@ adminMoonlightRoutes.get('/sites/:site/resources/:resource/mappings', async c =>
 	const client = c.get('repositories').client;
 	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
 	try {
-		return c.json({ success: true, data: await listSupplierMappings(client, c.req.param('site'), c.req.param('resource')) });
+		return c.json({ success: true, data: await listSupplierMappings(client, c.req.param('site'), c.req.param('resource'), hasAdminPermission(c.get('principal'), 'routes.read')) });
 	} catch (error) { return supplierError(c, error); }
 });
 adminMoonlightRoutes.post('/sites/:site/resources/:resource/mappings', async c => {
@@ -157,8 +157,12 @@ adminMoonlightRoutes.patch('/sites/:site/resources/:resource/mappings/:id', asyn
 	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
 	try {
 		const body = await c.req.json().catch(() => null);
-		if (!body || typeof body !== 'object' || (body as { enabled?: unknown }).enabled !== false) return jsonErr(c, 400, 'Only disabling a mapping is supported');
-		return c.json({ success: true, data: await disableSupplierMapping(client, c.req.param('site'), c.get('principal').id, c.req.param('resource'), c.req.param('id')) });
+		if (!body || typeof body !== 'object' || typeof body.enabled !== 'boolean' ||
+			Object.keys(body).some(key => !['enabled', 'version', 'impact', 'capabilities'].includes(key)) ||
+			(body.version !== undefined && typeof body.version !== 'string') ||
+			(body.impact !== undefined && typeof body.impact !== 'string')) return jsonErr(c, 400, 'Invalid mapping status');
+		return c.json({ success: true, data: await setSupplierMappingStatus(client, c.req.param('site'), c.get('principal').id,
+			c.req.param('resource'), c.req.param('id'), body, hasAdminPermission(c.get('principal'), 'routes.read')) });
 	} catch (error) { return supplierError(c, error); }
 });
 

@@ -1,4 +1,5 @@
 import { MOONLIGHT_TIER_STRATEGIES, validateMoonlightGatewayGroupInput, type MoonlightTierStrategy } from "@octafuse/core/moonlight-routing";
+import { mappingOperations } from "@/lib/moonlight-mapping-operations";
 import { badRequest } from "./errors";
 
 export type TierStrategy = MoonlightTierStrategy;
@@ -22,6 +23,7 @@ export interface ModelRoute {
 
 export interface GroupRouteSave {
 	request_id: string;
+	candidate_operations?: { model_id: string; resource_id: string; operation: string }[];
 	policy_version: number | null;
 	name: string;
 	description: string | null;
@@ -142,8 +144,9 @@ export function parseGroupRouteSave(
 	input: unknown,
 	editing: boolean
 ): GroupRouteSave {
-	const { request_id, policy_version, models, ...settings } = object(input, [
+	const { request_id, policy_version, models, candidate_operations, ...settings } = object(input, [
 		"request_id",
+		"candidate_operations",
 		"policy_version",
 		"models",
 		"billing_mode",
@@ -190,10 +193,23 @@ export function parseGroupRouteSave(
 		throw badRequest("Version is only available for existing groups");
 	const seen = new Set<string>();
 	const routes = models.map((model) => parseModelRoute(model, seen));
+	const pairs = new Set(routes.flatMap(route => route.targets.map(target => JSON.stringify([route.gateway_model_id, target.resource_id]))));
+	let operations: GroupRouteSave["candidate_operations"];
+	if (candidate_operations !== undefined) {
+		if (!Array.isArray(candidate_operations) || candidate_operations.length > 5000) throw badRequest("Invalid candidate operations");
+		operations = candidate_operations.map(entry => {
+			const { model_id, resource_id, operation } = object(entry, ["model_id", "resource_id", "operation"]);
+			if (typeof model_id !== "string" || typeof resource_id !== "string" || typeof operation !== "string" ||
+				!Object.values(mappingOperations).flat().some(item => item === operation) ||
+				!pairs.delete(JSON.stringify([model_id, resource_id]))) throw badRequest("Invalid candidate operation");
+			return { model_id, resource_id, operation };
+		});
+	}
 	if (routes.reduce((total, model) => total + model.targets.length, 0) > 5000)
 		throw badRequest("Too many resource targets");
 	return {
 		request_id: request_id.toLowerCase(),
+		candidate_operations: operations,
 		policy_version: editing
 			? integer(policy_version, 1, 2147483647, "policy version")
 			: null,
