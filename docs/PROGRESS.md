@@ -4,6 +4,116 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## M8.3.1 New API 普通用户授权与合并候选（2026-12-31）
+
+在候选工作树 `/workspace/AI网关开发-worktrees/AI-kettu-m8-3/moonlight` 从 `ec986662` 原位新建 `kettu/m8-3-1`，保留既有未暂存候选并纳入此分支。基线时有 23 个修改和 5 个新增，未清理、覆盖或重置。
+
+### 实现
+
+- New API 默认保留仅调用 Key 路径。折叠的全账号同步入口明确说明目标版本未发现受支持的第三方委托授权码流程，提供通往已配置站点 `/sign-in`、`/profile`、`/security` 的不带凭据外链和按顺序操作指引。目标地址不明确时要求先展开高级配置，避免跳回 MoonLight。
+- 仅接受 rc.53 格式的 `nap_` 加 43 位字母数字 PAT。指导只选 `profile:read` 与 `api_key:read`，不读取令牌明文清单或调用密钥揭示接口。上游安全验证和一次性复制明确属于人工操作。输入 PAT 后先经有 `providers.write` 权限的服务端只读 `/api/user/self`，回传白名单 `id` 和可选、受字符集限制的 `username`，不保留核验令牌、不写审计；确认“上游身份 → 本地账号”后才提交全账号同步。取消清除临时 PAT 并滚动到当前调用 Key 区域。
+- rc.53 不要求 `New-Api-User`。修正旧候选的默认必填用户 ID 及始终发送头行为。身份 `user_id` 参与服务端读取本人和同步前后主体确认。只有用户在上游兼容步骤显式填写 ID 时才附带独立的 `compat_user_id` 请求头。错误、身份冲突、管理地址改变和授权失效均不发布快照，成功回读保留原有别名、映射与手动配置。没有查询凭据时显示未知和最近成功时间。
+- 初次核验与重新授权支持高级配置中的地址覆盖及兼容用户 ID。站点地址变化清除待提交的令牌和验证结果，取消或编辑字段时丢弃在途的核验响应。兼容用户 ID 随原有授权加密保存，既有账号可直接同步。沿用 M8.3 0053 的 PostgreSQL 授权和快照，以及 Sub2API M8.3 的普通用户令牌与刷新路径。
+
+### 实测
+
+- Node.js 24.24.0 与临时 PostgreSQL 空库上，M8.3 四文件回归 `account-access`、`discovery`、`sub2api`、`supplier` 共 26/26 通过，零跳过。新增 New API 用例验证 PAT 格式拒绝、无 ID 默认验证、兼容头要求 ID、主体冲突、停用账号、响应脱敏、预检不写入快照或审计，以及用户 ID 兼容路径。测试 PAT 全部为合成值。
+- `npm run typecheck:admin`、New API 授权及发现相关 TS/TSX/脚本定向 ESLint、`npm run build:docker -w @octafuse/admin` 通过。迁移 `0053` 已在隔离数据库验证。`npm run test:docs` 中普通链接和发布说明两项通过，目录生成用例因本工作树范围内缺少独立 `octafuse-website` 模板而失败，未读取其他工作树的目录替代。
+- Kettu 浏览器以临时管理员和合成 New API 供应商打开英文供应商页，HTTP 200。桌面及 320px 检查仅 Key 默认入口、可选同步引导、三个外链的 `/panel` 子路径及 `noopener noreferrer`、PAT 空值时验证禁用、高级配置单一地址输入，以及退回 Key 区域时收起引导并恢复焦点。320px 账号面板的内容宽度与可视宽度均为 254px。浏览器预览只开放读取，验证与持久化由隔离联测覆盖，含已保存兼容 ID 的再次同步。
+- Playwright 脚本覆盖四语入口和中文 390px 核验与同步，仍待完整执行。Chromium 可以打开最小测试页，但导航到管理台时渲染进程崩溃。浏览器内的授权提交、其他三语布局、放大、完整键盘路径与真实站点人工授权仍待实测。真实上游与商业账号继续留 M8.7。
+
+### 独立复核返修
+
+- 用实际账号发现组件和模拟 HTTP 响应复现四语有效期提示缺失，以及核验收到 409 后账号版本刷新使授权面板收起。修复前，本轮五个新增组件用例全部失败。修复后，四语均提示在上游设置有限的令牌有效期及过期后重新授权。同一账号和站点的版本刷新保留已展开的面板及当前输入，显示冲突提示并要求再次核验。确认同步要求核验结果属于当前版本。
+- 两个供应商组件测试文件共 11 项通过，包括刷新后的版本重试、旧版本未确认、冲突提示和四语文案。管理端单测 1135 项通过，30 项按环境条件跳过。独立 PostgreSQL 空库应用 53 项迁移，四个联测文件 26 项全部通过，零跳过。类型检查、定向 ESLint、管理端构建和差异检查通过。
+- Kettu 使用临时管理员和合成供应商打开英文授权引导，桌面及 320px 均显示权限与有效期提示。320px 账号面板可视宽度和内容宽度均为 254px。409 后的重试由组件回归覆盖。
+
+### 后续待办
+
+- Sub2API 后续回归维持其正式普通用户登录令牌流程，复核仅 Key 读取、账号同步主体确认、访问令牌失效后租约内只刷新一次、异主体拒绝及暂存重试。补测权限不足、分页缺失、超时、套餐/余额分区和最近成功快照，并检查旧账号、映射与别名保留。确认未出现 New API PAT 指引或 `New-Api-User` 兼容请求头。保持真实站点授权人工验收在 M8.7。
+
+### 管理端与数据库验收返修（第 3 轮）
+
+- `npm run test:db-scripts` 复现保留表排序失败。发现 `moonlight_upstream_groups.discovery_group_id → moonlight_discovery_items` 与 `moonlight_discovery_items.resource_id → moonlight_resources → moonlight_upstream_groups` 形成循环外键。0053 改为发现组项的 `local_group_id` 引用上游组，保留发现项至资源的历史关联。以复合归属外键和组类检查约束阻止账号交叉关联及非组发现项绑定。同步写入锁定发现项，读列表从发现项解析本地组。新增注册表断言、重复绑定和删除本地组回归。
+- 0052 升级夹具保留已授权与仅 Key 账号、旧快照、两个带别名的 Key 和资源模型映射。0053 一次升级后账户地址与历史绑定保留，仅 Key 账号保持未绑定，映射与快照不变。重复迁移为 0 执行、53 跳过。错误账号归属被外键拒绝，Key 发现项绑定组关联被约束拒绝，删除本地组清除反向关联且保留 Key 绑定。数据库注册脚本测试 48/48 通过。
+- `ws` 更新至 8.23.4，`glob` 提升至 15.0.20，消除生产锁定树中两项通告。`node scripts/ci/audit-prod.mjs` 与 `npm ls glob ws --omit=dev` 通过。
+- 修复三个测试 teardown 的依赖清理顺序，删除供应商前先删除合成资源与账号，保留生产 0052 外键限制。CI 聚合 `npm run test:unit` 带 PostgreSQL 执行通过，数据库脚本 48/48、管理端 1168/1168、代理 875/875、Core 714/714、工具引擎 17/17，零失败与零跳过。全包类型检查、Admin lint（0 错误，5 条既有警告）、Core 与 Proxy 构建、代理 bundle 校验、Admin standalone 构建、文档 4/4 和差异检查通过。
+- 改动后运行 Playwright New API 授权脚本在打开合成站点列表时超时。先前独立复核记录的完整 Playwright 流程来自此返修之前，未作为本轮验收。当前 Bot 会话未再独立验证 Kettu browser 可用性。本轮未部署、发版或推送。
+
+### PR #16 目录文档返修（第 4 轮）
+
+[CI 的 `typecheck-admin` 作业](https://github.com/uio-o/MoonLight/actions/runs/52947767440/job/163929523796) 检出官网目录 `6a71568765a3` 后，`test:docs` 因图片模型参考页过期而失败。将 `OCTAFUSE_WEBSITE_ROOT` 指向同一版本的临时目录，先用 `npm run docs:image-models -- --check` 复现，再运行 `npm run docs:image-models`。生成块仅补入 `qwen-image-3.5` 概览及 1k、2k、参考图三条价格记录。
+
+Node.js 24.24.0 与隔离 PostgreSQL 16.16 下，空库迁移 53 项，目录生成检查及文档测试 4/4 通过。`npm run test:unit` 共 2,852 项通过，零失败、零跳过。生产依赖审计、全仓类型检查、Admin lint（0 错误，5 条既有警告）、Core 和 Proxy 构建、Proxy bundle 校验、Admin standalone 构建及 `git diff --check` 均通过。本轮范围为目录文档同步及构建回归，浏览器交互验证沿用上一轮独立验收记录。返修交独立复核，远端 CI 需在追加提交后的 PR head 上重跑。
+
+## M8.3 账号接入候选自测（2026-12-30）
+
+基线 `ec986662`，隔离工作树 `/workspace/AI网关开发-worktrees/AI-kettu-m8-3/moonlight`。供应商 → 账号与分组（Accounts & groups）支持手动、New API 和 Sub2API。按账号添加独立调用资源或在组内添加 Key。组内可手填协议、模型和最多八位小数的倍率。该倍率用于分组资料，费用继续取资源成本倍率。映射编辑器可选候选或自由输入。手动组及已关联发现组统一进入未启用列表。
+
+### 接口依据与边界
+
+- 仅 Key 从已保存的 OpenAI 兼容端点读取 `/v1/models`。有自定义能力路径、地址不明确或接口不可用时可手动补齐。New API 以 `/api/usage/token/` 的 `total_available` 读取 Key 剩余原始额度，响应成功标记为 `code: true`。Sub2API 读取 `/v1/usage` 的 `quota.remaining` 和单位。账号余额由本人资料提供，缺失显示未知。[New API 令牌控制器](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.53/controller/token.go) · [Sub2API 用量接口](https://github.com/Wei-Shaw/sub2api/blob/v0.2.32/backend/internal/handler/gateway_handler.go)
+- 全账号同步（Full account sync）展开时读取公开版本。管理地址默认取单一站点端点或已保存地址，修改须重新提交授权并通过主体校验。New API v1.0.0-rc.53 使用 `New-Api-User` 和个人令牌，权限为 `profile:read`、`api_key:read`，期限由上游设置。上游余额依据 `/api/status` 的单位和换算基准展示。[权限路由](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.53/middleware/access_token_routes.go) · [令牌管理](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.53/controller/access_token.go)
+- Sub2API v0.2.32 采用已有普通用户访问令牌和可选刷新令牌。v0.2.33 仅参考前序查证。默认访问期约 24 小时、刷新期约 30 天，实际以站点设置为准。访问失效时在账号租约内向 `/api/v1/auth/refresh` 请求一次轮换。失效或撤权后在原账号重新授权。订阅只展示 `/api/v1/subscriptions/summary` 返回的周期与到期时间，缺少用量或限额时显示未知。Key 的 `quota=0` 表示不限额。[用户路由](https://github.com/Wei-Shaw/sub2api/blob/v0.2.32/backend/internal/server/routes/user.go) · [刷新](https://github.com/Wei-Shaw/sub2api/blob/v0.2.32/backend/internal/handler/auth_handler.go) · [订阅](https://github.com/Wei-Shaw/sub2api/blob/v0.2.32/backend/internal/handler/subscription_handler.go) · [个人 PAT 提案](https://github.com/Wei-Shaw/sub2api/issues/7655)
+- 新写入的同步授权按账号及管理地址使用 AES-GCM 加密，优先使用独立的 `MOONLIGHT_DISCOVERY_SECRET`，缺省使用控制台密码派生。旧授权下次同步成功后转为密文。更换派生密钥后需要重新授权。调用凭据沿用现有资源存储。回退时使用升级前应用和同一时间点的隔离库备份，旧应用无法识别新密文。
+
+### 定向复验
+
+使用 Node.js 24.24.0、独立 PostgreSQL 16.16、回环 HTTP 模拟上游。空库 `npm run db:migrate:pg` 执行 53 项，复跑跳过 53 项。先运行 `npm run build -w @octafuse/core`，设置 `MOONLIGHT_TEST_DATABASE_URL` 指向已迁移的专用库，在 `packages/admin` 使用 Bash 运行 `node --import tsx --test lib/routes/admin/{account-access,discovery,sub2api,supplier}.integration.test.ts`。共 10 项通过。两平台均覆盖仅 Key、授权成功、授权失效、接口不支持和超时。另核对手动模型、零倍率、零限额、失败快照、别名与映射、重试回执、并发刷新、旧授权升级、密钥变更后重新授权及响应和审计脱敏。[专项联测](../packages/admin/lib/routes/admin/account-access.integration.test.ts)
+
+管理端 `npm run typecheck:admin`、`npm run build:docker -w @octafuse/admin` 和定向 ESLint 通过。将 `.next/static` 和 `public` 复制到 standalone 管理包对应目录，设置独立管理员、回环监听及专用数据库，运行 `node packages/admin/node-server.mjs`。Kettu 桌面离线，改用 Playwright Chromium 158，独立管理员经 `/api/auth/login` 登录。1366 宽 New API、390 宽 Sub2API，开启减少动态效果，21 个手动组显示两页，搜索后变为一页。弹窗自动获取焦点，Tab 后 Esc 可关闭。手动新增组、零倍率、模型、Key、读取限额、同步、失效后聚焦重新授权均通过。弹窗可视与内容宽度分别为 1024/1024、366/366，账号面板为 846/846、332/332。浏览器目录服务指向回环空端口，模板导入未在本轮页面复验。文档测试使用官网目录 `c65a788`。真实站点、付费调用及商业授权人工验收留 M8.7。
+
+清理核对时，独立集群的 `pg_ctl status` 返回 `no server running`。回环地址上的管理端口 `18483`、目录测试端口 `18484` 和 PostgreSQL 端口 `56483` 均已通过重新绑定检查。独立浏览器在用例结束时关闭，回环夹具随各用例释放。复跑文档检查须将 `OCTAFUSE_WEBSITE_ROOT` 指向含 `catalog/` 的官网目录。
+
+### M8.3 首轮审查返修（2026-12-30）
+
+在同一候选中增加 7 项回归。修复前有 5 项失败，分别为继承 Key 变更、端点变更、请求途中换 Key、刷新后用户与原主体不同、刷新后读取本人资料超时。同源超时保留结果和读取清单超时后可重试两项在修复前已通过。
+
+- 资源发现用资源、账号、平台、端点提供方、端点配置与实际调用凭据的摘要标识来源。读取和失败回退都校验来源。并发探测按资源串行，发布时锁定相关行并重新读取，来源变化返回冲突。来源摘要仅留在库内。缺少来源的旧快照需要重新读取。
+- Sub2API 已保存授权的轮换结果暂存在加密字段 `pending_rotation`。主体、账号版本和同步租约核对通过后，与成功快照一同启用。异主体结果丢弃，提示重新授权。本人资料或清单超时后可复用暂存凭据，重试仍需校验主体。两种超时均验证并发重试与回执重放，刷新接口累计调用一次。
+
+本地候选迁移 `0053_moonlight_account_access.sql` 在返修中增加暂存字段。复验请用空库或从 0052 升级。Node.js 24.24.0、PostgreSQL 16.16 和回环模拟环境下，空库迁移执行 53 项，复跑跳过 53 项。沿用上方四个联测文件，17 项全通过，零跳过。管理端类型检查和 6 个相关文件的 ESLint 通过。本轮为后端与联测返修，浏览器记录见首轮。独立 PostgreSQL 已关闭，回环端口 `56485` 重新绑定成功。
+
+### M8.3 第二轮审查返修（2026-12-30）
+
+沿用上方同一工作树及基线。文档查证以 New API v1.0.0-rc.53 和 Sub2API v0.2.32 为准。Sub2API 的 `/v1/usage` 在 `quota_limited` 下读取明确给出的 USD `quota.remaining`。在 `unrestricted` 下，`balance` 归账号，附带订阅的 `remaining` 归套餐，单 Key 限额保持未知。全账号同步中 `/api/v1/keys` 的 `quota=0` 和 New API 的 `unlimited_quota=true` 才分别表示不限额。[Sub2API 用量响应源码](https://github.com/Wei-Shaw/sub2api/blob/v0.2.32/backend/internal/handler/gateway_handler.go#L2118)
+
+Node 24.24.0、隔离 PostgreSQL 16.16、空库迁移 53 项。将 `MOONLIGHT_TEST_DATABASE_URL` 指向该临时库，在 `packages/admin` 执行 `node --import tsx --test lib/routes/admin/{account-access,discovery,sub2api,supplier}.integration.test.ts`。回环模拟共 22 项通过，零跳过。
+
+- `account-access.integration.test.ts` 共 14 项。两平台验证独立调用凭据必填、指纹、映射、同请求并发与重放各只读一次模型和额度，响应和审计脱敏。继承 Key 或端点更换后旧回执返回 409，失败清单与额度只继承同源成功值和时间，换源后恢复分别读到 9 和 17。在途换源阻止发布。来源摘要已更新版本，旧来源快照需重新读取。
+- Sub2API 轮换用例覆盖异主体、清单超时、资料超时、临时 401、503、断网、账号禁用及刷新被拒。失败保留原授权，临时失败保留加密暂存，明确撤销或主体不符由租约内的完成事务清理。并发重试、重新授权和回执重放后核对激活凭据、暂存清空及刷新次数。订阅汇总 503、缺清单或既有周期缺用量时保留成功快照。
+- `sub2api.integration.test.ts` 和 `discovery.integration.test.ts` 各 1 项，`supplier.integration.test.ts` 6 项。手工组从无 Key 到多 Key、绑定、忽略、恢复、停用和删除均回读状态，按本地别名、账号及状态筛选后核对未启用数。绑定后合并同一上游组与本地引用，忽略标记随绑定转移。覆盖原有路由引用和迁移边界。
+
+管理端 `npm run typecheck:admin`、`npm run build:docker -w @octafuse/admin`、13 个相关 TS/TSX 文件的 ESLint 和脚本单独 `eslint --no-ignore` 通过。Kettu 打开本地供应商页返回 200。Playwright Chromium 158 使用临时管理员经登录接口验证 Sub2API 回环夹具。英文及日文宽 1366、韩文及中文宽 390，减少动态效果。四语核对独立账号凭据提示、空值禁用、零值、不限额、失权和保留时间，中文完成创建及指纹回读、钱包和套餐分区、未知限额、首次缺用量与到期字段条件显示。账号面板无横向溢出。
+
+复跑浏览器时先按上方方法准备 standalone 静态文件和一次性测试库。将 `NODE_PATH` 指向包含 `playwright-core` 的依赖目录，`CHROMIUM_PATH` 指向可运行的 Chromium，在仓库根执行 `node --import tsx packages/admin/scripts/verify-account-access.mjs`。脚本自启回环服务，在测试库创建临时账号与供应商，结束后随临时库清理。本轮未复跑模板导入及 New API 浏览器流程。真实授权和商业上游人工验收留 M8.7。
+
+浏览器、回环夹具和管理端均已关闭。独立集群 `pg_ctl status` 返回 `no server running`，18486、18487、56486 回环端口重绑成功。回退可在单独的空测试库上使用基线 `ec986662` 复测，保留本地候选供复审。
+
+### M8.3 第三轮审查返修（2026-12-30）
+
+第四轮实现沿用上述候选与基线。修复前回环联测复现显式换证后资料超时、跨地址清单超时、临时 503 丢失轮换候选，订阅缺限额仍发布，以及钱包响应缺主体。普通并发测试首次未触发竞态，改用 PostgreSQL 行锁阻塞远端组后，旧绑定路径绕过锁的断言失败。
+
+- `discovery-credentials.ts` 和 `discovery-service.ts` 在租约内暂存每次轮换的令牌。跨地址时将候选地址与令牌一同加密，以当前生效地址验证密文。失败保留原地址与授权，重试从暂存恢复；校验成功后按新地址重新加密并原子发布。界面在确认暂存后清空输入，提供无凭据重试。
+- 对既有计划逐项检查 ID、到期时间以及每个已知周期和余量。Sub2API v0.2.32 汇总缺少明确的删除标记，旧计划缺失时会保留最后成功快照并提示数据不完整。此策略可能推迟显示真实退订后的新清单。
+- `supplier-service.ts` 与账号发现服务在创建或绑定前按账号、远端组顺序加互斥锁，等待完成后重新核对关联。仅 Key 钱包返回脱敏 Key 指纹和未验证标记，四语界面展示别名、指纹、主体状态、数值、单位、来源与时间。
+
+按上一节命令在新建 PostgreSQL 16.16 空库执行 53 项迁移和四文件回归，26/26 通过，零跳过。`account-access.integration.test.ts` 新增三项显式轮换和一项并发组绑定，校验并发重试与重放、刷新仅一次、跨地址恢复后再次同步、409 冲突、单行计数和别名引用。扩展原有用例，覆盖计划整体、周期限额和到期字段缺失。管理端类型检查、独立构建、14 个 TS/TSX 文件和浏览器脚本的 ESLint 通过。
+
+Kettu 打开本地供应商页返回 200。`verify-account-access.mjs` 通过 Playwright Chromium 158 独立管理员登录，英日 1366、中韩 390 的 Sub2API 回环回归均通过。中文 390 额外核对钱包主体、单位、来源和成功时间，并提交显式授权、触发清单超时、点击重试，确认仅提交版本与请求 ID、刷新一次、恢复成功且暂存清空。New API 本轮覆盖接口联测，未复跑其页面或模板导入。真实平台与付费授权验收留 M8.7。
+
+浏览器、夹具及测试管理端已关闭。独立库 `pg_ctl status` 返回 `no server running`，回环端口 18486、18487 和 56487 均重新绑定成功。
+
+### M8.3 最终浏览器与数据库复验（2026-12-30）
+
+在同一未提交候选（detached HEAD `ec986662`）使用 Node.js 24.24.0、全新隔离 PostgreSQL 16.16 和空库执行 53 项迁移。管理端类型检查、独立生产构建、14 个相关 TS/TSX 文件与浏览器脚本的定向 ESLint、`git diff --check` 均通过。`npm run test:docs` 使用只读官网目录 `aa757e4` 后 4/4 通过。四个管理端联测文件共 26/26 通过、零跳过，覆盖两平台仅 Key、成功授权、失效与重新授权、接口不支持、超时、缺页、并发刷新、重试回执、事务保留、凭据脱敏和 M8.2 多 Key/既有资源回归。
+
+本轮首次 `npm run test:docs` 因未设置 `OCTAFUSE_WEBSITE_ROOT` 而无法找到官网模板，属于环境前置条件失败；设置只读目录后通过。另尝试本轮安装的 Playwright Chromium 启动复验，宿主缺少 `libglib-2.0.so.0`，浏览器进程未启动、未执行任何页面用例；当前无安装系统库权限。该环境失败不计为产品失败，改用 Kettu 内置浏览器完成以下实际交互，不声称自动化脚本已在本轮重跑。
+
+Kettu 浏览器使用本轮一次性管理员自助登录进入管理台，实际打开供应商账号与分组页。桌面与 390px 移动宽度验证了手动、New API、Sub2API 三种账号入口，默认仅 Key 状态和未知账号余额，New API 用户 ID/个人令牌/scope/有效期提示，Sub2API 无个人 PAT 的普通用户访问令牌与刷新说明。移动宽度实际创建手动账号、手动分组、倍率未知和手动模型，未启用计数随创建更新；从计数打开原生分组弹窗，搜索命中、无匹配空态及关闭返回焦点路径可用。没有观察到面板横向溢出。真实授权提交、回退数据与并发状态沿用上面的隔离 PostgreSQL 回环联测，未在 Kettu 页面逐项重放；真实商业平台、付费调用、模板导入和生产升级仍留 M8.7。
+
+本轮专用 PostgreSQL、管理端、目录空服务、浏览器页签与终端均已关闭。保留同一候选供交付，不推送、不部署、未接触现网。
+
 ## M6 第二阶段复验
 
 2026-12-28，基线 `9254afa2`（PR #10），独立分支 `kettu/m6-remaining-acceptance`。Node.js 24.24.0、npm 11.21.3，PostgreSQL 16.16 隔离集群。自动化和管理页分别使用空库，均执行 51 项迁移。以下结果对应 [M6 验收行](ACCEPTANCE.md)。
@@ -670,3 +780,15 @@ npx tsx scripts/smoke/test-moonlight-recovery.ts
 2026-12-30，基线 `fc735e0c`，Node.js 24.24.0、隔离 PostgreSQL 16.16。[恢复脚本](../scripts/smoke/test-moonlight-recovery.ts)从 0049 升至 0052，用 `pg_dump` 备份并用 `pg_restore` 恢复到新库。两库重跑各跳过 52 项迁移，恢复和源库隔离检查均匹配 46 个关系。恢复密钥请求 `/v1/chat/completions` 返回 200，回环模拟上游仅收到一次请求。按请求 ID 核对日志、结算与钱包用量，用户扣费 0.80，上游成本 0.30。
 
 Playwright 使用 Chromium 161、管理端 standalone 和同次构建的静态资源。在 1280 和 390 像素宽度从供应商卡片进入上游 Key 管理（Upstream key management），分别新增两把 Key，验证改名、取消换密钥、实际替换、重复凭据 409、映射刷新回读和旧资源归属，均通过且无横向溢出。中、英、日、韩四种语言均验证账号发现和钱包的错误提示与重试。浏览器模拟读取失败和发现同步异常，钱包流水号冲突由隔离库实际触发，修正后保存成功。全程使用合成数据，未接入真实供应商。
+
+## M8.3.1 管理端与数据库验收返修（2026-12-31）
+
+在候选分支 `kettu/m8-3-1`、基线 `ec986662` 上处理管理端与数据库验收提出的三项阻塞。保留 M8.3 既有候选和 M8.3.1 授权交互，工作树仍未暂存、提交或推送。
+
+- PostgreSQL 0053 去除上游组指向发现项的外键，改为发现项可选地指向同账号的本地组。删除本地组时仅清理反向关联，不删除已同步的 Key 资源。保留账号/组复合归属和发现项类型检查。迁移注册顺序测试检查新方向，账号访问联测覆盖重复绑定、归属限制和删除行为。
+- Admin 计费以及 Proxy 图片、文本集成测试 teardown 在删除供应商前先删除测试创建的资源和账号，生产迁移 0052 的引用保护未改变。
+- 更新生产锁定依赖 `ws` 至 8.23.4，并将生产依赖树中的 `glob` 覆盖至 15.0.20，更新 package-lock。生产依赖审计及 `npm ls glob ws --omit=dev` 检查通过。
+
+验证环境为 Node.js 24.24.0 和隔离 PostgreSQL 16.16。空库正式迁移应用 53 项，重复执行 0 应用、53 跳过；由含 0052 数据的样本库升级仅应用 0053，回读确认既有授权账号地址、身份、快照、别名和模型映射保留，仅 Key 账号未被误绑定，错误账号关联和非组发现项关联被数据库拒绝，删除本地组后发现项关联清空而 Key 资源绑定仍在。`npm run test:db-scripts` 为 48/48。配置隔离 PostgreSQL 和文档模板后的 `npm run test:unit` 全仓通过，Admin 1168/1168、Proxy 875/875、Core 714/714、tool-engines 17/17，零失败零跳过。全仓 `npm run typecheck`、Admin lint、Core 与 Proxy 构建、Proxy bundle 校验、Admin `build:docker`、生产依赖审计、`npm run test:docs` 4/4 和 `git diff --check` 均通过。
+
+本轮最终的临时浏览器脚本未能通过登录阶段。`/api/auth/login` 返回 503，PostgreSQL 日志显示脚本连接不存在的 `m831_browser` 数据库，因此本轮返修后的完整浏览器流程不能记为通过。先前轮次对旧候选的浏览器验证不替代本轮返修后的端到端复验。真实上游登录、PAT 签发和商业调用仍未覆盖，留待 M8.7。临时 PostgreSQL 已正常关闭，端口 56494 已复核释放。未部署、发版、提交或推送。

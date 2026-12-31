@@ -7,6 +7,7 @@ import type { readDiscovery } from '@/lib/services/admin/discovery-service';
 import { newApiFixture } from './new-api-fixture';
 
 const db = process.env.MOONLIGHT_TEST_DATABASE_URL;
+process.env.MOONLIGHT_DISCOVERY_SECRET = crypto.randomUUID();
 
 test('M2: New API account snapshots through authenticated admin routes', { skip: !db }, async t => {
 	const storage = await createPostgresStorageContext(db!);
@@ -64,6 +65,33 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		assert.equal(res.status, status, state.fault + ' ' + await res.text());
 		return read(endpoint);
 	}
+	const before = await read();
+	const verify = { verify: true, request_id: crypto.randomUUID(), version: before.version, base_url: base, management_token: tokens[0] };
+	assert.equal((await request(path, 'POST', verify, ['providers.read'])).status, 403);
+	assert.equal(calls.length, 0);
+	async function checkIdentity(fields: object, expected: object, status = 200) {
+		const response = await request(path, 'POST', { ...verify, ...fields });
+		assert.equal(response.status, status);
+		const text = await response.text();
+		for (const secret of [...tokens, discarded]) assert.ok(!text.includes(secret));
+		assert.deepEqual(JSON.parse(text).data, expected);
+	}
+	await checkIdentity({}, { subject: '1', username: 'member-1' });
+	assert.deepEqual(calls, ['GET /panel/api/user/self']);
+	for (const value of ['sk-' + crypto.randomUUID(), crypto.randomUUID(), 'invalid.invalid.invalid']) {
+		assert.equal((await request(path, 'POST', { ...verify, management_token: value })).status, 400);
+	}
+	assert.equal(calls.length, 1);
+	await checkIdentity({ user_id: '2' }, { failure: { code: 'identity', scope: 'self.id' } }, 422);
+	state.fault = 'requireId';
+	await checkIdentity({}, { failure: { code: 'forbidden', scope: 'self' } }, 422);
+	await checkIdentity({ user_id: '1' }, { subject: '1', username: 'member-1' });
+	state.fault = 'reflect';
+	await checkIdentity({}, { subject: '1', username: null });
+	state.fault = 'disabled';
+	await checkIdentity({}, { failure: { code: 'access', scope: 'self.status' } }, 422);
+	assert.deepEqual(await read(), before);
+	assert.equal((await sql`SELECT id FROM octafuse_gateway.moonlight_admin_audit_logs WHERE id = ${verify.request_id}`).length, 0);
 	state.fault = 'unit';
 	const unknown = await sync(422, path, { base_url: base, management_token: tokens[0] });
 	assert.equal(unknown.last_discovered_at, null);

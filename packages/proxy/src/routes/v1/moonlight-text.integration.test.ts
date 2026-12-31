@@ -224,6 +224,8 @@ test('A11/A12/A13 MoonLight real proxy app with isolated PostgreSQL and HTTP ups
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${user}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id LIKE ${`${prefix}-%`}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_resources WHERE supplier_account_id LIKE ${`${prefix}-%`}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_accounts WHERE id LIKE ${`${prefix}-%`}`;
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id LIKE ${`${prefix}-%`}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id LIKE ${prefix + '%model-id'}`;
 		} finally {

@@ -7,7 +7,7 @@ import { generateCustomProviderId } from '@/lib/custom-provider-icon';
 
 type Item = {
 	id: string; name: string; account: string; account_name: string; version: string; external_id: string;
-	status: string; ignored: boolean; removed: boolean; last_success: string; warnings: string[];
+	manual: boolean; local_name?: string; status: string; ignored: boolean; removed: boolean; last_success: string | null; warnings: string[];
 	failure: { code: string; scope: string } | null; fresh?: boolean;
 	resource_id?: string;
 	references: { resource: string; model: string | null; upstream: string | null; gateway: string | null; gateway_id: string | null; active: boolean }[];
@@ -79,7 +79,8 @@ function GatewayModels({ item }: { item: Item }) {
 	</section>;
 }
 
-export function DiscoveryGroups({ site, canWrite, canReadRoutes, onOpen, onClose }: {
+export function DiscoveryGroups({ site, canWrite, canReadRoutes, onOpen, onClose, initialAccount }: {
+	initialAccount?: string;
 	site: { id: string; name: string }; canWrite: boolean; canReadRoutes: boolean;
 	onOpen: (account: string, resource?: string) => void; onClose: () => void;
 }) {
@@ -89,7 +90,7 @@ export function DiscoveryGroups({ site, canWrite, canReadRoutes, onOpen, onClose
 	const supplier = useTranslations('providers.supplier');
 	const format = useFormatter();
 	const url = root + '/sites/' + encodeURIComponent(site.id);
-	const [filters, setFilters] = useState({ view: 'unused', q: '', status: 'all', account: '', page: '1' });
+	const [filters, setFilters] = useState({ view: 'unused', q: '', status: 'all', account: initialAccount ?? '', page: '1' });
 	const [result, setResult] = useState<Result>();
 	const [gatewayItem, setGatewayItem] = useState<string>();
 	const [saving, setSaving] = useState(false);
@@ -140,6 +141,7 @@ export function DiscoveryGroups({ site, canWrite, canReadRoutes, onOpen, onClose
 	if (all) statuses.push('used', 'ignored', 'disabled', 'unknown', 'removed');
 	const accounts = result?.accounts ?? [];
 	return <dialog ref={dialog} aria-labelledby="discovery-title" onCancel={event => { event.preventDefault(); if (!saving) onClose(); }}
+		onClick={event => { if (event.target === event.currentTarget && !saving) onClose(); }}
 		className="fixed inset-0 m-auto h-[86dvh] w-[calc(100%-1.5rem)] max-w-5xl overflow-hidden rounded-2xl bg-white text-slate-900 shadow-xl backdrop:bg-slate-950/40">
 		<div className="flex h-full min-w-0 flex-col gap-4 p-4 sm:p-6">
 			<header className="flex items-center justify-between gap-3">
@@ -167,18 +169,19 @@ export function DiscoveryGroups({ site, canWrite, canReadRoutes, onOpen, onClose
 				onClick={() => pending ? void save(pending) : change({ page: filters.page })}>{pending ? supplier('retry') : common('reload')}</button></div>}
 			<div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto overscroll-contain border-y text-sm [overflow-wrap:anywhere]">
 				{!result && !error && <p className="p-6 text-center">{common('loading')}</p>}
-				{result?.items.length === 0 && <p className="p-6 text-center text-slate-500">{common('noDataFound')}</p>}
+				{result?.items.length === 0 && <p className="p-6 text-center text-slate-500">{!all && !filters.q && filters.status === 'all' ? t('noneUnused') : common('noDataFound')}</p>}
 				{result?.items.map(item => <article key={item.id} className="grid gap-3 py-4 sm:grid-cols-[1fr_1.5fr_auto] sm:pr-3">
 					<div className="min-w-0 space-y-1">
-						<strong>{item.name}</strong> {item.fresh && <span className="text-xs text-blue-700">{t('fresh')}</span>}
-						<p className="text-xs text-slate-600">{item.account_name} · {item.external_id}</p>
+						<strong>{item.name}</strong> {item.local_name && item.local_name !== item.name && ' · ' + item.local_name}
+						{item.fresh && <span className="text-xs text-blue-700">{t('fresh')}</span>}
+						<p className="text-xs text-slate-600">{item.manual ? supplier('custom') : t('group')} · {item.account_name} · {item.external_id}</p>
 					</div>
 					<div className="min-w-0 space-y-1 text-xs leading-5 text-slate-600">
 						<strong className={item.status === 'used' ? 'text-emerald-700' : 'text-slate-900'}>{t(item.status)}</strong>
 						<p>{t(item.status + 'Help')}</p>
 						{item.failure && <p className="text-amber-800">{t(item.failure.code)} · {item.failure.scope}</p>}
 						{item.warnings.map(warning => <p className="text-amber-800" key={warning}>{t(warning)}</p>)}
-						<p>{t('last')} {format.dateTime(new Date(item.last_success), { dateStyle: 'short', timeStyle: 'medium' })}</p>
+						{item.last_success && <p>{t('last')} {format.dateTime(new Date(item.last_success), { dateStyle: 'short', timeStyle: 'medium' })}</p>}
 						{item.references.length > 0 && <details open={item.removed}>
 							<summary className="cursor-pointer font-medium text-slate-900">{t('references')} ({item.references.length})</summary>
 							{item.references.map((ref, index) => <p key={index}>{[ref.resource, ref.upstream, ref.gateway, ref.model, ref.active && t('used')].filter(Boolean).join(' · ')}</p>)}
@@ -189,7 +192,7 @@ export function DiscoveryGroups({ site, canWrite, canReadRoutes, onOpen, onClose
 							onClick={() => setGatewayItem(gatewayItem === item.id ? undefined : item.id)}>{t('routes')}</button>}
 						<button className={button} onClick={() => onOpen(item.account, item.resource_id)}>{supplier('title')}</button>
 						{canWrite && (!item.removed || item.ignored) && <button className={button} onClick={() => void save({
-							path: url + '/accounts/' + encodeURIComponent(item.account) + '/discovery/' + item.id,
+							path: item.manual ? url + '/groups/' + encodeURIComponent(item.id) : url + '/accounts/' + encodeURIComponent(item.account) + '/discovery/' + item.id,
 							body: JSON.stringify({ version: item.version, request_id: generateCustomProviderId(), ignored: !item.ignored }),
 						})}>{t(item.ignored ? 'restore' : 'ignore')}</button>}
 					</fieldset>

@@ -69,6 +69,7 @@ allow('POST', '/admin/moonlight/prices/preview', 'models.read');
 allow('POST', '/admin/moonlight/prices/apply', 'models.write');
 allow('GET', '/admin/moonlight/sites/:site', 'providers.read');
 allow('GET', '/admin/moonlight/sites/:site/resources/:resource/mappings', 'providers.read');
+allow('POST', '/admin/moonlight/sites/:site/resources/:resource/discovery', 'providers.write');
 allow('POST', '/admin/moonlight/sites/:site/resources/:resource/mappings', 'providers.write');
 allow('PATCH', '/admin/moonlight/sites/:site/resources/:resource/mappings/:id', 'providers.write');
 allow('GET', '/admin/moonlight/discovery-counts /admin/moonlight/sites/:site/discovery-groups', 'providers.read');

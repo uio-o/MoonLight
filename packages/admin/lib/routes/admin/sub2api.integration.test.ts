@@ -9,6 +9,7 @@ import type { AdminPermission } from '@/lib/admin-principal';
 import { sub2ApiFixture } from './sub2api-fixture';
 
 const db = process.env.MOONLIGHT_TEST_DATABASE_URL;
+process.env.MOONLIGHT_DISCOVERY_SECRET = crypto.randomUUID();
 type Row = { id: string; version: string; resource_id?: string; status: string; warnings: string[]; references: { active: boolean; gateway_id: string | null }[] };
 type Groups = { total: number; unused: number; items: Row[] };
 type Snapshot = {
@@ -120,6 +121,20 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 	await patch(await target(), { ignored: false });
 	assert.equal((await groups()).unused, 24);
 	const group = await add('groups', { name: 'Local', supplier_account_id: account });
+	const manual = async () => groups('view=all&q=local&account=' + account);
+	assert.equal((await manual()).items[0].status, 'missing');
+	assert.equal((await manual()).unused, 1);
+	assert.equal((await groups('q=local&account=' + other)).unused, 0);
+	assert.equal((await groups('q=local&status=unmapped')).unused, 0);
+	const extra = await add('groups', { name: 'Temporary', supplier_account_id: account });
+	const temporary = () => groups('view=all&q=temporary&account=' + account);
+	for (const [fields, status] of [[{ ignored: true }, 'ignored'], [{ ignored: false, status: 'disabled' }, 'disabled']] as const) {
+		await request(url + '/groups/' + extra, 'PATCH', { ...fields, version: (await temporary()).items[0].version, request_id: randomUUID() });
+		assert.equal((await temporary()).items[0].status, status);
+		assert.equal((await temporary()).unused, 0);
+	}
+	await request(url + '/groups/' + extra, 'DELETE', { version: (await temporary()).items[0].version, request_id: randomUUID() });
+	assert.equal((await temporary()).total, 0);
 	const keys = (await read(path + '?kind=key')).items;
 	assert.deepEqual(keys.slice(0, 2).map(k => [k.group_key, k.metadata.remaining]), [['1', null], ['1', 98]]);
 	const resources: string[] = [];
@@ -127,8 +142,23 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 		const resource = await add('resources', { name: 'Local-' + key.external_id, supplier_account_id: account,
 			upstream_group_id: group, resource_kind: 'api_key', api_key: randomUUID() });
 		resources.push(resource);
+		assert.equal((await manual()).items[0].status, 'unmapped');
+		if (resources.length === 1) {
+			await request(url + '/groups/' + group, 'PATCH', { ignored: true, version: (await manual()).items[0].version, request_id: randomUUID() });
+		}
 		await patch(key, { resource_id: resource });
+		if (resources.length === 1) {
+			assert.equal((await manual()).items[0].status, 'ignored');
+			assert.equal((await manual()).unused, 0);
+			await patch(await target(), { ignored: false });
+		}
 	}
+	assert.equal((await manual()).total, 1);
+	assert.equal((await manual()).items[0].id, (await target()).id);
+	assert.equal((await groups('q=local&status=unmapped')).unused, 1);
+	await patch(await target(), { ignored: true });
+	assert.equal((await manual()).unused, 0);
+	await patch(await target(), { ignored: false });
 	assert.equal((await target()).status, 'unmapped');
 	assert.ok(resources.includes((await target()).resource_id!));
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_models (id, name) VALUES (${site}, ${site})`;
@@ -300,7 +330,7 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 	assert.deepEqual(await localConfig(), config);
 	assert.equal((await read(second)).items[0].removed_at, null);
 	assert.deepEqual([...new Set(calls)].sort(), ['user/profile', 'settings/public', 'groups/available', 'groups/rates', 'channels/available',
-		'keys?page=1&page_size=100', 'keys?page=2&page_size=100'].map(route => 'GET /panel/api/v1/' + route).sort());
+		'subscriptions/summary', 'keys?page=1&page_size=100', 'keys?page=2&page_size=100'].map(route => 'GET /panel/api/v1/' + route).sort());
 	const logs = await sql`SELECT * FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
 	for (const secret of [...tokens, discarded]) assert.ok(!JSON.stringify(logs).includes(secret));
 });

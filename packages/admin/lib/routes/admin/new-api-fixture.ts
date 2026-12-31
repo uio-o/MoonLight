@@ -3,7 +3,7 @@ import { once } from 'node:events';
 
 // Contract fixture for QuantumNous/new-api v1.0.0-rc.53. Synthetic PATs only.
 export async function newApiFixture() {
-	const tokens = [crypto.randomUUID(), crypto.randomUUID()];
+	const tokens = Array.from({ length: 2 }, () => 'nap_' + (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '').slice(0, 43));
 	const discarded = crypto.randomUUID();
 	const calls: string[] = [];
 	const started = Promise.withResolvers<void>();
@@ -28,7 +28,21 @@ export async function newApiFixture() {
 			res.setHeader('Content-Type', 'application/json');
 			res.end(JSON.stringify({ data, success: fault !== 'business', message: discarded }));
 		}
-		if (!id || fault === 'access') return res.writeHead(403).end(discarded);
+		if (fault === 'unsupported') return res.writeHead(404).end();
+		if (fault === 'keyTimeout') return;
+		if (url.pathname === '/panel/v1/models' && state.hold) {
+			started.resolve();
+			await state.hold;
+		}
+		if (url.pathname === '/panel/other/v1/models' && id) return res.end(JSON.stringify({ data: [{ id: 'other' }] }));
+		if (url.pathname === '/panel/other/api/usage/token/' && id) return res.end(JSON.stringify({ code: true,
+			data: { total_available: 17, unlimited_quota: false } }));
+		if (url.pathname === '/panel/v1/models' && id) return res.end(JSON.stringify({ data: [{ id: 'visible' }] }));
+		if (url.pathname === '/panel/api/usage/token/' && id) return res.end(JSON.stringify({ code: true,
+			data: { object: 'token_usage', total_available: id === 1 ? 0 : 9, unlimited_quota: fault === 'unlimited', user_quota: { total_available: 500 } } }));
+		if (url.pathname === '/panel/api/status' && !req.headers.authorization) return reply({ version: 'v1.0.0-rc.53' });
+		if (fault === 'requireId' && req.headers['new-api-user'] !== String(id)) return res.writeHead(403).end();
+		if (!id || fault === 'access') return res.writeHead(401).end(discarded);
 		if (fault === 'redirect') return res.writeHead(302, { Location: '/unexpected' }).end();
 		if (fault === 'timeout') return;
 		if (fault === 'retry') {
@@ -41,7 +55,8 @@ export async function newApiFixture() {
 					started.resolve();
 					await state.hold;
 				}
-				return reply({ id, status: 1, group: 'team / A', quota: 1000000 * id, email: discarded });
+				return reply({ id, username: fault === 'reflect' ? tokens[0] : 'member-' + id,
+					status: fault === 'disabled' ? 2 : 1, group: 'team / A', quota: 1000000 * id, email: discarded });
 			case '/panel/api/status':
 				return reply({ version: fault === 'storage' ? '\ud800' : 'v1.0.0-rc.53', quota_per_unit: 500000,
 					quota_display_type: fault === 'unit' ? undefined : state.display, usd_exchange_rate: 7,

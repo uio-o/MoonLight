@@ -71,18 +71,34 @@ function keyItem(raw: unknown, scope: string, subject: string, fallback: string)
 	} };
 }
 
-export async function discoverNewApi(base: string, token: string, expected: string | null): Promise<DiscoverySnapshot> {
-	const get = discoveryClient(base, token);
-	const read: Read = async (path, scope) => {
+function newApiReader(base: string, token: string, legacyUserId?: string): Read {
+	const get = discoveryClient(base, token, { userId: legacyUserId });
+	return async (path, scope) => {
 		const envelope = await get(path, scope);
 		if (envelope.success !== true) throw new DiscoveryError(scope, 'access');
 		return envelope.data;
 	};
+}
+
+async function readSelf(read: Read, expected: string | null) {
+	const self = record(await read('/api/user/self', 'self'), 'self');
+	const subject = identifier(self.id, 'self.id');
+	if (expected && expected !== subject) throw new DiscoveryError('self.id', 'identity');
+	if (self.status !== 1) throw new DiscoveryError('self.status', 'access');
+	return { self, subject };
+}
+
+export async function verifyNewApi(base: string, token: string, expected: string | null, legacyUserId?: string) {
+	const { self, subject } = await readSelf(newApiReader(base, token, legacyUserId), expected);
+	const name = self.username;
+	const username = typeof name === 'string' && /^[\p{L}\p{N}_.-]{1,64}$/u.test(name) && !name.includes(token) ? name : null;
+	return { subject, username };
+}
+
+export async function discoverNewApi(base: string, token: string, expected: string | null, legacyUserId?: string): Promise<DiscoverySnapshot> {
+	const read = newApiReader(base, token, legacyUserId);
 	async function profile() {
-		const self = record(await read('/api/user/self', 'self'), 'self');
-		const subject = identifier(self.id, 'self.id');
-		if (expected && expected !== subject) throw new DiscoveryError('self.id', 'identity');
-		if (self.status !== 1) throw new DiscoveryError('self.status', 'access');
+		const { self, subject } = await readSelf(read, expected);
 		return { subject, group: label(self.group, 'self.group'), quota: numeric(self.quota, 'self.quota', true) };
 	}
 	const first = await profile();

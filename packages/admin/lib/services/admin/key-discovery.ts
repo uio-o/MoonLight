@@ -1,0 +1,121 @@
+import { isPendingProviderImportApiKey, sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
+import { parseProviderEndpoints } from '@octafuse/core/provider-endpoints';
+import { discoveryClient, DiscoveryError, label, managementUrl, numeric, record } from './discovery-client';
+import { badRequest, conflict, notFound } from './errors';
+
+type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
+type Transaction = Parameters<Parameters<PgClient['raw']['begin']>[1]>[0];
+
+// A local key overrides the legacy provider's key, but still uses its endpoint.
+export function keySourceId(sql: Transaction) {
+	return sql`encode(sha256(convert_to(jsonb_build_array(
+		'key-discovery-v2', r.id, a.id, a.account_kind, p.id, p.endpoints,
+		COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END)
+	)::text, 'UTF8')), 'hex')`;
+}
+
+async function readModels(base: string, key: string) {
+	const response = await discoveryClient(base, key)('/models', 'models');
+	if (!Array.isArray(response.data) || response.data.length > 5000 || response.has_more) throw new DiscoveryError('models');
+	const models = response.data.map(entry => label(record(entry, 'models').id, 'models'));
+	if (!models.length || models.some(name => name.includes(key) || name.length > 256)) throw new DiscoveryError('models');
+	return { models: [...new Set(models)].sort(), at: new Date().toISOString() };
+}
+
+async function readAllowance(base: string, key: string, kind: string) {
+	if (kind === 'sub2api') {
+		const result = await discoveryClient(base, key)('/usage', 'usage');
+		const at = new Date().toISOString();
+		if (result.isValid === false) throw new DiscoveryError('usage', 'access');
+		if (result.mode === 'unrestricted') {
+			// An unrestricted response describes the funding source, not a numeric Key quota.
+			if (result.unit === 'USD' && result.subscription != null) {
+				const plan = record(result.subscription, 'subscription');
+				const expires = plan.expires_at == null ? null : label(plan.expires_at, 'expires_at');
+				if (expires && !Number.isFinite(Date.parse(expires))) throw new DiscoveryError('expires_at');
+				const name = label(result.planName, 'planName');
+				if (name.includes(key) || expires?.includes(key)) throw new DiscoveryError('subscription');
+				return { sourceKind: 'plan', name, expires, unit: 'USD', at, source: '/v1/usage · subscription · remaining',
+					remaining: result.remaining == null ? null : numeric(result.remaining, 'remaining') };
+			}
+			if (result.unit === 'USD' && result.balance != null) {
+				return { sourceKind: 'balance', remaining: numeric(result.balance, 'balance'), unit: 'USD', source: '/v1/usage · balance', at };
+			}
+			return { sourceKind: 'unknown', source: '/v1/usage · mode', at };
+		}
+		if (result.mode !== 'quota_limited') throw new DiscoveryError('usage', 'unsupported');
+		if (result.quota == null && result.rate_limits) return { sourceKind: 'unknown', source: '/v1/usage · mode', at };
+		const quota = record(result.quota, 'quota');
+		if (quota.unit !== 'USD') throw new DiscoveryError('quota');
+		return { remaining: numeric(quota.remaining, 'quota'), unit: 'USD', sourceKind: 'key', source: '/v1/usage · quota.remaining', at };
+	}
+	if (kind !== 'new_api' || !base.endsWith('/v1')) throw new DiscoveryError('usage', 'unsupported');
+	const result = await discoveryClient(base.slice(0, -3), key)('/api/usage/token/', 'usage');
+	if (result.code !== true && result.success !== true) throw new DiscoveryError('usage');
+	const quota = record(result.data, 'usage');
+	const at = new Date().toISOString();
+	if (quota.unlimited_quota === true) return { unlimited: true, sourceKind: 'key', source: '/api/usage/token/ · unlimited_quota', at };
+	if (quota.unlimited_quota !== false) throw new DiscoveryError('usage');
+	return { remaining: numeric(quota.total_available, 'usage'), unit: 'quota', sourceKind: 'key', source: '/api/usage/token/ · total_available', at };
+}
+
+export async function discoverResource(client: PgClient, site: string, resource: string, actor: string, data: unknown) {
+	const body = data as { request_id?: string; version?: string };
+	const id = body?.request_id;
+	if (!id || typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) || typeof body.version !== 'string') throw badRequest('Invalid request');
+	const action = 'discovery.resource';
+	return client.raw.begin(async sql => {
+		// Serialize probes without blocking supplier edits during upstream I/O.
+		await sql`SELECT pg_advisory_xact_lock(hashtextextended(${resource}, 53))`;
+		const readSource = () => sql`SELECT r.xmin::text AS version, r.key_discovery, a.account_kind, p.endpoints,
+			p.id AS provider, a.id AS account, ${keySourceId(sql)} AS source_id,
+			COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END) AS credential,
+			r.status, a.status AS account_status, p.status AS endpoint_status
+			FROM octafuse_gateway.moonlight_resources r
+			JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
+			JOIN octafuse_gateway.providers p ON p.id = COALESCE(r.credential_ref, a.provider_id)
+			LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+			WHERE a.provider_id = ${site} AND r.id = ${resource}`;
+		const [row] = await readSource();
+		if (!row) throw notFound('Unknown resource');
+		const hash = await sha256Hex(stableStringify({ site, resource, actor, action, body, source_id: row.source_id }));
+		const [saved] = await sql`SELECT after_state FROM octafuse_gateway.moonlight_admin_audit_logs WHERE id = ${id}`;
+		if (saved) {
+			if (saved.after_state.request_hash !== hash) throw conflict('Request ID already used');
+			return saved.after_state.result;
+		}
+		if (row.version !== body.version) throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
+		const key = row.credential?.trim();
+		if (!key || isPendingProviderImportApiKey(key) || [row.status, row.account_status, row.endpoint_status].includes('disabled')) {
+			throw badRequest('Active key required');
+		}
+		const endpoint = parseProviderEndpoints({ endpoints: row.endpoints }).openai;
+		const base = endpoint?.base && !endpoint.endpoints ? managementUrl(endpoint.base) : null;
+		const snapshot = row.key_discovery?.sourceId === row.source_id ? { ...row.key_discovery } : { sourceId: row.source_id };
+		async function capture(field: string, read: (value: string) => Promise<object>) {
+			try {
+				if (!base) throw new DiscoveryError(field, 'unsupported');
+				snapshot[field] = await read(base);
+			} catch (error) {
+				snapshot[field] = { ...snapshot[field], failure: error instanceof DiscoveryError ? error.code : 'invalid' };
+			}
+		}
+		await Promise.all([capture('catalog', value => readModels(value, key)),
+			capture('allowance', value => readAllowance(value, key, row.account_kind))]);
+		// Lock in supplier write order, then take a fresh READ COMMITTED snapshot.
+		await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${row.provider} FOR SHARE`;
+		await sql`SELECT id FROM octafuse_gateway.moonlight_supplier_accounts WHERE id = ${row.account} FOR SHARE`;
+		await sql`SELECT id FROM octafuse_gateway.moonlight_resources WHERE id = ${resource} FOR UPDATE`;
+		await sql`SELECT resource_id FROM octafuse_gateway.moonlight_resource_credentials WHERE resource_id = ${resource} FOR SHARE`;
+		const [current] = await readSource();
+		if (current?.version !== body.version || current.source_id !== row.source_id ||
+			current.account_status !== row.account_status || current.endpoint_status !== row.endpoint_status) {
+			throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
+		}
+		const [result] = await sql`UPDATE octafuse_gateway.moonlight_resources SET key_discovery = ${JSON.stringify(snapshot)}::text::jsonb
+			WHERE id = ${resource} RETURNING id, xmin::text AS version`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_admin_audit_logs (id, actor_id, action, subject_type, subject_id, after_state)
+			VALUES (${id}, ${actor}, ${action}, 'resources', ${resource}, ${JSON.stringify({ request_hash: hash, result })}::text::jsonb)`;
+		return result;
+	});
+}

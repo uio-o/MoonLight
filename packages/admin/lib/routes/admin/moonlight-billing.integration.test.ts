@@ -24,6 +24,8 @@ async function fixture(context: TestContext) {
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${id}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${id}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_resources WHERE supplier_account_id = ${id}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_supplier_accounts WHERE id = ${id}`;
 			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${id}`;
 			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${id}`;
 			await sql`DELETE FROM octafuse_gateway.models WHERE id = ${id}`;

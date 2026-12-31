@@ -1,5 +1,6 @@
 import { fingerprintProviderApiKey, isPendingProviderImportApiKey, sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
 import { badRequest, conflict, notFound } from './errors';
+import { keySourceId } from './key-discovery';
 
 type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
 type Collection = 'accounts' | 'groups' | 'resources';
@@ -16,24 +17,40 @@ export async function readSupplier(client: PgClient, site: string) {
 		const accounts = await sql`SELECT id, name, status, account_kind, last_discovered_at, last_discovery_status,
 			xmin::text AS version FROM octafuse_gateway.moonlight_supplier_accounts
 			WHERE provider_id = ${site} ORDER BY created_at, id`;
-		const groups = await sql`SELECT g.id, g.name, g.status, g.supplier_account_id, g.xmin::text AS version
+		const groups = await sql`SELECT g.id, g.name, g.status, g.supplier_account_id, g.manual_ratio, g.manual_models, remote.id AS discovery_group_id,
+			g.ignored, remote.metadata->>'ratio' AS upstream_ratio, remote.removed_at,
+			(SELECT jsonb_agg(DISTINCT jsonb_build_object('name', model.external_id, 'protocol', model.metadata->>'platform'))
+			 FROM octafuse_gateway.moonlight_discovery_items model
+			 WHERE model.account_id = a.id AND model.kind = 'model' AND model.removed_at IS NULL
+			 AND model.group_key = remote.external_id) AS discovered_models, g.xmin::text AS version
 			FROM octafuse_gateway.moonlight_upstream_groups g
 			JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = g.supplier_account_id
+			LEFT JOIN octafuse_gateway.moonlight_discovery_items group_link ON group_link.local_group_id = g.id AND group_link.account_id = a.id
+			LEFT JOIN octafuse_gateway.moonlight_discovery_items remote ON remote.id = COALESCE(group_link.id, (
+				SELECT linked.id FROM octafuse_gateway.moonlight_resources child
+				JOIN octafuse_gateway.moonlight_discovery_items binding ON binding.resource_id = child.id
+				JOIN octafuse_gateway.moonlight_discovery_items linked ON linked.account_id = a.id AND linked.kind = 'group'
+					AND linked.external_id = binding.linked_group_key WHERE child.upstream_group_id = g.id LIMIT 1))
 			WHERE a.provider_id = ${site} ORDER BY g.discovered_at, g.id`;
 		const rows = await sql`SELECT r.id, r.name, r.status, r.supplier_account_id, r.upstream_group_id,
 			r.resource_kind, r.cost_multiplier, r.xmin::text AS version,
-			COALESCE(c.api_key, p.api_key) AS secret, p.id IS NOT NULL AS inherited,
+			CASE WHEN r.key_discovery->>'sourceId' = ${keySourceId(sql)} THEN r.key_discovery - 'sourceId' END AS key_discovery,
+			COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END) AS secret,
+			c.resource_id IS NULL AND r.credential_ref IS NOT NULL AND p.id IS NOT NULL AS inherited,
 			(SELECT count(*)::int FROM octafuse_gateway.moonlight_resource_model_mappings m
 			 WHERE m.resource_id = r.id AND m.enabled) AS mapping_count
 			FROM octafuse_gateway.moonlight_resources r
 			JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
 			LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
-			LEFT JOIN octafuse_gateway.providers p ON p.id = r.credential_ref AND c.resource_id IS NULL
+			LEFT JOIN octafuse_gateway.providers p ON p.id = COALESCE(r.credential_ref, a.provider_id)
 			WHERE a.provider_id = ${site} ORDER BY r.discovered_at, r.id`;
-		const resources = rows.map(({ secret, ...row }) => ({
-			...row,
-			fingerprint: secret?.trim() && !isPendingProviderImportApiKey(secret.trim()) ? fingerprintProviderApiKey(secret) : null,
-		}));
+		const resources = rows.map(({ secret, version, key_discovery, ...row }) => {
+			const fingerprint = secret?.trim() && !isPendingProviderImportApiKey(secret.trim()) ? fingerprintProviderApiKey(secret) : null;
+			if (key_discovery?.allowance?.sourceKind === 'balance') {
+				key_discovery.allowance.subject = { type: 'key', value: fingerprint, ownerVerified: false };
+			}
+			return { ...row, version, key_discovery, fingerprint };
+		});
 		return { provider, accounts, groups, resources };
 	});
 }
@@ -54,6 +71,7 @@ function parseMutation(collection: Collection, method: string, data: unknown) {
 		allowed.push('name', 'status');
 		if (creating && collection !== 'accounts') allowed.push('supplier_account_id');
 		if (!creating && collection === 'resources') allowed.push('supplier_account_id');
+		if (collection === 'groups') allowed.push('manual_ratio', 'manual_models', 'ignored', ...(creating ? ['discovery_group_id'] : []));
 		if (collection === 'accounts') allowed.push('account_kind');
 		if (collection === 'resources') allowed.push('api_key', 'cost_multiplier', 'upstream_group_id', 'resource_kind');
 	}
@@ -76,12 +94,36 @@ function parseMutation(collection: Collection, method: string, data: unknown) {
 	if (!group && body.upstream_group_id != null) throw badRequest('Direct accounts cannot use a group');
 	const secret = (creating && collection === 'resources') || body.api_key !== undefined ? field(body.api_key, 65536) : null;
 	if (isPendingProviderImportApiKey(secret)) throw badRequest('A callable credential is required');
+	const groupFields: Record<string, string | boolean | null> = {};
+	if (body.manual_ratio !== undefined) {
+		const value = body.manual_ratio;
+		if (value !== null && typeof value !== 'number' && typeof value !== 'string') throw badRequest('Invalid ratio');
+		if (value !== null && !/^\d{1,10}(?:\.\d{1,8})?$/.test(String(value))) throw badRequest('Invalid ratio');
+		groupFields.manual_ratio = value === null ? null : String(value);
+	}
+	if (body.manual_models !== undefined) {
+		if (!Array.isArray(body.manual_models) || body.manual_models.length > 512) throw badRequest('Invalid model list');
+		const models = body.manual_models.map(entry => {
+			const name = field(entry?.name, 256);
+			const protocol = field(entry?.protocol);
+			if (!['openai', 'anthropic', 'gemini'].includes(protocol)) throw badRequest('Invalid protocol');
+			return { name, protocol };
+		});
+		groupFields.manual_models = JSON.stringify(models);
+	}
+	if (body.ignored !== undefined) {
+		if (typeof body.ignored !== 'boolean') throw badRequest('Invalid ignore state');
+		groupFields.ignored = body.ignored;
+	}
+	const discoveryGroupId = body.discovery_group_id === undefined ? null : field(body.discovery_group_id);
 	const cost = body.cost_multiplier;
 	if (cost !== undefined && (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0 || cost >= 1e10)) {
 		throw badRequest('Invalid cost multiplier');
 	}
-	if (method === 'PATCH' && !name && !status && !kind && !resource && !secret && cost === undefined) throw badRequest('Empty update');
+	if (method === 'PATCH' && !name && !status && !kind && !resource && !secret && cost === undefined && !Object.keys(groupFields).length) throw badRequest('Empty update');
 	return {
+		...(Object.keys(groupFields).length && { groupFields }),
+		...(discoveryGroupId && { discoveryGroupId }),
 		requestId, version, name, account, resource, group, secret,
 		status: status ?? (creating ? 'active' : null),
 		kind: kind ?? (creating && collection === 'accounts' ? 'custom' : null),
@@ -128,8 +170,18 @@ export async function mutateSupplier(client: PgClient, site: string, actor: stri
 		}
 		if (input.account) {
 			const [parent] = await sql`SELECT id FROM octafuse_gateway.moonlight_supplier_accounts
-				WHERE provider_id = ${site} AND id = ${input.account}`;
+				WHERE provider_id = ${site} AND id = ${input.account} ${input.discoveryGroupId ? sql`FOR UPDATE` : sql``}`;
 			if (!parent) throw notFound('Supplier account not found');
+		}
+		if (input.discoveryGroupId) {
+			const [remote] = await sql`SELECT local_group_id FROM octafuse_gateway.moonlight_discovery_items
+				WHERE id = ${input.discoveryGroupId} AND account_id = ${input.account} AND kind = 'group' AND removed_at IS NULL FOR UPDATE`;
+			if (!remote) throw badRequest('Unknown discovery group');
+			if (remote.local_group_id) throw conflict('Group already linked');
+			const [linked] = await sql`SELECT 1 FROM octafuse_gateway.moonlight_discovery_items remote
+				JOIN octafuse_gateway.moonlight_discovery_items binding ON binding.account_id = remote.account_id AND binding.linked_group_key = remote.external_id
+				WHERE remote.id = ${input.discoveryGroupId} AND binding.resource_id IS NOT NULL LIMIT 1`;
+			if (linked) throw conflict('Group already linked');
 		}
 		let resourceCredential = input.secret;
 		const assigningLegacy = method === 'PATCH' && collection === 'resources' && Boolean(input.resource);
@@ -197,6 +249,15 @@ export async function mutateSupplier(client: PgClient, site: string, actor: stri
 		if (resourceCredential) {
 			await sql`INSERT INTO octafuse_gateway.moonlight_resource_credentials (resource_id, api_key) VALUES (${id}, ${resourceCredential})
 				ON CONFLICT (resource_id) DO UPDATE SET api_key = EXCLUDED.api_key`;
+		}
+		if (input.groupFields) {
+			await sql`UPDATE octafuse_gateway.moonlight_upstream_groups SET ${sql(input.groupFields)} WHERE id = ${id}`;
+		}
+		if (input.discoveryGroupId) {
+			await sql`UPDATE octafuse_gateway.moonlight_discovery_items SET local_group_id = ${id} WHERE id = ${input.discoveryGroupId}`;
+		}
+		if (resourceCredential || assigningLegacy) {
+			await sql`UPDATE octafuse_gateway.moonlight_resources SET key_discovery = NULL WHERE id = ${id}`;
 		}
 		const [after] = await sql`SELECT name, status, xmin::text AS version FROM ${table} WHERE id = ${id}`;
 		const state = { ...after, site, request_hash: requestHash, credential_changed: Boolean(input.secret) };
