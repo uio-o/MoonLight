@@ -19,6 +19,7 @@ import { InfoHintPopover } from '@/components/InfoHintPopover';
 import { useAdminDialog } from '@/components/use-admin-dialog';
 import { useFeedback } from '@/components/feedback';
 import { WalletDetails } from '@/app/gateway/analytics/wallet/wallet';
+import { RouteSourceChange, type KeySource } from '@/components/route-source-change';
 import { useAdminPagePermissions } from '@/lib/admin-page-permissions';
 import { readApiJson } from '@/lib/api-json';
 import { instantToZonedDatetimeLocalInput, zonedDatetimeLocalInputToInstant } from '@/lib/business-timezone-client';
@@ -305,6 +306,7 @@ function UserDetail({ userId }: { userId: string }) {
   const [metaViewKey, setMetaViewKey] = useState<KeyRow | null>(null);
   const [accessEditKey, setAccessEditKey] = useState<KeyRow | null>(null);
   const [accessEditGroups, setAccessEditGroups] = useState<AccessGroup[]>([]);
+  const [source, setSource] = useState<KeySource>();
   const [accessEditForm, setAccessEditForm] = useState({ groupId: '', mode: 'all' as 'all' | 'allowlist' | 'denylist', modelIds: '' });
   const [accessEditError, setAccessEditError] = useState('');
   const [isAccessSaving, setIsAccessSaving] = useState(false);
@@ -890,12 +892,14 @@ function UserDetail({ userId }: { userId: string }) {
   const openAccessEditor = async (key: KeyRow) => {
     setAccessEditKey(key);
     setAccessEditError('');
+    setSource(undefined);
     setAccessEditGroups([]);
     setAccessEditForm({ groupId: '', mode: 'all', modelIds: '' });
     try {
       const response = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(key.id)}/access`);
-      const result = await readApiJson<{ key: { moonlight_group_id: string | null; moonlight_model_access_mode: 'all' | 'allowlist' | 'denylist'; moonlight_model_ids: string[] }; groups: AccessGroup[] }>(response);
+      const result = await readApiJson<{ key: KeySource & { moonlight_model_access_mode: 'all' | 'allowlist' | 'denylist'; moonlight_model_ids: string[] }; groups: AccessGroup[] }>(response);
       if (!result.success || !result.data) throw new Error(result.message || tKeys('errors.accessLoad'));
+      setSource(result.data.key);
       setAccessEditGroups(result.data.groups);
       setAccessEditForm({
         groupId: result.data.key.moonlight_group_id ?? '',
@@ -908,7 +912,7 @@ function UserDetail({ userId }: { userId: string }) {
   };
 
   const saveAccessEditor = async () => {
-    if (!accessEditKey) return;
+    if (!accessEditKey || !source?.moonlight_enabled) return;
     if (!accessEditForm.groupId) {
       setAccessEditError(tKeys('unboundHint'));
       return;
@@ -2050,7 +2054,7 @@ function UserDetail({ userId }: { userId: string }) {
               <label className="block text-sm text-gray-700">
                 {tKeys('moonlightGroup')}
                 <select
-                  value={accessEditForm.groupId}
+                  disabled={!permissions.includes('routes.write')} value={accessEditForm.groupId}
                   onChange={(event) => setAccessEditForm((current) => ({ ...current, groupId: event.target.value }))}
                   className="mt-1 w-full rounded border border-gray-300 px-3 py-2 text-sm"
                 >
@@ -2063,7 +2067,7 @@ function UserDetail({ userId }: { userId: string }) {
               <label className="block text-sm text-gray-700">
                 {tKeys('modelAccessMode')}
                 <select
-                  value={accessEditForm.mode}
+                  disabled={!source?.moonlight_enabled} value={accessEditForm.mode}
                   onChange={(event) => setAccessEditForm((current) => ({ ...current, mode: event.target.value as 'all' | 'allowlist' | 'denylist' }))}
                   className="mt-1 w-full rounded border border-gray-300 px-3 py-2 text-sm"
                 >
@@ -2077,19 +2081,23 @@ function UserDetail({ userId }: { userId: string }) {
                   {tKeys('modelIds')}
                   <textarea
                     rows={4}
-                    value={accessEditForm.modelIds}
+                    disabled={!source?.moonlight_enabled} value={accessEditForm.modelIds}
                     onChange={(event) => setAccessEditForm((current) => ({ ...current, modelIds: event.target.value }))}
                     className="mt-1 w-full rounded border border-gray-300 px-3 py-2 font-mono text-xs"
                     placeholder={tKeys('modelIdsHint')}
                   />
                 </label>
               )}
+              {source && (!source.moonlight_enabled || source.migrated) && accessEditKey && <RouteSourceChange
+                keyId={accessEditKey.id} groupId={accessEditForm.groupId} rollback={source.moonlight_enabled}
+                disabled={isAccessSaving || (source.moonlight_enabled && source.moonlight_group_id !== accessEditForm.groupId)}
+                onChanged={async () => { setAccessEditKey(null); await loadKeys(); }} />}
               <KeyModelPreview groups={accessEditGroups} form={accessEditForm} />
               {!accessEditForm.groupId && <p className="text-xs text-amber-700">{tKeys('unboundHint')}</p>}
             </fieldset>
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={() => setAccessEditKey(null)} disabled={isAccessSaving} className="rounded border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">{tCommon('cancel')}</button>
-              <button type="button" onClick={() => void saveAccessEditor()} disabled={isAccessSaving || !accessEditForm.groupId} className="admin-primary rounded px-3 py-2 text-sm text-white disabled:opacity-50">{isAccessSaving ? tCommon('saving') : tCommon('save')}</button>
+              <button type="button" onClick={() => void saveAccessEditor()} disabled={isAccessSaving || !source?.moonlight_enabled || !accessEditForm.groupId} className="admin-primary rounded px-3 py-2 text-sm text-white disabled:opacity-50">{isAccessSaving ? tCommon('saving') : tCommon('save')}</button>
             </div>
           </div>
         </div>

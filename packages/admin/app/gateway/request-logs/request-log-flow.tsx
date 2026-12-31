@@ -1,5 +1,6 @@
 'use client';
 
+import { useAdminPagePermissions } from '@/lib/admin-page-permissions';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatRequestCostMultiplier, requestLogDetailUsageMetrics } from './request-log-values';
@@ -47,6 +48,18 @@ export function RequestLogFlow({
   onExplainTiming: () => void;
 }) {
   const t = useTranslations('requestLogs');
+  const tRoutes = useTranslations('groupRoutes');
+  const canReadRoutes = useAdminPagePermissions().includes('routes.read');
+  const trace = readLogObject(log.route_trace)?.moonlight as Record<string,unknown> | undefined;
+  const groupId = typeof trace?.groupId === 'string' ? trace.groupId : log.historical_route?.group_id;
+  const modelId = typeof trace?.gatewayModelId === 'string' ? trace.gatewayModelId : log.historical_route?.model_id ?? log.model_id;
+  const route = new URLSearchParams({source:'log', model_id:modelId ?? ''});
+  if (groupId) route.set('group_id', groupId);
+  else {
+    if (log.route_target_id) route.set('route_id',log.route_target_id);
+    if (log.route_group) route.set('route_group',log.route_group);
+    if (log.provider_id) route.set('provider_id',log.provider_id);
+  }
   const f = useTranslations('requestLogs.flow');
   const options = useTranslations('options');
   const common = useTranslations('common');
@@ -427,6 +440,7 @@ export function RequestLogFlow({
             )}
             {selection === 'route' && (
               <>
+                {canReadRoutes && modelId && <a className="underline" href={'/gateway/group-routes?'+route} target="_blank" rel="noreferrer">{tRoutes('title')} · {log.route_group} / {modelId} ↗</a>}
                 <Fields
                   rows={[
                     [t('detail.routeGroup'), normalizeRouteGroup(log.route_group)],

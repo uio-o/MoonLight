@@ -291,6 +291,7 @@ export interface GatewayRequestLog {
   route_target_id?: string | null;
   adapter?: string | null;
   route_trace?: string | null;
+  historical_route?: {group_id:string;model_id:string};
   /** 供应商展示名快照（`api_key_request_logs.provider_name`） */
   provider_name?: string | null;
   /** 供应商类型快照（`api_key_request_logs.provider_kind`；空串表示未分类，null 表示历史日志或非模型供应商请求） */

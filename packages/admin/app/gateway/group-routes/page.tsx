@@ -1,12 +1,10 @@
 "use client";
-import {
-	useState,
-	useEffect,
-	useCallback,
-	useLayoutEffect,
-	useRef,
-} from "react";
+import { Suspense, useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
+import { useSearchParams } from "next/navigation";
+import { legacySelection } from "./legacy";
 import { useTranslations } from "next-intl";
+import { ROUTE_SOURCE_PERMISSIONS } from "@/lib/admin-principal";
+import { RouteSourceChange } from "@/components/route-source-change";
 import { AdminPageTitle } from "@/components/admin-page-title";
 import { useAdminPageAccess } from "@/lib/admin-page-permissions";
 import {
@@ -23,18 +21,21 @@ import {
 	type Pending,
 	type Receipt,
 } from "./editor";
-import { Topology } from "./topology";
+import { Topology, type ResourceFilters } from "./topology";
 import { MappingPanel, type MappingContext } from "./mapping-panel";
 import { CurrentVersion } from "./current-version";
 import "./group-routes.css";
 
 type Session = {
 	modelSearch?: string;
+	selectedModelId?: string;
 	operation?: string;
 	draft: Draft;
 	pending?: Pending;
 	versionConflict?: boolean;
 	filter: string;
+	resourceFilters?: ResourceFilters;
+	selectedResourceId?: string;
 	view: "model" | "resource";
 	dirty: boolean;
 	listSearch?: string;
@@ -42,18 +43,38 @@ type Session = {
 	mapping?: MappingContext;
 	candidateOperations?: NonNullable<Pending["body"]["candidate_operations"]>;
 };
-function start(draft: Draft): Session {
-	return { draft, filter: "", view: "model", dirty: !draft.id };
+function start(draft: Draft, selectedModelId?: string): Session {
+	return {
+		draft,
+		selectedModelId: selectedModelId ?? draft.models[0]?.gateway_model_id,
+		filter: "",
+		view: "model",
+		dirty: !draft.id,
+	};
 }
 function persist(key: string, session: Session | null) {
 	try {
-		if (session && (session.dirty || session.mapping)) sessionStorage.setItem(key, JSON.stringify(session));
+		if (session && (session.dirty || session.mapping))
+			sessionStorage.setItem(key, JSON.stringify(session));
 		else sessionStorage.removeItem(key);
 	} catch {
 		/* Keep the in-memory draft when browser storage is unavailable. */
 	}
 }
 export default function GroupRoutesPage() {
+	return (
+		<Suspense>
+			<GroupRouteEntry />
+		</Suspense>
+	);
+}
+function GroupRouteEntry() {
+	const query = useSearchParams().toString();
+	return <GroupWorkspace key={query} query={query} />;
+}
+function GroupWorkspace({ query }: { query: string }) {
+	const [ready, setReady] = useState(false);
+	const focusResource = useRef<string | undefined>(undefined);
 	const t = useTranslations("groupRoutes");
 	const access = useAdminPageAccess();
 	const writable = access?.permissions.includes("routes.write") ?? false;
@@ -68,9 +89,20 @@ export default function GroupRoutesPage() {
 	const [saved, setSaved] = useState(false);
 	const [search, setSearch] = useState("");
 	const [current, setCurrent] = useState<Draft>();
+	const [selection, setSelection] = useState<ReturnType<typeof legacySelection>>();
+	const legacyResolved = useRef<string | undefined>(undefined);
+	const legacyOpen = useRef<(id?: string, modelId?: string, resourceId?: string) => Promise<void>>(
+		async () => {}
+	);
 	const draft = session?.draft;
+	const canEdit =
+		writable &&
+		(!draft?.migrated ||
+			ROUTE_SOURCE_PERMISSIONS.every((code) => access?.permissions.includes(code)));
 	const mapping = session?.mapping;
-	const canMap = access?.permissions.includes("providers.read") && access.permissions.includes("providers.write");
+	const canMap =
+		access?.permissions.includes("providers.read") &&
+		access.permissions.includes("providers.write");
 	const [mappingNotice, setMappingNotice] = useState("");
 	const [mappingRefreshFailed, setMappingRefreshFailed] = useState(false);
 	const mappingBusy = useRef(false);
@@ -87,32 +119,44 @@ export default function GroupRoutesPage() {
 	const listScroll = useRef(0);
 	const editorScroll = useRef(0);
 	const restore = useRef(false);
-	const workspace = () =>
-		page.current?.closest(".admin-workspace") ?? document.scrollingElement;
+	const workspace = () => page.current?.closest(".admin-workspace") ?? document.scrollingElement;
 	useLayoutEffect(() => {
 		if (mappingReturn.current !== null && editing && !mapping && !busy) {
-			const card = [...(page.current?.querySelectorAll<HTMLElement>("[data-route-model]") ?? [])].find(item => item.dataset.routeModel === mappingReturn.current?.model);
-			const target = mappingFocus.current?.isConnected ? mappingFocus.current : card ?? heading.current;
+			const card = [
+				...(page.current?.querySelectorAll<HTMLElement>("[data-route-model]") ?? []),
+			].find((item) => item.dataset.routeModel === mappingReturn.current?.model);
+			const target = mappingFocus.current?.isConnected
+				? mappingFocus.current
+				: card ?? heading.current;
 			target?.focus({ preventScroll: true });
 			const container = workspace();
 			if (container) container.scrollTop = mappingReturn.current.scroll;
 			mappingReturn.current = null;
 			return;
 		}
+		if (editing && !busy && focusResource.current) {
+			const target = Array.from(
+				page.current?.querySelectorAll<HTMLElement>("[data-route-resource]") ?? []
+			).find((item) => item.dataset.routeResource === focusResource.current);
+			focusResource.current = undefined;
+			if (target) {
+				restore.current = false;
+				target.focus({ preventScroll: true });
+				target.scrollIntoView({ block: "center" });
+				return;
+			}
+		}
 		if (!restore.current) return;
 		restore.current = false;
 		const previous = editing ? editorFocus.current : listFocus.current;
 		const fallback = editing ? heading.current : searchField.current;
 		const target =
-			previous?.isConnected &&
-			!previous.matches(":disabled") &&
-			!previous.closest("[hidden]")
+			previous?.isConnected && !previous.matches(":disabled") && !previous.closest("[hidden]")
 				? previous
 				: fallback;
 		target?.focus({ preventScroll: true });
 		const scroll = workspace();
-		if (scroll)
-			scroll.scrollTop = editing ? editorScroll.current : listScroll.current;
+		if (scroll) scroll.scrollTop = editing ? editorScroll.current : listScroll.current;
 	}, [editing, mapping, busy]);
 	useLayoutEffect(() => {
 		if (current) currentHeading.current?.focus();
@@ -131,17 +175,19 @@ export default function GroupRoutesPage() {
 	const refresh = useCallback(async () => {
 		const [list, options] = await Promise.all([
 			api<Group[]>("groups"),
-			api<Catalog>("group-route-catalog"),
+			api<Catalog>(query ? "group-route-catalog?legacy=1" : "group-route-catalog"),
 		]);
 		setGroups(list);
 		setCatalog(options);
-	}, []);
+	}, [query]);
 	useEffect(() => {
 		if (!access) return;
 		let active = true;
 		refresh()
 			.then(() => {
-				if (!active || !writable) return;
+				if (!active) return;
+				setReady(true);
+				if (!writable) return;
 				try {
 					const raw = sessionStorage.getItem(key);
 					if (raw) {
@@ -182,23 +228,38 @@ export default function GroupRoutesPage() {
 	}
 	async function refreshAfterMapping(context?: MappingContext) {
 		if (!session || !draft) return;
-		const route = draft.models.find(route => route.gateway_model_id === context?.model);
+		const route = draft.models.find((route) => route.gateway_model_id === context?.model);
 		const operation = session.operation ?? "responses";
-		const before = new Set(route && catalog ? availableTargets(draft, route, catalog, operation).map(target => target.resource) : []);
+		const before = new Set(
+			route && catalog
+				? availableTargets(draft, route, catalog, operation).map((target) => target.resource)
+				: []
+		);
 		setBusy(true);
 		setMappingRefreshFailed(false);
 		try {
 			const [options, latest] = await Promise.all([
-				api<Catalog>("group-route-catalog"), draft.id ? api<Draft>(detail(draft.id)) : null,
+				api<Catalog>("group-route-catalog"),
+				draft.id ? api<Draft>(detail(draft.id)) : null,
 			]);
 			setCatalog(options);
-			if (route) setMappingNotice(t("mappingRefreshed", { count: availableTargets(draft, route, options, operation).filter(target => !before.has(target.resource)).length }));
+			if (route)
+				setMappingNotice(
+					t("mappingRefreshed", {
+						count: availableTargets(draft, route, options, operation).filter(
+							(target) => !before.has(target.resource)
+						).length,
+					})
+				);
 			if (latest && latest.policy_version !== draft.policy_version) {
 				change({ ...session, dirty: true, mapping: undefined, versionConflict: true });
 				setCurrent(latest);
 			}
-		} catch { setMappingRefreshFailed(true); }
-		finally { setBusy(false); }
+		} catch {
+			setMappingRefreshFailed(true);
+		} finally {
+			setBusy(false);
+		}
 	}
 	async function closeMapping() {
 		if (!session?.mapping) return;
@@ -222,20 +283,46 @@ export default function GroupRoutesPage() {
 		window.addEventListener("popstate", back);
 		return () => window.removeEventListener("popstate", back);
 	}, [mapping, canMap, key]);
-	function patch(values: Partial<Draft>) {
-		if (!session || !writable || session.pending) return;
-		const previous = new Map(session.draft.models.map(route => [route.gateway_model_id, new Set(route.targets.map(target => target.resource_id))]));
-		const remembered = new Map(session.candidateOperations?.map(entry => [JSON.stringify([entry.model_id, entry.resource_id]), entry.operation]));
+	function patch(values: Partial<Draft>, selectedModelId = session?.selectedModelId) {
+		if (!session || !canEdit || session.pending) return;
+		const previous = new Map(
+			session.draft.models.map((route) => [
+				route.gateway_model_id,
+				new Set(route.targets.map((target) => target.resource_id)),
+			])
+		);
+		const remembered = new Map(
+			session.candidateOperations?.map((entry) => [
+				JSON.stringify([entry.model_id, entry.resource_id]),
+				entry.operation,
+			])
+		);
 		const operation = session.operation ?? "responses";
-		const candidateOperations = values.models?.flatMap(route => route.targets.flatMap(target => {
-			const model_id = route.gateway_model_id;
-			const resource_id = target.resource_id;
-			const addedFor = remembered.get(JSON.stringify([model_id, resource_id])) ?? (previous.get(model_id)?.has(resource_id) ? undefined : operation);
-			return addedFor ? [{ model_id, resource_id, operation: addedFor }] : [];
-		})) ?? session.candidateOperations;
-		change({ ...session, candidateOperations, dirty: true, draft: { ...session.draft, ...values } });
+		const candidateOperations =
+			values.models?.flatMap((route) =>
+				route.targets.flatMap((target) => {
+					const model_id = route.gateway_model_id;
+					const resource_id = target.resource_id;
+					const addedFor =
+						remembered.get(JSON.stringify([model_id, resource_id])) ??
+						(previous.get(model_id)?.has(resource_id) ? undefined : operation);
+					return addedFor ? [{ model_id, resource_id, operation: addedFor }] : [];
+				})
+			) ?? session.candidateOperations;
+		change({
+			...session,
+			selectedModelId,
+			candidateOperations,
+			dirty: true,
+			draft: { ...session.draft, ...values },
+		});
 	}
-	async function open(id?: string, trigger?: HTMLElement) {
+	async function open(
+		id?: string,
+		trigger?: HTMLElement,
+		selectedModelId?: string,
+		resourceId?: string
+	) {
 		if (session?.pending) {
 			if (closed && trigger) captureList(trigger);
 			setClosed(false);
@@ -249,7 +336,8 @@ export default function GroupRoutesPage() {
 			if (trigger && !editing) captureList(trigger);
 			editorFocus.current = null;
 			editorScroll.current = 0;
-			change(start(next));
+			focusResource.current = resourceId;
+			change(start(next, selectedModelId));
 			setCurrent(undefined);
 			setClosed(false);
 		} catch (e) {
@@ -258,14 +346,40 @@ export default function GroupRoutesPage() {
 			setBusy(false);
 		}
 	}
-	async function save() {
-		if (!session || !draft || busy || !writable || session.versionConflict)
+	useLayoutEffect(() => {
+		legacyOpen.current = (id, modelId, resourceId) => open(id, undefined, modelId, resourceId);
+	});
+	useEffect(() => {
+		if (!ready || !catalog || legacyResolved.current === query) return;
+		legacyResolved.current = query;
+		if (!query) {
+			setSelection(undefined);
 			return;
+		}
+		const result = legacySelection(new URLSearchParams(query), groups, catalog);
+		setSelection(result);
+		setClosed(true);
+		if (result.automatic) {
+			const [choice] = result.choices;
+			void legacyOpen.current(choice.group.id, choice.modelId, choice.resourceId);
+		}
+	}, [catalog, groups, query, ready]);
+	async function save() {
+		if (!session || !draft || busy || !canEdit || session.versionConflict) return;
+		const clear =
+			draft.id &&
+			!draft.models.length &&
+			groups.some((group) => group.id === draft.id && group.model_count > 0);
+		if (!session.pending && clear && !window.confirm(t("clearModels"))) return;
 		setBusy(true);
 		setError("");
 		setSaved(false);
 		let pending = session.pending ?? {
-			body: { ...payload(draft, crypto.randomUUID()), candidate_operations: session.candidateOperations },
+			body: {
+				...payload(draft, crypto.randomUUID()),
+				...(clear && { clear_models: true }),
+				candidate_operations: session.candidateOperations,
+			},
 		};
 		change({ ...session, dirty: true, pending });
 		try {
@@ -281,7 +395,13 @@ export default function GroupRoutesPage() {
 			const actual = await api<Draft>(detail(pending.receipt!.id));
 			if (!matches(actual, pending)) throw new Error(t("mismatch"));
 			await refresh();
-			change({ ...session, draft: actual, pending: undefined, candidateOperations: undefined, dirty: false });
+			change({
+				...session,
+				draft: actual,
+				pending: undefined,
+				candidateOperations: undefined,
+				dirty: false,
+			});
 			setSaved(true);
 		} catch (e) {
 			if (!pending.receipt && e instanceof RequestError) {
@@ -296,9 +416,7 @@ export default function GroupRoutesPage() {
 					setCurrent(undefined);
 				}
 			}
-			setError(
-				(e instanceof Error ? e.message : String(e)) + " · " + t("retained")
-			);
+			setError((e instanceof Error ? e.message : String(e)) + " · " + t("retained"));
 		} finally {
 			setBusy(false);
 		}
@@ -316,17 +434,14 @@ export default function GroupRoutesPage() {
 		}
 	}
 	function discardDraft() {
-		const message =
-			session?.pending && !session.pending.receipt
-				? "discardUnknown"
-				: "discard";
+		const message = session?.pending && !session.pending.receipt ? "discardUnknown" : "discard";
 		if (!window.confirm(t(message))) return;
 		change(null);
 		setCurrent(undefined);
 		closeEditor();
 		void refresh().catch((e) => setError(e.message));
 	}
-	const locked = !writable || busy || !!session?.pending;
+	const locked = !canEdit || busy || !!session?.pending;
 	return (
 		<div className="ml-page" ref={page}>
 			<header className="ml-title" hidden={!!mapping && !!canMap}>
@@ -359,6 +474,31 @@ export default function GroupRoutesPage() {
 			)}
 			{
 				<section className="ml-card" hidden={editing}>
+					{selection && (
+						<section className="ml-preview">
+							<p role="status">{t(selection.choices.length ? "chooseSource" : "legacyMissing")}</p>
+							<div className="ml-actions">
+								{selection.choices.map(({ group, modelId, resourceId }) => (
+									<button
+										type="button"
+										disabled={busy}
+										key={JSON.stringify([group.id, modelId, resourceId])}
+										onClick={(e) => void open(group.id, e.currentTarget, modelId, resourceId)}
+									>
+										{group.name} · {modelId} ·{" "}
+										{catalog?.resources.find((r) => r.id === resourceId)?.name} · {resourceId} ·{" "}
+										{group.id}
+									</button>
+								))}
+							</div>
+							{selection.routes.map((route) => (
+								<small key={route.id}>
+									OctaFuse · {route.route_group} · {route.model_id} → {route.provider_name} /{" "}
+									{route.provider_model_name} · {route.upstream_protocol} · {route.status}
+								</small>
+							))}
+						</section>
+					)}
 					<div className="ml-card-heading">
 						<h2>{t("groups")}</h2>
 						<input
@@ -386,9 +526,7 @@ export default function GroupRoutesPage() {
 					)}
 					<div className="ml-groups">
 						{groups
-							.filter((g) =>
-								g.name.toLowerCase().includes(search.toLowerCase())
-							)
+							.filter((g) => g.name.toLowerCase().includes(search.toLowerCase()))
 							.map((g) => (
 								<button
 									disabled={busy}
@@ -398,7 +536,27 @@ export default function GroupRoutesPage() {
 								>
 									<b>{g.name}</b>
 									<span>{g.enabled ? t("on") : t("off")}</span>
-									<small>{t("models", { count: g.model_count })}</small>
+									<small>
+										{t("models", { count: g.model_count })} · v{g.policy_version}
+									</small>
+									<small>
+										{g.billing_mode === "upstream_cost"
+											? t("cost")
+											: t("price") + " × " + g.billing_multiplier}
+										{g.break_even_enabled && " · " + t("breakEven")}
+									</small>
+									<small>
+										{g.model_ids
+											?.slice(0, 3)
+											.map((id) => catalog?.models.find((m) => m.id === id)?.name ?? id)
+											.join(" · ")}
+									</small>
+									{g.model_ids?.some(
+										(id) =>
+											!catalog?.references.some(
+												(r) => r.group_id === g.id && r.gateway_model_id === id
+											)
+									) && <small className="ml-error">{t("empty")}</small>}
 									<strong>{t("configure")} →</strong>
 								</button>
 							))}
@@ -406,21 +564,27 @@ export default function GroupRoutesPage() {
 					{!groups.length && <p>{catalog ? t("noGroups") : t("loading")}</p>}
 				</section>
 			}
-			{mapping && canMap && <MappingPanel context={mapping}
-				modelName={catalog?.models.find(model => model.id === mapping.model)?.name ?? mapping.model}
-				onBusy={value => { mappingBusy.current = value; }} close={() => {
-					if (window.history.state?.moonlightMapping === key) window.history.back();
-					else void closeMapping();
-				}} />}
+			{mapping && canMap && (
+				<MappingPanel
+					context={mapping}
+					modelName={
+						catalog?.models.find((model) => model.id === mapping.model)?.name ?? mapping.model
+					}
+					onBusy={(value) => {
+						mappingBusy.current = value;
+					}}
+					close={() => {
+						if (window.history.state?.moonlightMapping === key) window.history.back();
+						else void closeMapping();
+					}}
+				/>
+			)}
 			{session && draft && catalog && (
 				<form
 					hidden={!editing || (!!mapping && !!canMap)}
 					onFocusCapture={(e) => {
 						const target = e.target as HTMLElement;
-						if (
-							target !== heading.current &&
-							!target.hasAttribute("data-close-editor")
-						)
+						if (target !== heading.current && !target.hasAttribute("data-close-editor"))
 							editorFocus.current = target;
 					}}
 					onSubmit={(e) => {
@@ -433,91 +597,132 @@ export default function GroupRoutesPage() {
 							<h2 ref={heading} tabIndex={-1}>
 								{draft.id ? t("configure") : t("new")}
 							</h2>
-							<button
-								type="button"
-								disabled={busy}
-								data-close-editor
-								onClick={closeEditor}
-							>
+							<button type="button" disabled={busy} data-close-editor onClick={closeEditor}>
 								{session.dirty ? t("closeDraft") : t("close")}
 							</button>
 						</div>
-						<fieldset className="ml-settings" disabled={locked}>
-							<label>
-								{t("name")}
-								<input
-									required
-									maxLength={120}
-									value={draft.name}
-									onChange={(e) => patch({ name: e.target.value })}
+						<h3>{draft.name}</h3>
+						{draft.id && (draft.model_routing_enabled === false || draft.migrated) && (
+							<>
+								{!draft.model_routing_enabled && (
+									<>
+										<p>{t("groupImpact")}</p>
+										{draft.legacy_resources?.map((edge) => (
+											<small key={edge.resource_id}>
+												{catalog.resources.find((r) => r.id === edge.resource_id)?.name ??
+													edge.resource_id}{" "}
+												· {t(edge.enabled ? "on" : "off")} · {t("priority")} {edge.priority} ·{" "}
+												{t("weight")} {edge.weight}{" "}
+												{!draft.models.some((route) =>
+													route.targets.some((target) => target.resource_id === edge.resource_id)
+												) && t("unmapped")}
+											</small>
+										))}
+									</>
+								)}
+								<RouteSourceChange
+									groupId={draft.id}
+									rollback={!!draft.model_routing_enabled}
+									restoreEdit={draft.restore_edit}
+									disabled={locked || session.dirty}
+									onChanged={async () => {
+										await refresh();
+										await open(draft.id!, undefined, session.selectedModelId);
+									}}
 								/>
-							</label>
-							<label>
-								{t("description")}
-								<input
-									value={draft.description ?? ""}
-									maxLength={4000}
-									onChange={(e) =>
-										patch({ description: e.target.value || null })
-									}
-								/>
-							</label>
-							<div className="ml-toggles">
+							</>
+						)}
+						<details open={!draft.id}>
+							<summary>{t("groupSettings")}</summary>
+							<fieldset className="ml-settings" disabled={locked}>
 								<label>
+									{t("name")}
 									<input
-										type="checkbox"
-										checked={draft.enabled}
-										onChange={(e) => patch({ enabled: e.target.checked })}
+										required
+										maxLength={120}
+										value={draft.name}
+										onChange={(e) => patch({ name: e.target.value })}
 									/>
-									{t("enabled")}
 								</label>
 								<label>
+									{t("description")}
 									<input
-										type="checkbox"
-										disabled={!draft.allow_protocol_conversion}
-										checked={draft.prefer_request_protocol}
+										value={draft.description ?? ""}
+										maxLength={4000}
+										onChange={(e) => patch({ description: e.target.value || null })}
+									/>
+								</label>
+								<div className="ml-toggles">
+									<label>
+										<input
+											type="checkbox"
+											checked={draft.enabled}
+											onChange={(e) => patch({ enabled: e.target.checked })}
+										/>
+										{t("enabled")}
+									</label>
+									<label>
+										<input
+											type="checkbox"
+											disabled={!draft.allow_protocol_conversion}
+											checked={draft.prefer_request_protocol}
+											onChange={(e) => patch({ prefer_request_protocol: e.target.checked })}
+										/>
+										{t("prefer")}
+									</label>
+									<label>
+										<input
+											type="checkbox"
+											checked={draft.allow_protocol_conversion}
+											onChange={(e) => patch({ allow_protocol_conversion: e.target.checked })}
+										/>
+										{t("convert")}
+									</label>
+								</div>
+							</fieldset>
+							<fieldset className="ml-settings" disabled={locked}>
+								<label>
+									{billing("mode")}
+									<select
+										value={draft.billing_mode}
 										onChange={(e) =>
-											patch({ prefer_request_protocol: e.target.checked })
+											patch({ billing_mode: e.target.value as Draft["billing_mode"] })
 										}
-									/>
-									{t("prefer")}
+									>
+										<option value="model_price">{t("price")}</option>
+										<option value="upstream_cost">{t("cost")}</option>
+									</select>
 								</label>
 								<label>
+									{billing("multiplier")}
 									<input
-										type="checkbox"
-										checked={draft.allow_protocol_conversion}
-										onChange={(e) =>
-											patch({ allow_protocol_conversion: e.target.checked })
-										}
+										required
+										inputMode="decimal"
+										pattern="[0-9]{1,10}([.][0-9]{1,8})?"
+										value={draft.billing_multiplier}
+										disabled={draft.billing_mode === "upstream_cost"}
+										onChange={(e) => patch({ billing_multiplier: e.target.value })}
 									/>
-									{t("convert")}
 								</label>
-							</div>
-						</fieldset>
-						<fieldset className="ml-settings" disabled={locked}>
-							<label>{billing("mode")}
-								<select value={draft.billing_mode} onChange={e => patch({ billing_mode: e.target.value as Draft["billing_mode"] })}>
-									<option value="model_price">{t("price")}</option>
-									<option value="upstream_cost">{t("cost")}</option>
-								</select>
-							</label>
-							<label>{billing("multiplier")}
-								<input required inputMode="decimal" pattern="[0-9]{1,10}([.][0-9]{1,8})?" value={draft.billing_multiplier}
-									disabled={draft.billing_mode === "upstream_cost"} onChange={e => patch({ billing_multiplier: e.target.value })} />
-							</label>
-							<div className="ml-toggles">
-								<label><input type="checkbox" checked={draft.break_even_enabled} disabled={draft.billing_mode === "upstream_cost"}
-									onChange={e => patch({ break_even_enabled: e.target.checked })} />{t("breakEven")}</label>
-							</div>
-						</fieldset>
-						<small>
-							{t("costHint")}
-						</small>
+								<div className="ml-toggles">
+									<label>
+										<input
+											type="checkbox"
+											checked={draft.break_even_enabled}
+											disabled={draft.billing_mode === "upstream_cost"}
+											onChange={(e) => patch({ break_even_enabled: e.target.checked })}
+										/>
+										{t("breakEven")}
+									</label>
+								</div>
+							</fieldset>
+							<small>{t("costHint")}</small>
+						</details>
 					</div>
 					{session.versionConflict && current && (
 						<CurrentVersion
 							current={current}
-							draftVersion={draft.policy_version}
+							draft={draft}
 							catalog={catalog}
 							headingRef={currentHeading}
 							busy={busy}
@@ -545,24 +750,33 @@ export default function GroupRoutesPage() {
 						/>
 					)}
 					{mappingNotice && <p role="status">{mappingNotice}</p>}
-					{mappingRefreshFailed && <div role="alert" className="ml-error">{t("mappingRefreshFailed")} <button type="button" disabled={busy}
-						onClick={() => void refreshAfterMapping()}>{t("refresh")}</button></div>}
+					{mappingRefreshFailed && (
+						<div role="alert" className="ml-error">
+							{t("mappingRefreshFailed")}{" "}
+							<button type="button" disabled={busy} onClick={() => void refreshAfterMapping()}>
+								{t("refresh")}
+							</button>
+						</div>
+					)}
 					<Topology
 						group={draft}
 						catalog={catalog}
-						locked={locked}
+						locked={locked || draft.model_routing_enabled === false}
 						view={session.view}
 						filter={session.filter}
 						modelSearch={session.modelSearch ?? ""}
 						operation={session.operation ?? "responses"}
-						setModelSearch={(modelSearch) =>
-							change({ ...session, modelSearch })
-						}
+						selectedModelId={session.selectedModelId}
+						setSelectedModelId={(selectedModelId) => change({ ...session, selectedModelId })}
+						setModelSearch={(modelSearch) => change({ ...session, modelSearch })}
 						setOperation={(operation) => change({ ...session, operation })}
 						setView={(view) => change({ ...session, view })}
-						setFilter={(filter) => change({ ...session, filter })}
+						resourceFilters={session.resourceFilters}
+						selectedResourceId={session.selectedResourceId}
+						setResource={(selectedResourceId) => change({ ...session, selectedResourceId })}
+						setFilter={(filter, resourceFilters) => change({ ...session, filter, resourceFilters })}
 						onMap={canMap ? openMapping : undefined}
-						update={(models) => patch({ models })}
+						update={(models, selected) => patch({ models }, selected)}
 					/>
 					<footer className="ml-savebar">
 						<div role="status">
@@ -581,11 +795,7 @@ export default function GroupRoutesPage() {
 						</div>
 						<div className="ml-actions">
 							{session.versionConflict && (
-								<button
-									type="button"
-									disabled={busy}
-									onClick={() => void compareCurrent(session)}
-								>
+								<button type="button" disabled={busy} onClick={() => void compareCurrent(session)}>
 									{t("compareCurrent")}
 								</button>
 							)}
@@ -598,9 +808,7 @@ export default function GroupRoutesPage() {
 											const id = session.pending?.receipt?.id ?? draft.id;
 											if (!window.confirm(t("discard"))) return;
 											setBusy(true);
-											void (
-												id ? api<Draft>(detail(id)) : Promise.resolve(blank())
-											)
+											void (id ? api<Draft>(detail(id)) : Promise.resolve(blank()))
 												.then((next) => {
 													change(start(next));
 													setCurrent(undefined);
@@ -618,14 +826,11 @@ export default function GroupRoutesPage() {
 									{t("discardDraft")}
 								</button>
 							)}
-							{writable && (
+							{canEdit && (
 								<button
 									className="ml-primary"
 									disabled={
-										busy ||
-										!session.dirty ||
-										!draft.name.trim() ||
-										!!session.versionConflict
+										busy || !session.dirty || !draft.name.trim() || !!session.versionConflict
 									}
 									type="submit"
 								>

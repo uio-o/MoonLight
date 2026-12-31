@@ -43,7 +43,7 @@ test('MoonLight admin entry: group defaults, grant, PATCH, revoke, regrant and p
 			method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 		}, {
 			STORAGE_CONTEXT: storage,
-			ADMIN_IDENTITY: { type: 'api_key', id: 'admin_key:test', keyId: 'test', permissions: [permission] },
+			ADMIN_IDENTITY: { type: 'api_key', id: 'admin_key:test', keyId: user, permissions: method === 'PATCH' && permission === 'user_keys.write' ? [permission, 'routes.write'] : [permission] },
 		});
 	const rootRequest = (method: string, path: string, permission: AdminPermission, body?: unknown) =>
 		app.request('/admin/' + path, {
@@ -54,6 +54,7 @@ test('MoonLight admin entry: group defaults, grant, PATCH, revoke, regrant and p
 		});
 	t.after(async () => {
 		try {
+			await sql`DELETE FROM octafuse_gateway.admin_api_keys WHERE id=${user}`;
 			if (previousDefaultValue === undefined) {
 				await sql`DELETE FROM octafuse_gateway.system_config WHERE key = ${defaultGroupConfigKey}`;
 			} else {
@@ -75,8 +76,9 @@ test('MoonLight admin entry: group defaults, grant, PATCH, revoke, regrant and p
 	});
 	await sql`INSERT INTO octafuse_gateway.users (id, email) VALUES (${user}, ${user + '@example.test'})`;
 	await sql`INSERT INTO octafuse_gateway.users (id, email) VALUES (${noGroupUser}, ${noGroupUser + '@example.test'})`;
-	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id) VALUES
-		(${key}, ${keySecret}, ${user}), (${otherKey}, ${otherKeySecret}, ${user})`;
+	await sql`INSERT INTO octafuse_gateway.admin_api_keys(id,name,secret_key,key_prefix,permissions_json) VALUES(${user},${user},${crypto.randomUUID()},'test','["routes.write","user_keys.write"]')`;
+	await sql`INSERT INTO octafuse_gateway.api_keys (id, key, user_id, moonlight_enabled) VALUES
+		(${key}, ${keySecret}, ${user}, true), (${otherKey}, ${otherKeySecret}, ${user}, true)`;
 	assert.equal((await request('POST', 'groups', 'routes.read', { name: first })).status, 403);
 	assert.equal((await request('GET', 'groups', 'users.write')).status, 403);
 	for (const body of [null, [], { name: first, enabled: 1 }, { name: first, selection_strategy: null }, { name: first, routes: [] }]) {

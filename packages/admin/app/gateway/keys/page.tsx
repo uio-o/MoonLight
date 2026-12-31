@@ -27,6 +27,7 @@ import {
   PlusIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
+import { RouteSourceChange, type KeySource } from '@/components/route-source-change';
 import { useAdminPagePermissions } from '@/lib/admin-page-permissions';
 import { readApiJson } from '@/lib/api-json';
 import { formatGatewayDateTime } from '@/lib/datetime';
@@ -140,6 +141,7 @@ export default function GatewayKeysPage() {
     metadata: '',
     rateLimitRpm: '',
   });
+  const [source, setSource] = useState<KeySource>();
   const [accessForm, setAccessForm] = useState({ groupId: '', mode: 'all' as 'all' | 'allowlist' | 'denylist', modelIds: '' });
   const [accessGroups, setAccessGroups] = useState<AccessGroup[]>([]);
   const [accessLoaded, setAccessLoaded] = useState(false);
@@ -298,13 +300,15 @@ export default function GatewayKeysPage() {
       rateLimitRpm: keyRpm(key) == null ? '' : String(keyRpm(key)),
     });
     setAccessForm({ groupId: '', mode: 'all', modelIds: '' });
+    setSource(undefined);
     setAccessGroups([]);
     setAccessLoaded(false);
     setSaveError('');
     try {
       const response = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(key.id)}/access`);
-      const result = await readApiJson<{ key: { moonlight_group_id: string | null; moonlight_model_access_mode: 'all' | 'allowlist' | 'denylist'; moonlight_model_ids: string[] }; groups: AccessGroup[] }>(response);
+      const result = await readApiJson<{ key: KeySource & { moonlight_model_access_mode: 'all' | 'allowlist' | 'denylist'; moonlight_model_ids: string[] }; groups: AccessGroup[] }>(response);
       if (result.success && result.data) {
+        setSource(result.data.key);
         setAccessGroups(result.data.groups);
         setAccessForm({
           groupId: result.data.key.moonlight_group_id ?? '',
@@ -321,6 +325,32 @@ export default function GatewayKeysPage() {
     setShowEditModal(true);
   };
 
+  const tRoutes = useTranslations('groupRoutes');
+  const saveAccess = async () => {
+    if (!selectedKey || !source?.moonlight_enabled || !accessForm.groupId) return;
+    setIsSaving(true);
+    setSaveError('');
+    try {
+      const modelIds = accessForm.modelIds.split(/[\s,]+/).map(value => value.trim()).filter(Boolean);
+      const accessResponse = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(selectedKey.id)}/access`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ group_id: accessForm.groupId, mode: accessForm.mode, ...(accessForm.mode === 'all' ? {} : { model_ids: modelIds }) }),
+      });
+      const accessData = await readApiJson(accessResponse);
+      if (!accessData.success) {
+        setSaveError(accessData.message || t('errors.accessSave'));
+        return;
+      }
+      setShowEditModal(false);
+      await fetchKeys();
+    } catch {
+      setSaveError(t('errors.accessSave'));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleEditSave = async () => {
     if (!selectedKey) return;
     setSaveError('');
@@ -328,10 +358,7 @@ export default function GatewayKeysPage() {
       setSaveError(t('errors.accessLoad'));
       return;
     }
-    if (!accessForm.groupId) {
-      setSaveError(t('errors.groupRequired'));
-      return;
-    }
+
     setIsSaving(true);
 
     try {
@@ -353,17 +380,6 @@ export default function GatewayKeysPage() {
 
       const data = await readApiJson(response);
       if (data.success) {
-        const modelIds = accessForm.modelIds.split(/[\s,]+/).map(value => value.trim()).filter(Boolean);
-        const accessResponse = await fetch(`/api/admin/moonlight/keys/${encodeURIComponent(selectedKey.id)}/access`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ group_id: accessForm.groupId, mode: accessForm.mode, ...(accessForm.mode === 'all' ? {} : { model_ids: modelIds }) }),
-        });
-        const accessData = await readApiJson(accessResponse);
-        if (!accessData.success) {
-          setSaveError(accessData.message || t('errors.accessSave'));
-          return;
-        }
         setShowEditModal(false);
         fetchKeys();
       } else {
@@ -1233,14 +1249,14 @@ export default function GatewayKeysPage() {
                 <h3 className="text-sm font-medium text-gray-800">{t('moonlightAccess')}</h3>
                 <label className="block text-sm text-gray-700">
                   {t('moonlightGroup')}
-                  <select value={accessForm.groupId} onChange={event => setAccessForm(current => ({ ...current, groupId: event.target.value }))} className={inputClass}>
+                  <select disabled={!permissions.includes('routes.write')} value={accessForm.groupId} onChange={event => setAccessForm(current => ({ ...current, groupId: event.target.value }))} className={inputClass}>
                     {!accessForm.groupId && <option value="" disabled>{t('unboundGroup')}</option>}
                     {accessGroups.filter(group => group.authorized).map(group => <option key={group.id} value={group.id}>{group.name}{group.enabled ? '' : ` · ${t('disabledGroup')}`}</option>)}
                   </select>
                 </label>
                 <label className="block text-sm text-gray-700">
                   {t('modelAccessMode')}
-                  <select value={accessForm.mode} onChange={event => setAccessForm(current => ({ ...current, mode: event.target.value as 'all' | 'allowlist' | 'denylist' }))} className={inputClass}>
+                  <select disabled={!source?.moonlight_enabled} value={accessForm.mode} onChange={event => setAccessForm(current => ({ ...current, mode: event.target.value as 'all' | 'allowlist' | 'denylist' }))} className={inputClass}>
                     <option value="all">{t('modelAccessAll')}</option>
                     <option value="allowlist">{t('modelAccessAllowlist')}</option>
                     <option value="denylist">{t('modelAccessDenylist')}</option>
@@ -1248,9 +1264,14 @@ export default function GatewayKeysPage() {
                 </label>
                 {accessForm.mode !== 'all' && <label className="block text-sm text-gray-700">
                   {t('modelIds')}
-                  <textarea rows={3} value={accessForm.modelIds} onChange={event => setAccessForm(current => ({ ...current, modelIds: event.target.value }))} className={`${inputClass} font-mono text-xs`} placeholder={t('modelIdsHint')} />
+                  <textarea rows={3} disabled={!source?.moonlight_enabled} value={accessForm.modelIds} onChange={event => setAccessForm(current => ({ ...current, modelIds: event.target.value }))} className={`${inputClass} font-mono text-xs`} placeholder={t('modelIdsHint')} />
                 </label>}
-                <KeyModelPreview groups={accessGroups} form={accessForm} />
+                {source && (!source.moonlight_enabled || source.migrated) && selectedKey && <RouteSourceChange
+                keyId={selectedKey.id} groupId={accessForm.groupId} rollback={source.moonlight_enabled}
+                disabled={isSaving || (source.moonlight_enabled && source.moonlight_group_id !== accessForm.groupId)}
+                onChanged={async () => { setShowEditModal(false); await fetchKeys(); }} />}
+              <KeyModelPreview groups={accessGroups} form={accessForm} />
+                {source?.moonlight_enabled && <button type="button" className="admin-primary rounded px-3 py-2 text-sm disabled:opacity-50" disabled={!canWrite || !accessForm.groupId || isSaving} onClick={() => void saveAccess()}>{tRoutes('saveAccess')}</button>}
                 {!accessForm.groupId && <p className="text-xs text-amber-700">{t('unboundHint')}</p>}
               </section>
               <details
@@ -1395,7 +1416,7 @@ export default function GatewayKeysPage() {
                   disabled={!canWrite || !accessLoaded || isSaving || isDeleting || statusTogglingId != null}
                   className="h-9 rounded-lg admin-primary px-4 text-xs disabled:opacity-50"
                 >
-                  {isSaving ? tCommon('savingDots') : tCommon('save')}
+                  {isSaving ? tCommon('savingDots') : tRoutes('saveMetadata')}
                 </button>
               </div>
             </footer>

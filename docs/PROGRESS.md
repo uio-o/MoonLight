@@ -4,6 +4,70 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## M8.5 统一分组路由入口（2026-12-31）
+
+本地候选工作树为 /workspace/AI网关开发-worktrees/AI-kettu-m8-5/moonlight，分支 kettu/m8-5，基线 fb4ccde115febc59ce214e5f31ea872e96b98e0d（PR #17 合并提交）。主仓 /workspace/AI网关开发/moonlight 仅作基线核对，候选改动留在该独立工作树，未提交、未推送、未部署。
+
+- 侧栏保留供应商（Providers）、模型（Models）、分组（Groups）。旧 `/gateway/routes` 与分组共用 `routes.read` 门禁和编辑器。模型与供应商详情从新标签页打开原路由和模型筛选，原页保留筛选、弹窗和位置。请求日志使用历史跟踪或结算记录里的组和模型 ID。只有名称、多个资源、多个分组时列出来源供选择，已删除的组 ID 显示失效。供应商按站点或端点供应商匹配，资源按资源 ID 匹配。
+- 分组卡片和新建入口共用一份草稿。模型、资源两个视角共享优先级、层策略、权重、粘性和协议覆盖。按站点、账号、上游分组和别名过滤，使用 Core 的端点、协议、转换和价格判定。保留失效关联和空路由，清空已有组全部模型需要显式确认。一次提交组信息、计费和路由，版本冲突保留草稿并显示当前配置。
+- 复现旧组普通改名后变为逐模型来源且原关联数从 1 变为 0，旧密钥仅有 `user_keys.write` 也会切源。修复后普通改名返回 200，`model_routing_enabled=false` 且原关联数为 1。原权限改绑返回 403，直接用完整权限对旧密钥执行访问设置 PATCH 返回 409。已启用的密钥换组需 `user_keys.write`、`routes.write` 和目标用户授权。
+- 两类来源切换共用 `POST /api/admin/moonlight/route-source/preview` 和 `/confirm`。预览和确认均复核 `routes.write`、`providers.write`、`models.read`、`user_keys.write`、`users.write`。确认绑定操作者、请求 ID、目标、版本和依赖。事务内锁定组、映射、策略、授权和引用，写入版本化审计与回执。原整组关联保留，切换时固定当前逐模型投影，包含停用项和并列次序。旧密钥切换保留原路由池、名单和归属。
+- 迁移后编辑分组需具备与切换来源相同的五项权限。保存后可打开“预览恢复上次编辑”（Preview undo of last edit），查看当前版本、目标版本、名称、计费、模型策略、资源与权重。每次确认恢复上一次保存前的完整配置，生成新策略版本并继续使用逐模型路由。多次编辑按保存顺序逆向逐次恢复。
+- 恢复全部编辑后，打开分组的“预览回退”（Preview rollback），核对策略、计价、原关联和引用再单独确认。密钥在访问设置中预览回退。回退以新版本恢复原来源。依赖与切换后快照不符时返回 409，需核对变更；撤权后重新检查权限。旧密钥的原始路由策略按全局目录核对，其他路由的变动也可能要求重新预览。未新增数据库迁移。
+
+### M8.5 第四轮返修
+
+- 返修前按下方命令核对原工作树，35 文件指纹为 `d1337972 f26edda9 846d9976 0ac192eb 10b48ed8 b2a37085 2cf0b198 47c347a4`（每八位分隔）。与第三轮清理前、清理后和复审现场的磁盘结果一致。Git 工作树列表中只有一个 `kettu/m8-5`。本轮在运行完整套件前固定文件内容，在联测后和清理后复算。最终指纹随工作流交接记录分段提供。
+- 隔离 PostgreSQL 定向联测先复现组级选路策略和粘性有效期不同时恢复确认返回 409。`restoreEdit` 现从目标快照同时恢复 `selection_strategy` 与 `sticky_idle_ttl_seconds`。预览显示当前与目标版本的组策略及有效期。普通编辑器只修改模型覆盖，测试通过隔离库和实际版本写入函数构造两次组级策略变更，随后通过管理接口预览、确认恢复。历史配置使用合成数据。
+- `group-routes.integration.test.ts` 定向回归 5/5。原六个版本的用例加入两次组级变更与两次恢复，共核对十个连续版本。通过实际代理核对 `priority`（3600 秒）恢复至 `sticky_priority`（90 秒），再恢复至 `weighted`（3600 秒）。主资源返回 503 后备用成功，在隔离库调整成功结算记录时间，40 秒时粘性命中备用，120 秒时过期并回到主资源。另用同层两资源验证编辑恢复前后的实际加权选路均符合 Core 按亲和键计算的顺序。各次请求复核模型列表、日志、成本、结算与预算增量。
+- 在候选根目录分别执行以下只读命令，包含未跟踪的新文件。核对交接值时按顺序拼接十六进制分段。
+
+```bash
+git ls-files -mo --exclude-standard | wc -l
+git ls-files -mo --exclude-standard -z | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+```
+
+### M8.5 第三轮返修
+
+- 复核第二轮候选的 34 文件指纹 `4afc9591…`。在隔离 PostgreSQL 复现迁移组仅凭 `routes.write` 保存权重 27 返回 200。旧回退确认和再次预览来源回退均已返回 409，数据库保留权重 27。此时缺少恢复编辑前主备和计费配置的入口。
+- 修复后，普通保存与回执重试均复核迁移组权限。每次保存都将完整前后状态、摘要、请求 ID、上一版本和可恢复的变更 ID 写入同事务的审计记录。`action=restore` 逐次恢复编辑，`action=rollback` 仅在无待恢复编辑时回退来源。预览令牌绑定当前状态、版本链和目标快照。恢复按快照重建模型、层策略和精确资源顺序；回退来源只移除迁移时固定且逐字段匹配的关系，启用留存的原始动态关联。事务提交前复核恢复结果与原快照，策略版本和更新时间按本次生成。依赖漂移、旧确认或名称冲突返回 409。历史版本的审计记录保留。
+- 在下方同一批命令中，`group-routes.integration.test.ts` 用真实管理接口依次迁移、保存两次、恢复两次、回退，断言 6 个相连版本、原始关联、停用项、模型覆盖和资源顺序。仅路由写权限、实时权限降级和低权限回执重放均返回 403。权重 27 和新主备保存后直接回退返回 409。竞争恢复返回 200 与 409。用重名冲突使恢复在写入子表后失败，回读配置和版本与失败前一致，审计无新增。旧确认在配置恢复到相同值后仍返回 409。相同下游密钥实测命中资源二、编辑后命中资源一、恢复及回退后均命中资源二，并核对模型列表、成本与扣费。
+- 浏览器在迁移组修改权重至 27 并保存，取消恢复后回读仍为 27。确认恢复后逐模型来源继续生效，配置等于保存前快照。再次确认回退后恢复动态来源。保存、恢复、回退分别令实际组策略版本递增 1。
+
+### M8.5 返修复验
+
+本机使用 Node.js 24.24.0、独立回环 PostgreSQL 16.16 和合成数据。53 项迁移首次应用成功，再次执行跳过 53 项。下列串行单测和联测最终通过 154/154，零跳过。自建账号登录，模拟上游仅在回环地址监听。Kettu 浏览器确认分组入口加载，Playwright 1.66.1 在 Chromium 上完成交互。临时服务和测试库已清理。独立复审和验收待工作流执行。
+
+- 分组联测覆盖同请求并发创建、同版本更新 200/409、提交前后中断重试、过期映射、路由池、名单及管理员权限变更。旧组快照包含停用且未映射的权重 7 资源，回退后原关联逐项相等。空路由移除可调用模型，补回后恢复。
+- 同一下游密钥迁移前、确认后、回退后核对 `/v1/models` 及实际聊天请求。旧链返回模型 A，迁移后返回 A、B，回退后恢复 A。出站依次为旧上游、资源一、旧上游。样本每次计量成本为 `0.000002`，日志实扣等于用户已用预算增量，MoonLight 结算的上游成本和实扣分别与日志相等。整组迁移前后和回退后均选资源二。同模型、同密钥换组后注入主资源 503，实测两组尝试顺序为二→一和一→二。
+- 桌面 1280 × 900、窄屏 390 × 844，开启减少动效。三把上游密钥仅确认两把，验证独立账号入口、筛选、双视角编辑、补映射后退、主备权重重载、同名冲突、停用和原 ID 恢复、多义书签、已删及精确历史链接、日志结算中的组和模型、弹窗焦点、取消、两类确认与回退。按请求协议优先、允许转换的开开／关开／开关／关关次序，Responses 实际出站为 B／A／B／B，B 有同协议时直达。
+- 四种语言 `groupRoutes` 的 149 个键一致。管理端类型检查、Admin Docker 构建、Proxy 构建通过。完整管理端 lint 有 5 条既有警告。首次文档检查缺少官网目录模板。按 CI 的稀疏检出方式，在候选树临时依赖目录准备 `OctaFuse/octafuse-website` 的 `catalog`（`6a71568765a3`）并设置 `OCTAFUSE_WEBSITE_ROOT` 后，文档检查 4/4 通过。
+
+在候选根目录按下方 M8.4“复跑本地候选”准备依赖、Core、专用的 `MOONLIGHT_TEST_DATABASE_URL` 以及 Playwright Chromium。已有可执行 Chromium 时可用 `CHROMIUM_PATH` 指定路径。以下命令使用 Bash，浏览器脚本自建临时库并在结束后删除。
+
+```bash
+DATABASE_URL="$MOONLIGHT_TEST_DATABASE_URL" npm run db:migrate:pg
+npm run typecheck:admin
+npm run lint -w @octafuse/admin
+node_modules/.bin/tsx --tsconfig packages/admin/tsconfig.json --test --test-concurrency=1 \
+  packages/admin/lib/routes/admin/{supplier,account-access,discovery,sub2api,group-routes,moonlight-billing}.integration.test.ts \
+  packages/admin/lib/routes/admin/moonlight.test.ts \
+  packages/proxy/src/routes/v1/moonlight-{text,image}.integration.test.ts \
+  packages/admin/app/gateway/group-routes/editor.test.ts \
+  packages/admin/app/gateway/providers/components/supplier-mutation-error.test.ts \
+  packages/admin/lib/{admin-nav.test,services/admin/provider-import-preset.test}.ts \
+  packages/core/src/moonlight-routing.test.ts
+npm run build:docker -w @octafuse/admin
+npm run build -w @octafuse/proxy
+cp -R packages/admin/public packages/admin/.next/standalone/packages/admin/
+cp -R packages/admin/.next/static packages/admin/.next/standalone/packages/admin/.next/
+node_modules/.bin/tsx scripts/smoke/test-moonlight-m84-browser.mjs
+git clone --depth 1 --sparse --filter=blob:none https://github.com/OctaFuse/octafuse-website.git node_modules/.m85/octafuse-website
+git -C node_modules/.m85/octafuse-website sparse-checkout set catalog
+OCTAFUSE_WEBSITE_ROOT="$PWD/node_modules/.m85/octafuse-website" npm run test:docs
+git diff --check
+```
+
 ## M8.4 逐资源模型映射候选（2026-12-31）
 
 实际 Git 根为 `/workspace/AI网关开发-worktrees/AI-kettu-m8-4/moonlight`，候选分支为 `kettu/m8-4`，基线为 `ea148c016ca9e90c211d56b4c030c34422c60795`（PR #16）。源仓为 `/workspace/AI网关开发/moonlight`，核对本地 `v2/develop` 与远端跟踪引用一致。候选仅供本地审核与验收。

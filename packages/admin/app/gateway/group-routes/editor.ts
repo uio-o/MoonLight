@@ -18,6 +18,10 @@ export type Resource = {
 	account: string;
 	status: string;
 	site_id?: string;
+	provider_id?: string | null;
+	account_id?: string;
+	upstream_group_id?: string | null;
+	resource_kind?: string;
 	upstream_group?: string | null;
 };
 type Entry = {
@@ -37,12 +41,34 @@ export type Mapping = {
 	resource_id: string;
 	gateway_model_id: string;
 	upstream_model_name: string;
+	upstream_protocol?: string;
 	enabled: boolean;
 	available: boolean;
-	unavailable_reason?: "resourceInactive" | "supplierInactive" | "accountInactive" | "upstreamGroupInactive" | "credentialMissing" | null;
+	unavailable_reason?:
+		| "resourceInactive"
+		| "supplierInactive"
+		| "accountInactive"
+		| "upstreamGroupInactive"
+		| "credentialMissing"
+		| null;
 	endpoints: Endpoint[];
 };
+export type LegacyRoute = {
+	id: string;
+	model_id: string;
+	provider_id: string;
+	route_group: string;
+	status: string;
+	upstream_protocol: string;
+	provider_model_name: string;
+	provider_kind: string;
+	provider_name: string;
+	vendor: string;
+	display_name: string;
+	kind: string;
+};
 export type Catalog = {
+	routes?: LegacyRoute[];
 	models: { id: string; name: string; enabled: boolean }[];
 	resources: Resource[];
 	mappings: Mapping[];
@@ -59,9 +85,49 @@ export type Group = {
 	enabled: boolean;
 	policy_version: number;
 	model_count: number;
+	model_ids?: string[];
+	billing_mode?: string;
+	billing_multiplier?: string;
+	break_even_enabled?: boolean;
 };
+export function resolveLegacyGroups(
+	groups: Group[],
+	catalog: Catalog,
+	options: {
+		groupId?: string | null;
+		modelIds?: string[];
+		resourceId?: string | null;
+		providerIds?: string[];
+	}
+) {
+	const { groupId, modelIds = [], resourceId, providerIds = [] } = options;
+	const scoped = !!resourceId || providerIds.length > 0;
+	if (!groupId && !modelIds.length && !scoped) return [];
+	const resources = new Map(catalog.resources.map((resource) => [resource.id, resource]));
+	return groups.filter((group) => {
+		if (groupId && group.id !== groupId) return false;
+		const refs = catalog.references.filter((ref) => {
+			if (ref.group_id !== group.id || (resourceId && resourceId !== ref.resource_id)) return false;
+			const resource = resources.get(ref.resource_id);
+			return (
+				!providerIds.length ||
+				providerIds.some((id) => resource?.site_id === id || resource?.provider_id === id)
+			);
+		});
+		if (!modelIds.length) return !scoped || !!refs.length;
+		return modelIds.every(
+			(id) =>
+				(!scoped && group.model_ids?.includes(id)) ||
+				refs.some((ref) => ref.gateway_model_id === id)
+		);
+	});
+}
 export type Draft = Omit<GroupRouteSave, "request_id"> & {
 	id: string | null;
+	model_routing_enabled?: boolean;
+	migrated?: boolean;
+	restore_edit?: boolean;
+	legacy_resources?: RouteTarget[];
 	selection_strategy: string;
 	sticky_idle_ttl_seconds: number;
 	billing_mode: "model_price" | "upstream_cost";
@@ -127,11 +193,7 @@ export function payload(draft: Draft, request_id: string): GroupRouteSave {
 }
 export function matches(saved: Draft, pending: Pending) {
 	const { body, receipt } = pending;
-	if (
-		!receipt ||
-		saved.id !== receipt.id ||
-		saved.policy_version !== receipt.policy_version
-	)
+	if (!receipt || saved.id !== receipt.id || saved.policy_version !== receipt.policy_version)
 		return false;
 	function normalize(input: GroupRouteSave) {
 		const models = input.models
@@ -154,7 +216,12 @@ export function matches(saved: Draft, pending: Pending) {
 			input.prefer_request_protocol,
 			input.allow_protocol_conversion,
 			body.billing_mode === undefined ? null : input.billing_mode,
-			body.billing_multiplier === undefined ? null : input.billing_multiplier?.replace(/^0+(?=\d)/, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, ""),
+			body.billing_multiplier === undefined
+				? null
+				: input.billing_multiplier
+						?.replace(/^0+(?=\d)/, "")
+						.replace(/(\.\d*?)0+$/, "$1")
+						.replace(/\.$/, ""),
 			body.break_even_enabled === undefined ? null : input.break_even_enabled,
 			models,
 		]);
@@ -166,8 +233,7 @@ export function sorted(targets: RouteTarget[]) {
 }
 export function move(targets: RouteTarget[], from: number, to: number) {
 	const result = sorted(targets);
-	if (from < 0 || to < 0 || from >= result.length || to >= result.length)
-		return result;
+	if (from < 0 || to < 0 || from >= result.length || to >= result.length) return result;
 	const levels = result.map((t) => t.priority);
 	const [target] = result.splice(from, 1);
 	result.splice(to, 0, target);
@@ -179,42 +245,49 @@ export function addTarget(route: ModelRoute, resource_id: string) {
 		Math.max(10, ...Object.keys(route.tier_strategies).map(Number));
 	return {
 		...route,
-		targets: [
-			...route.targets,
-			{ resource_id, priority, weight: 1, enabled: true },
-		],
-		tier_strategies: {
-			...route.tier_strategies,
-			[priority]: route.tier_strategies[priority] ?? "weight_priority",
-		},
+		targets: [...route.targets, { resource_id, priority, weight: 1, enabled: true }],
+		tier_strategies: route.targets.length
+			? route.tier_strategies
+			: {
+					...route.tier_strategies,
+					[priority]: route.tier_strategies[priority] ?? "weight_priority",
+			  },
 	} as ModelRoute;
 }
 export function inheritedStrategy(group: Draft): MoonlightSelectionStrategy {
-	return group.selection_strategy === "weighted" ||
-		group.selection_strategy === "sticky_priority"
+	return group.selection_strategy === "weighted" || group.selection_strategy === "sticky_priority"
 		? group.selection_strategy
 		: "priority";
 }
-export function availableTargets(group: Draft, route: ModelRoute, catalog: Catalog, operation: string) {
-	if (!catalog.models.some(model => model.id === route.gateway_model_id && model.enabled)) return [];
-	const existing = new Set(route.targets.map(target => target.resource_id));
-	const targets = [...new Set(catalog.mappings.filter(mapping => mapping.gateway_model_id === route.gateway_model_id &&
-		mapping.enabled && mapping.available && !existing.has(mapping.resource_id)).map(mapping => mapping.resource_id))]
-		.map(resource_id => ({ resource_id, priority: 10, weight: 1, enabled: true }));
+export function availableTargets(
+	group: Draft,
+	route: ModelRoute,
+	catalog: Catalog,
+	operation: string
+) {
+	if (!catalog.models.some((model) => model.id === route.gateway_model_id && model.enabled))
+		return [];
+	const existing = new Set(route.targets.map((target) => target.resource_id));
+	const targets = [
+		...new Set(
+			catalog.mappings
+				.filter(
+					(mapping) =>
+						mapping.gateway_model_id === route.gateway_model_id &&
+						mapping.enabled &&
+						mapping.available &&
+						!existing.has(mapping.resource_id)
+				)
+				.map((mapping) => mapping.resource_id)
+		),
+	].map((resource_id) => ({ resource_id, priority: 10, weight: 1, enabled: true }));
 	return preview(group, { ...route, targets }, catalog.mappings, operation);
 }
 
-export function preview(
-	group: Draft,
-	route: ModelRoute,
-	maps: Mapping[],
-	operation: string
-) {
-	const conversion =
-		route.allow_protocol_conversion ?? group.allow_protocol_conversion;
+export function preview(group: Draft, route: ModelRoute, maps: Mapping[], operation: string) {
+	const conversion = route.allow_protocol_conversion ?? group.allow_protocol_conversion;
 	const prefer = route.prefer_request_protocol ?? group.prefer_request_protocol;
-	const requireCost =
-		group.break_even_enabled || group.billing_mode === "upstream_cost";
+	const requireCost = group.break_even_enabled || group.billing_mode === "upstream_cost";
 	const candidates: MoonlightResourceCandidate[] = [];
 	const attempts = new Map<
 		string,
@@ -256,8 +329,7 @@ export function preview(
 							}))
 					)
 			);
-		const selected =
-			choices.find((c) => c.direct) ?? (conversion ? choices[0] : undefined);
+		const selected = choices.find((c) => c.direct) ?? (conversion ? choices[0] : undefined);
 		if (!selected) continue;
 		attempts.set(target.resource_id, selected);
 		candidates.push({
@@ -271,8 +343,7 @@ export function preview(
 		});
 	}
 	const requestProtocol =
-		candidates[0]?.requestProtocols[0] ??
-		candidates[0]?.conversionProtocols?.[0];
+		candidates[0]?.requestProtocols[0] ?? candidates[0]?.conversionProtocols?.[0];
 	if (!requestProtocol) return [];
 	return planMoonlightResourceAttempts(candidates, {
 		requestProtocol,
@@ -284,7 +355,7 @@ export function preview(
 		preview: true,
 	}).map((candidate) => attempts.get(candidate.resourceId)!);
 }
-export { api, RequestError } from '@/lib/moonlight-api';
+export { api, RequestError } from "@/lib/moonlight-api";
 export function detail(id: string) {
 	return "groups/" + encodeURIComponent(id) + "/routes";
 }
