@@ -70,6 +70,7 @@ MiniMax H3 Image 使用新版图像端点，`image-01` 系列使用旧版端点�
 | `qwen-image-2.1-turbo` | Qwen Image 2.1 Turbo | [百炼 DashScope](../architecture/dashscope-image.md) | `per_image` | ¥0.1/张 | $0.016/张 | 一口价 | `aliyun-image.json` |
 | `qwen-image-3.0` | Qwen Image 3.0 | [百炼 DashScope](../architecture/dashscope-image.md) | `per_image` | ¥0.18/张 | $0.03/张 | 参考图 | `aliyun-image.json` |
 | `qwen-image-3.0-pro` | Qwen Image 3.0 Pro | [百炼 DashScope](../architecture/dashscope-image.md) | `per_image` | ¥0.25/张 | $0.04/张 | `by_size`、参考图 | `aliyun-image.json` |
+| `qwen-image-3.5` | Qwen Image 3.5 | [百炼 DashScope](../architecture/dashscope-image.md) | `per_image` | ¥0.08/张 | $0.012/张 | `by_size`、参考图 | `aliyun-image.json` |
 | `wan2.7-image` | Wan 2.7 Image | [百炼 DashScope](../architecture/dashscope-image.md) | `per_image` | ¥0.2/张 | $0.03/张 | 一口价 | `aliyun-image.json` |
 | `wan2.7-image-pro` | Wan 2.7 Image Pro | [百炼 DashScope](../architecture/dashscope-image.md) | `per_image` | ¥0.5/张 | $0.075/张 | 一口价 | `aliyun-image.json` |
 | `doubao-seedream-5-0` | Doubao Seedream 5.0 | [火山方舟 Seedream](../architecture/volcengine-image.md) | `per_image` | ¥0.22/张 | $0.035/张 | 一口价 | `bytedance-image.json` |
@@ -107,6 +108,9 @@ MiniMax H3 Image 使用新版图像端点，`image-01` 系列使用旧版端点�
 | `qwen-image-3.0-pro` | `by_size` · `1k` | ¥0.25 | $0.04 |
 | `qwen-image-3.0-pro` | `by_size` · `2k` | ¥0.5 | $0.075 |
 | `qwen-image-3.0-pro` | 参考图 `input.default` | ¥0.02 | $0.003 |
+| `qwen-image-3.5` | `by_size` · `1k` | ¥0.08 | $0.012 |
+| `qwen-image-3.5` | `by_size` · `2k` | ¥0.16 | $0.024 |
+| `qwen-image-3.5` | 参考图 `input.default` | ¥0.05 | $0.008 |
 | `doubao-seedream-5-0-pro` | `by_size` · `1k` | ¥0.3 | $0.045 |
 | `doubao-seedream-5-0-pro` | `by_size` · `1.5k` | ¥0.3 | $0.045 |
 | `doubao-seedream-5-0-pro` | `by_size` · `2k` | ¥0.6 | $0.09 |

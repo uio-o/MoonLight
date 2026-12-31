@@ -40,6 +40,12 @@
 - 修复三个测试 teardown 的依赖清理顺序，删除供应商前先删除合成资源与账号，保留生产 0052 外键限制。CI 聚合 `npm run test:unit` 带 PostgreSQL 执行通过，数据库脚本 48/48、管理端 1168/1168、代理 875/875、Core 714/714、工具引擎 17/17，零失败与零跳过。全包类型检查、Admin lint（0 错误，5 条既有警告）、Core 与 Proxy 构建、代理 bundle 校验、Admin standalone 构建、文档 4/4 和差异检查通过。
 - 改动后运行 Playwright New API 授权脚本在打开合成站点列表时超时。先前独立复核记录的完整 Playwright 流程来自此返修之前，未作为本轮验收。当前 Bot 会话未再独立验证 Kettu browser 可用性。本轮未部署、发版或推送。
 
+### PR #16 目录文档返修（第 4 轮）
+
+[CI 的 `typecheck-admin` 作业](https://github.com/uio-o/MoonLight/actions/runs/52947767440/job/163929523796) 检出官网目录 `6a71568765a3` 后，`test:docs` 因图片模型参考页过期而失败。将 `OCTAFUSE_WEBSITE_ROOT` 指向同一版本的临时目录，先用 `npm run docs:image-models -- --check` 复现，再运行 `npm run docs:image-models`。生成块仅补入 `qwen-image-3.5` 概览及 1k、2k、参考图三条价格记录。
+
+Node.js 24.24.0 与隔离 PostgreSQL 16.16 下，空库迁移 53 项，目录生成检查及文档测试 4/4 通过。`npm run test:unit` 共 2,852 项通过，零失败、零跳过。生产依赖审计、全仓类型检查、Admin lint（0 错误，5 条既有警告）、Core 和 Proxy 构建、Proxy bundle 校验、Admin standalone 构建及 `git diff --check` 均通过。本轮范围为目录文档同步及构建回归，浏览器交互验证沿用上一轮独立验收记录。返修交独立复核，远端 CI 需在追加提交后的 PR head 上重跑。
+
 ## M8.3 账号接入候选自测（2026-12-30）
 
 基线 `ec986662`，隔离工作树 `/workspace/AI网关开发-worktrees/AI-kettu-m8-3/moonlight`。供应商 → 账号与分组（Accounts & groups）支持手动、New API 和 Sub2API。按账号添加独立调用资源或在组内添加 Key。组内可手填协议、模型和最多八位小数的倍率。该倍率用于分组资料，费用继续取资源成本倍率。映射编辑器可选候选或自由输入。手动组及已关联发现组统一进入未启用列表。
