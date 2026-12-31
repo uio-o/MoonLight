@@ -17,6 +17,8 @@ export type Resource = {
 	site: string;
 	account: string;
 	status: string;
+	site_id?: string;
+	upstream_group?: string | null;
 };
 type Entry = {
 	protocol: MoonlightRequestProtocol;
@@ -37,6 +39,7 @@ export type Mapping = {
 	upstream_model_name: string;
 	enabled: boolean;
 	available: boolean;
+	unavailable_reason?: "resourceInactive" | "supplierInactive" | "accountInactive" | "upstreamGroupInactive" | "credentialMissing" | null;
 	endpoints: Endpoint[];
 };
 export type Catalog = {
@@ -192,6 +195,15 @@ export function inheritedStrategy(group: Draft): MoonlightSelectionStrategy {
 		? group.selection_strategy
 		: "priority";
 }
+export function availableTargets(group: Draft, route: ModelRoute, catalog: Catalog, operation: string) {
+	if (!catalog.models.some(model => model.id === route.gateway_model_id && model.enabled)) return [];
+	const existing = new Set(route.targets.map(target => target.resource_id));
+	const targets = [...new Set(catalog.mappings.filter(mapping => mapping.gateway_model_id === route.gateway_model_id &&
+		mapping.enabled && mapping.available && !existing.has(mapping.resource_id)).map(mapping => mapping.resource_id))]
+		.map(resource_id => ({ resource_id, priority: 10, weight: 1, enabled: true }));
+	return preview(group, { ...route, targets }, catalog.mappings, operation);
+}
+
 export function preview(
 	group: Draft,
 	route: ModelRoute,

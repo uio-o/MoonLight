@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { assignmentAccountKind, toggleKeyReplacement } from './supplier-key-form';
 import { Window } from 'happy-dom';
-import { createElement as h, act } from 'react';
+import { createElement as h, act, useState } from 'react';
 import { NextIntlClientProvider } from 'next-intl';
 import { FeedbackProvider } from '@/components/feedback';
 import { SupplierResources } from './supplier-resources';
@@ -64,7 +64,12 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
 		}
 		try {
-			const resources = h(SupplierResources, { siteId: 'demo', canWrite: true, visible: true, setBusy: () => {} });
+			function ResourceWorkspace() {
+				const [mapping, setMapping] = useState(false);
+				return h('div', null, h('button', { onClick: () => setMapping(false) }, 'Return'), h(SupplierResources,
+					{ siteId: 'demo', mapping, onOpenMapping: () => setMapping(true), canWrite: true, visible: true, setBusy: () => {} }));
+			}
+			const resources = h(ResourceWorkspace);
 			await act(async () => root.render(h(NextIntlClientProvider, { locale, messages, timeZone: 'UTC',
 				children: h(FeedbackProvider, { children: resources }) })));
 			hasAlert(supplier.itemMissing);
@@ -89,6 +94,7 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			hasAlert(billing.walletReferenceConflict);
 			await act(async () => button(supplier.configureMappings).click());
 			hasAlert(supplier.itemMissing);
+			await act(async () => button('Return').click());
 			await act(async () => button(supplier.assign).click());
 			for (const [code, label] of [['SUPPLIER_DUPLICATE_CREDENTIAL', supplier.duplicateCredential],
 				['SUPPLIER_VERSION_CONFLICT', supplier.versionConflict], ['SUPPLIER_LEGACY_ASSIGNMENT_CONFLICT', supplier.legacyAssignmentConflict]]) {

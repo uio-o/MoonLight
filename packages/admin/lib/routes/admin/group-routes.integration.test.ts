@@ -106,6 +106,7 @@ test(
 				await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id IN ${sql(
 					ids
 				)} OR name IN (${site},${site + "-2"})`;
+				await sql`DELETE FROM octafuse_gateway.moonlight_resources WHERE supplier_account_id=${site}`;
 				await sql`DELETE FROM octafuse_gateway.providers WHERE id=${site}`;
 				await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id IN (${a},${b},${other})`;
 				await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id=${actor}`;
@@ -247,7 +248,16 @@ test(
 		for (const invalid of [{ billing_multiplier: "-1" }, { billing_mode: "free" }, { break_even_enabled: 1 }]) {
 			assert.equal((await create({ ...body, ...invalid })).status, 400);
 		}
-		const responses = await Promise.all([create(body), create(body)]);
+		const invalidOperation = await create({ ...body, request_id: randomUUID(), candidate_operations: [
+			{ model_id: a, resource_id: first, operation: "images.edits" },
+		] });
+		assert.equal(invalidOperation.status, 400);
+		assert.equal((await invalidOperation.json() as { code: string }).code, "group_route_save_rejected");
+		const withCandidates = { ...body, candidate_operations: [
+			{ model_id: a, resource_id: first, operation: "responses" },
+			{ model_id: b, resource_id: second, operation: "chat" },
+		] };
+		const responses = await Promise.all([create(withCandidates), create(withCandidates)]);
 		assert.deepEqual(
 			responses.map((r) => r.status),
 			[201, 201]
@@ -265,6 +275,31 @@ test(
 		const path = "groups/" + left.id + "/routes";
 		const write = (d: Draft) => request("PUT", path, payload(d, randomUUID()));
 		assert.equal((await request("PUT", path, body, "routes.read")).status, 403);
+
+		const unpriced = randomUUID();
+		await sql`INSERT INTO octafuse_gateway.moonlight_resources(id,supplier_account_id,external_id,name,credential_ref)
+			VALUES(${unpriced},${site},${unpriced},${unpriced},${site})`;
+		await sql`INSERT INTO octafuse_gateway.moonlight_resource_model_mappings(id,resource_id,gateway_model_id,upstream_model_name,upstream_protocol)
+			VALUES(${randomUUID()},${unpriced},${a},${a + unpriced},'openai')`;
+		const costGroup = randomUUID();
+		ids.push(costGroup);
+		await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups(id,name,billing_mode)
+			VALUES(${costGroup},${costGroup},'upstream_cost')`;
+		const decisions = [];
+		for (const groupId of [left.id, costGroup]) {
+			const current = await read(groupId);
+			const { billing_mode, break_even_enabled, ...update } = payload(current, randomUUID());
+			assert.ok(billing_mode === 'upstream_cost' || break_even_enabled);
+			const route = current.models.find(model => model.gateway_model_id === a) ?? emptyRoute(a);
+			const response = await request('PUT', 'groups/' + groupId + '/routes', {
+				...update,
+				models: [{ ...route, targets: [...route.targets, edge(unpriced, 1)] }],
+				candidate_operations: [{ model_id: a, resource_id: unpriced, operation: 'chat' }],
+			});
+			const after = await read(groupId);
+			decisions.push({ status: response.status, unchanged: JSON.stringify(after) === JSON.stringify(current) });
+		}
+		assert.deepEqual(decisions, [{ status: 400, unchanged: true }, { status: 400, unchanged: true }]);
 
 		const { createProxyApp } = await import(
 			new URL("../../../../proxy/src/app.ts", import.meta.url).href

@@ -1,6 +1,8 @@
+import { useMemo, type MouseEvent } from "react";
 import { useTranslations } from "next-intl";
 import {
 	addTarget,
+	availableTargets,
 	emptyRoute,
 	inheritedStrategy,
 	type Endpoint,
@@ -11,6 +13,7 @@ import {
 	type Draft,
 	type ModelRoute,
 	type RouteTarget,
+	type Resource,
 } from "./editor";
 const strategies = [
 	"weighted_round_robin",
@@ -30,6 +33,7 @@ type Props = {
 	view: "model" | "resource";
 	setView: (v: "model" | "resource") => void;
 	setFilter: (v: string) => void;
+	onMap?: (model: string, trigger: HTMLElement, site?: string, resource?: string) => void;
 	update: (models: ModelRoute[]) => void;
 };
 export function Topology({
@@ -44,18 +48,28 @@ export function Topology({
 	operation,
 	setModelSearch,
 	setOperation,
+	onMap,
 	update,
 }: Props) {
 	const t = useTranslations("groupRoutes");
 	const models = group.models;
 	const names = new Map(catalog.models.map((m) => [m.id, m.name]));
 	const resources = new Map(catalog.resources.map((r) => [r.id, r]));
+	const attached = new Set(models.flatMap(route => route.targets.map(target => target.resource_id)));
+	const missing: Resource[] = [...attached].filter(id => !resources.has(id)).map(id => ({ id, name: id, site: "", account: "", status: "missing" }));
 	const available = catalog.resources.filter((r) =>
-		[r.name, r.site, r.account]
+		[r.name, r.site, r.account, r.upstream_group]
 			.join(" ")
 			.toLowerCase()
 			.includes(filter.toLowerCase())
 	);
+	const visibleResources = [...new Set([...available, ...catalog.resources.filter(resource => attached.has(resource.id))]), ...missing];
+	const candidatesByModel = useMemo(() => new Map(models.map(route => [route.gateway_model_id,
+		new Map(availableTargets(group, route, catalog, operation).map(target => [target.resource, target]))])),
+		[group, models, catalog, operation]);
+	function completeMapping(event: MouseEvent<HTMLButtonElement>, model: string, resource?: string) {
+		onMap?.(model, event.currentTarget, resource && resources.get(resource)?.site_id, resource);
+	}
 	const choices = catalog.models.filter(
 		(m) =>
 			m.enabled &&
@@ -85,7 +99,7 @@ export function Topology({
 		});
 	}
 	function add(route: ModelRoute, id: string) {
-		if (id) patch(route, addTarget(route, id));
+		if (candidatesByModel.get(route.gateway_model_id)?.has(id)) patch(route, addTarget(route, id));
 	}
 	function override(
 		route: ModelRoute,
@@ -135,6 +149,11 @@ export function Topology({
 		const index = list.indexOf(target);
 		const resource = resources.get(target.resource_id);
 		const maps = mapped(route, target.resource_id);
+		const disabledMapping = catalog.mappings.some(mapping => mapping.resource_id === target.resource_id && mapping.gateway_model_id === route.gateway_model_id && !mapping.enabled);
+		const singleTarget = { ...route, targets: [{ ...target, enabled: true }] };
+		const eligible = preview(group, singleTarget, maps, operation).length > 0;
+		const missingPrice = !eligible && (group.break_even_enabled || group.billing_mode === "upstream_cost") &&
+			preview({ ...group, break_even_enabled: false, billing_mode: "model_price" }, singleTarget, maps, operation).length > 0;
 		const label =
 			view === "model"
 				? resource?.name ?? target.resource_id
@@ -179,7 +198,7 @@ export function Topology({
 					<b>{label}</b>
 					{view === "model" && resource && (
 						<small>
-							{resource.site} / {resource.account}
+							{resource.site} / {resource.account}{resource.upstream_group && " / " + resource.upstream_group}
 						</small>
 					)}
 					{maps.length ? (
@@ -187,7 +206,7 @@ export function Topology({
 							<div className="ml-capability" key={index}>
 								<small>
 									{mapping.upstream_model_name}
-									{!mapping.available && " · " + t("unavailable")}
+									{!mapping.available && " · " + t(mapping.unavailable_reason ?? "unavailable")}
 								</small>
 								{mapping.endpoints.length ? (
 									mapping.endpoints.map((endpoint, i) => (
@@ -202,8 +221,12 @@ export function Topology({
 							</div>
 						))
 					) : (
-						<small>{t("unmapped")}</small>
+						<small>{t(!resource ? "resourceRemoved" : disabledMapping ? "mappingDisabled" : "unmapped")}</small>
 					)}
+					{maps.some(mapping => mapping.available) && !eligible && <small>{t(missingPrice ? "missingUpstreamPrice" : "notEligibleForOperation")}</small>}
+					{onMap && (!maps.length || !eligible) && <button type="button" onClick={event => completeMapping(event, route.gateway_model_id, resource?.id)}>{t("completeMapping")}</button>}
+					{missingPrice && <a className="underline" target="_blank" rel="noreferrer" href="/gateway/models">{t("manageModelPricing")}</a>}
+					{resource?.site_id && !maps.some(mapping => mapping.available) && <a className="underline" target="_blank" rel="noreferrer" href={"/gateway/providers/" + encodeURIComponent(resource.site_id) + "/keys?resource=" + encodeURIComponent(resource.id)}>{t("manageResource")}</a>}
 				</div>
 				<label>
 					{t("priority")}
@@ -273,11 +296,9 @@ export function Topology({
 	}
 	function modelCard(route: ModelRoute) {
 		const id = route.gateway_model_id;
-		const candidates = available.filter(
-			(r) =>
-				!route.targets.some((x) => x.resource_id === r.id) &&
-				mapped(route, r.id).length
-		);
+		const eligible = candidatesByModel.get(id)!;
+		const visible = new Set(available.map(resource => resource.id));
+		const candidates = [...eligible.keys()].filter(id => visible.has(id)).map(id => resources.get(id)!);
 		const tiers = [...new Set(sorted(route.targets).map((x) => x.priority))];
 		const attempts =
 			group.enabled && catalog.models.find((model) => model.id === id)?.enabled
@@ -312,7 +333,7 @@ export function Topology({
 			});
 		}
 		return (
-			<article key={id} className="ml-route">
+			<article key={id} className="ml-route" data-route-model={id} tabIndex={-1}>
 				<div className="ml-card-heading">
 					<div>
 						<h3>{names.get(id) ?? id}</h3>
@@ -445,11 +466,13 @@ export function Topology({
 							</option>
 							{candidates.map((r) => (
 								<option key={r.id} value={r.id}>
-									{r.site} / {r.account} / {r.name}
+									{r.site} / {r.account}{r.upstream_group && " / " + r.upstream_group} / {r.name} · {eligible.get(r.id)?.model} · {t(eligible.get(r.id)?.direct ? "direct" : "converted")}
 								</option>
 							))}
 						</select>
 					</label>
+					{!candidates.length && (eligible.size > 0 && filter ? <button type="button" onClick={() => setFilter("")}>{t("clearResourceFilter")}</button>
+						: onMap && <button type="button" onClick={event => completeMapping(event, id)}>{t("completeMapping")}</button>)}
 				</fieldset>
 				<div className="ml-preview">
 					<b>
@@ -577,7 +600,11 @@ export function Topology({
 			{!models.length && <div className="ml-empty">{t("noModels")}</div>}
 			{view === "model"
 				? models.map(modelCard)
-				: available.map((resource) => {
+				: <>
+					{onMap && models.filter(route => !candidatesByModel.get(route.gateway_model_id)?.size).map(route => <button type="button" key={route.gateway_model_id} disabled={locked}
+						onClick={event => completeMapping(event, route.gateway_model_id)}>{t("completeModelMapping", { model: names.get(route.gateway_model_id) ?? route.gateway_model_id })}</button>)}
+					{filter && available.length < catalog.resources.length && <button type="button" onClick={() => setFilter("")}>{t("clearResourceFilter")}</button>}
+					{visibleResources.map(resource => {
 						const refs = [
 							...new Set(
 								catalog.references
@@ -592,7 +619,7 @@ export function Topology({
 							m.targets.some((x) => x.resource_id === resource.id)
 						);
 						const options = models.filter(
-							(m) => !selected.includes(m) && mapped(m, resource.id).length
+							(m) => !selected.includes(m) && candidatesByModel.get(m.gateway_model_id)?.has(resource.id)
 						);
 						if (!options.length && !selected.length) return null;
 						return (
@@ -602,7 +629,7 @@ export function Topology({
 								className="ml-route"
 							>
 								<h3>
-									{resource.name} · {resource.site} / {resource.account}
+									{resource.name} {resource.site && " · " + resource.site + " / " + resource.account}{resource.upstream_group && " / " + resource.upstream_group}
 								</h3>
 								<small>
 									{t("otherGroups")} · {refs.join("、") || "—"}
@@ -628,15 +655,16 @@ export function Topology({
 													key={m.gateway_model_id}
 													value={m.gateway_model_id}
 												>
-													{names.get(m.gateway_model_id)}
-												</option>
+													{names.get(m.gateway_model_id)} · {candidatesByModel.get(m.gateway_model_id)?.get(resource.id)?.model}
+												 · {t(candidatesByModel.get(m.gateway_model_id)?.get(resource.id)?.direct ? "direct" : "converted")}
+											</option>
 											))}
 										</select>
 									</label>
 								)}
 							</fieldset>
 						);
-				  })}
+				  })}</> }
 		</section>
 	);
 }
