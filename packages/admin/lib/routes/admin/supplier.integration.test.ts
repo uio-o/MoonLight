@@ -54,7 +54,7 @@ test('M7: provider deletion returns 409 and retains supplier wallet and usage hi
 	const wallet = await admin.request(walletPath, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ kind: 'topup', external_ref: account, currency: 'CNY', amount: 500, credits: 100 }),
+		body: JSON.stringify({ kind: 'topup', external_ref: account, currency: 'USD', amount: 500, credits: 100 }),
 	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
 	assert.equal(wallet.status, 200);
 	const topups = await sql`SELECT unit FROM octafuse_gateway.moonlight_supplier_ledger

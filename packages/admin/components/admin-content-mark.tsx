@@ -1,6 +1,5 @@
 'use client';
 
-import './admin-content.css';
 import { usePathname } from 'next/navigation';
 import { Squares2X2Icon } from '@heroicons/react/24/outline';
 import { ADMIN_NAV_GROUPS, matchAdminNavRoute } from '@/lib/admin-nav';

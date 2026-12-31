@@ -775,6 +775,8 @@ export function ProviderModal(props: ProviderModalProps) {
 				ref={dialogRef}
 				tabIndex={-1}
 				onKeyDown={(event) => {
+					// Portaled child dialogs handle their own Escape and Tab keys.
+					if (!event.currentTarget.contains(event.target as Node)) return;
 					if (
 						event.key === "Escape" &&
 						!busy &&
