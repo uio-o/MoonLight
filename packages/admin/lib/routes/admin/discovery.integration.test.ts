@@ -25,6 +25,7 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	t.after(async () => {
 		close();
 		try {
+			await sql`DELETE FROM octafuse_gateway.admin_api_keys WHERE id=${site}`;
 			await sql`DELETE FROM octafuse_gateway.api_key_request_logs WHERE user_id = ${a20User}`;
 			await sql`DELETE FROM octafuse_gateway.api_keys WHERE id = ${site + '-m5-a20-key'}`;
 			await sql`DELETE FROM octafuse_gateway.users WHERE id = ${a20User}`;
@@ -313,8 +314,9 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	const deniedAfterRegrant = await chatRequest();
 	assert.equal(deniedAfterRegrant.status, 403);
 	assert.equal(modelCalls.length, outboundBeforeDenied);
+	await sql`INSERT INTO octafuse_gateway.admin_api_keys(id,name,secret_key,key_prefix,permissions_json) VALUES(${site},${site},${crypto.randomUUID()},'test','["routes.write","user_keys.write"]')`;
 	const explicitRebind = await request('/admin/moonlight/keys/' + proxyKeyId + '/access', 'PATCH',
-		{ group_id: site, mode: 'all' }, ['user_keys.write']);
+		{ group_id: site, mode: 'all' }, ['user_keys.write','routes.write']);
 	assert.equal(explicitRebind.status, 200);
 	assert.deepEqual(await directory(), [site]);
 	assert.equal((await chatRequest()).status, 200);

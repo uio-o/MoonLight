@@ -1,4 +1,5 @@
-import { GroupRouteSaveRejection, readGroupRoute, readGroupRouteCatalog, saveGroupRoute } from '@/lib/services/admin/moonlight-group-routes';
+import { routeSource, verifyRoutePermissions } from '@/lib/services/admin/moonlight-route-source';
+import { authorizedGroupModels, GroupRouteSaveRejection, readGroupRoute, readGroupRouteCatalog, saveGroupRoute } from '@/lib/services/admin/moonlight-group-routes';
 import { postReceipt, reconciliation, walletHistory } from '@/lib/services/admin/moonlight-wallet';
 import { modelPrice } from '@/lib/services/admin/moonlight-prices';
 import { bodyLimit } from 'hono/body-limit';
@@ -192,7 +193,8 @@ adminMoonlightRoutes.get('/groups', async (c) => {
 		return c.json({ success: false, message: 'MoonLight routing data requires PostgreSQL' }, 501);
 	}
 	const rows = await client.raw`
-		SELECT id, name, description, enabled, selection_strategy,
+		SELECT id, name, description, enabled, selection_strategy, model_routing_enabled,
+			ARRAY(SELECT gm.gateway_model_id FROM octafuse_gateway.moonlight_group_models gm WHERE gm.gateway_group_id=g.id ORDER BY gm.gateway_model_id) AS model_ids,
 			prefer_request_protocol, allow_protocol_conversion, policy_version, billing_mode, billing_multiplier,
 			break_even_enabled, sticky_idle_ttl_seconds, created_at, updated_at,
 			(SELECT count(*)::int FROM octafuse_gateway.moonlight_group_models gm WHERE gm.gateway_group_id = g.id) AS model_count
@@ -233,9 +235,9 @@ async function groupRouteRequest(c: Context<AdminEnv>) {
 	const id = c.req.param('groupId');
 	try {
 		if (c.req.method === 'GET') {
-			return c.json({ success: true, data: id ? await readGroupRoute(client, id) : await readGroupRouteCatalog(client) });
+			return c.json({ success: true, data: id ? await readGroupRoute(client, id) : await readGroupRouteCatalog(client, c.req.query('legacy') === '1') });
 		}
-		const data = await saveGroupRoute(client, c.get('principal').id, id ?? null, await c.req.json().catch(() => null));
+		const data = await saveGroupRoute(client, c.get('principal'), id ?? null, await c.req.json().catch(() => null));
 		return c.json({ success: true, data }, id ? 200 : 201);
 	} catch (error) {
 		if (error instanceof GroupRouteSaveRejection) {
@@ -249,6 +251,21 @@ async function groupRouteRequest(c: Context<AdminEnv>) {
 	}
 }
 const routeBodyLimit = bodyLimit({ maxSize: 4 * 1024 * 1024, onError: c => jsonErr(c, 413, 'Route configuration is too large') });
+for (const action of ['preview','confirm']) {
+	adminMoonlightRoutes.post('/route-source/' + action, routeBodyLimit, async c => {
+		const client = c.get('repositories').client;
+		if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+		try {
+			const data = await routeSource(client,c.get('principal'),await c.req.json().catch(() => null),action === 'confirm');
+			return c.json({ success:true, data });
+		} catch (error) {
+			if (isAdminServiceError(error)) return jsonErr(c,error.status,error.message);
+			if ((error as { code?: string }).code === '23505') return jsonErr(c, 409, 'Snapshot conflicts with an existing name or revision. Preview again.');
+			if (['23503','40001','40P01'].includes((error as {code:string}).code)) return jsonErr(c,409,'References changed. Preview again.');
+			throw error;
+		}
+	});
+}
 adminMoonlightRoutes.get('/group-route-catalog', groupRouteRequest);
 adminMoonlightRoutes.get('/groups/:groupId/routes', groupRouteRequest);
 adminMoonlightRoutes.post('/group-routes', routeBodyLimit, groupRouteRequest);
@@ -345,28 +362,14 @@ adminMoonlightRoutes.get('/keys/:keyId/access', async (c) => {
 	if (client.driver !== 'postgres') return c.json({ success: false, message: 'MoonLight data requires PostgreSQL' }, 501);
 	const keyId = c.req.param('keyId');
 	const [key] = await client.raw`SELECT k.id, k.user_id, k.moonlight_enabled, k.moonlight_group_id,
-		k.moonlight_model_access_mode, k.moonlight_model_ids, g.name AS group_name
+		k.moonlight_model_access_mode, k.moonlight_model_ids, g.name AS group_name,
+		(SELECT action='routing.migrate' FROM octafuse_gateway.moonlight_admin_audit_logs
+		 WHERE subject_type='key' AND subject_id=k.id AND action IN ('routing.migrate','routing.rollback') ORDER BY created_at DESC,id DESC LIMIT 1) AS migrated
 		FROM octafuse_gateway.api_keys k
 		LEFT JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = k.moonlight_group_id
 		WHERE k.id = ${keyId}`;
 	if (!key) return c.json({ success: false, message: 'Key not found' }, 404);
-	const groups = await client.raw`SELECT g.id, g.name, g.enabled, (a.user_id IS NOT NULL) AS authorized,
-		ARRAY(SELECT DISTINCT gr.gateway_model_id
-			FROM octafuse_gateway.moonlight_effective_group_model_resources gr
-			JOIN octafuse_gateway.moonlight_gateway_models gm ON gm.id = gr.gateway_model_id AND gm.enabled
-			JOIN octafuse_gateway.moonlight_resource_model_mappings m
-				ON m.resource_id = gr.resource_id AND m.gateway_model_id = gm.id AND m.enabled
-			JOIN octafuse_gateway.moonlight_resources r ON r.id = gr.resource_id AND r.status = 'active'
-			JOIN octafuse_gateway.moonlight_supplier_accounts sa ON sa.id = r.supplier_account_id AND sa.status = 'active'
-			JOIN octafuse_gateway.providers p ON p.id = sa.provider_id AND p.status = 'active'
-			LEFT JOIN octafuse_gateway.moonlight_upstream_groups ug ON ug.id = r.upstream_group_id
-			WHERE gr.gateway_group_id = a.gateway_group_id AND gr.enabled AND g.enabled
-				AND (r.upstream_group_id IS NULL OR ug.status = 'active')
-			ORDER BY gr.gateway_model_id) AS model_ids
-		FROM octafuse_gateway.moonlight_gateway_groups g
-		LEFT JOIN octafuse_gateway.moonlight_user_group_authorizations a
-			ON a.gateway_group_id = g.id AND a.user_id = ${key.user_id}
-		ORDER BY g.name, g.id`;
+	const groups = await authorizedGroupModels(client,key.user_id);
 	return c.json({ success: true, data: {
 		key: { ...key, moonlight_model_ids: Array.isArray(key.moonlight_model_ids) ? key.moonlight_model_ids : [] },
 		groups,
@@ -387,12 +390,21 @@ adminMoonlightRoutes.patch('/keys/:keyId/access', async (c) => {
 			JOIN octafuse_gateway.api_keys k ON k.user_id = a.user_id
 			WHERE g.id = ${groupId} AND k.id = ${keyId} FOR KEY SHARE OF g, a`;
 		if (!grant) return null;
-		const [key] = await tx`SELECT moonlight_model_ids FROM octafuse_gateway.api_keys
+		const [key] = await tx`SELECT moonlight_model_ids, moonlight_enabled, moonlight_group_id FROM octafuse_gateway.api_keys
 			WHERE id = ${keyId} AND user_id = ${grant.user_id} FOR UPDATE`;
 		if (!key) return null;
+		if (key.moonlight_group_id !== groupId || !key.moonlight_enabled) {
+			try {
+				await verifyRoutePermissions(tx, c.get('principal'), ['user_keys.write','routes.write']);
+			} catch (error) {
+				if (isAdminServiceError(error) && error.status === 403) return 'denied';
+				throw error;
+			}
+		}
+		if (!key.moonlight_enabled) return 'legacy';
 		if (mode === 'allowlist' && !(ids ?? key.moonlight_model_ids).length) return 'empty';
 		const [updated] = await tx`UPDATE octafuse_gateway.api_keys
-			SET moonlight_enabled = TRUE, moonlight_group_id = ${groupId},
+			SET moonlight_group_id = ${groupId},
 				moonlight_model_access_mode = COALESCE(${mode ?? null}, moonlight_model_access_mode),
 				moonlight_model_ids = COALESCE(${ids ? JSON.stringify(ids) : null}::text::jsonb, moonlight_model_ids),
 				updated_at = NOW()
@@ -400,6 +412,8 @@ adminMoonlightRoutes.patch('/keys/:keyId/access', async (c) => {
 			RETURNING id, user_id, moonlight_group_id, moonlight_model_access_mode, moonlight_model_ids`;
 		return updated;
 	});
+	if (row === 'denied') return jsonErr(c,403,'Changing groups requires routes.write and user_keys.write');
+	if (row === 'legacy') return jsonErr(c,409,'Preview and confirm the routing source change first');
 	if (row === 'empty') return c.json({ success: false, message: 'Allowlist requires model IDs' }, 400);
 	if (!row) return c.json({ success: false, message: 'Key or user group authorization not found' }, 404);
 	return c.json({ success: true, data: row });

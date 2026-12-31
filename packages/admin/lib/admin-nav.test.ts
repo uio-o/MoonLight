@@ -4,8 +4,16 @@ import { canOpenAdminPage, type AdminPageAccess } from './admin-page-permissions
 import { ADMIN_NAV_GROUPS, formatAdminDocumentTitle, matchAdminNavRoute } from './admin-nav';
 
 describe('matchAdminNavRoute', () => {
+	it('keeps group routing as the only model routing menu item', () => {
+		assert.deepEqual(
+			ADMIN_NAV_GROUPS.find((group) => group.groupKey === 'models')?.items.map((item) => item.nameKey),
+			['providers', 'models', 'groupRoutes'],
+		);
+	});
+
 	it('matches exact sidebar paths', () => {
 		assert.equal(matchAdminNavRoute('/gateway/simulator')?.nameKey, 'simulator');
+		assert.equal(matchAdminNavRoute('/gateway/routes?model_id=gpt-4')?.nameKey, 'groupRoutes');
 		assert.equal(matchAdminNavRoute('/dashboard')?.nameKey, 'dashboard');
 	});
 

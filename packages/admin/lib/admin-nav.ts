@@ -50,7 +50,6 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
 			{ nameKey: 'providers', href: '/gateway/providers' },
 			{ nameKey: 'models', href: '/gateway/models' },
 			{ nameKey: 'groupRoutes', href: '/gateway/group-routes' },
-			{ nameKey: 'routes', href: '/gateway/routes' },
 		],
 	},
 	{
@@ -114,7 +113,11 @@ export const ADMIN_NAV_ROUTES: AdminNavRoute[] = ADMIN_NAV_GROUPS.flatMap((group
 export function matchAdminNavRoute(pathname: string): AdminNavRoute | null {
 	const rawPath = pathname.split(/[?#]/)[0] || '/';
 	// Resolve bookmarks from before these workspaces were consolidated.
-	const aliases: Record<string, string> = { '/gateway/maintenance': '/gateway/config', '/gateway/rbac/staff': '/gateway/rbac/roles' };
+	const aliases: Record<string, string> = {
+		'/gateway/maintenance': '/gateway/config',
+		'/gateway/rbac/staff': '/gateway/rbac/roles',
+		'/gateway/routes': '/gateway/group-routes',
+	};
 	const path = aliases[rawPath] ?? rawPath;
 	let best: AdminNavRoute | null = null;
 	for (const item of ADMIN_NAV_ROUTES) {

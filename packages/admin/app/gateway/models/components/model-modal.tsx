@@ -153,6 +153,7 @@ export function ModelModal(props: ModelModalProps) {
 		onDuplicate,
 	} = props;
 	const t = useTranslations('models.modal');
+	const tRoutes = useTranslations('groupRoutes');
 	const tCommon = useTranslations('common');
 	const locale = useLocale();
 	const dialogRef = useRef<HTMLDivElement>(null);
@@ -807,6 +808,8 @@ export function ModelModal(props: ModelModalProps) {
 									)}
 								</>
 							) : activeTab === 'routes' ? (
+								<>
+								{canReadRoutes && editingModel && <a className="underline" target="_blank" rel="noreferrer" href={"/gateway/group-routes?source=model&model_id="+encodeURIComponent(editingModel.id)}>{tRoutes("title")}</a>}
 								<RelatedRoutesPanel
 									embedded
 									key={editingModel?.id}
@@ -814,6 +817,7 @@ export function ModelModal(props: ModelModalProps) {
 									perspective="model"
 									disabled={busy || !permissions.includes('routes.write')}
 								/>
+								</>
 							) : (
 								<div className="flex min-h-80 flex-1 flex-col gap-4">
 									<div className="flex flex-wrap items-center gap-2">

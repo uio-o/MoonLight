@@ -25,7 +25,8 @@ adminRequestLogsRoutes.get('/filter-options', async (c) => {
 			repos.routes.listModelRoutesWithJoins({}),
 			repos.mcpServers.listServers(),
 		]);
-		const groups = [...new Set(routes.map(({ route_group }) => route_group))];
+		const history = repos.client.driver === 'postgres' ? await repos.client.raw`SELECT DISTINCT route_group FROM octafuse_gateway.api_key_request_logs WHERE route_group IS NOT NULL` : [];
+		const groups = [...new Set([...routes, ...history].map(({ route_group }) => route_group))];
 		return c.json({ success: true, data: {
 			models: models.map(({ id, display_name }) => ({ id, name: display_name || id })),
 			providers: providers.map(({ id, name, kind, kind_labels }) => ({ id, name, kind, kind_labels })),
@@ -98,7 +99,13 @@ adminRequestLogsRoutes.get('/', async (c) => {
 			start_date: c.req.query('start_date') ?? undefined,
 			end_date: c.req.query('end_date') ?? undefined,
 		});
-		return c.json(normalizeApiTimeFields({ success: true, data: result.logs, total: result.total, page: result.page, page_size: result.page_size }));
+		const ids = result.logs.map(log => log.id);
+        const history = ids.length && repos.client.driver === 'postgres' ? await repos.client.raw`
+            SELECT request_id, calculation_snapshot->>'groupId' AS group_id, calculation_snapshot->>'modelId' AS model_id
+            FROM octafuse_gateway.moonlight_settlements WHERE request_id IN ${repos.client.raw(ids)}` : [];
+        const byRequest = new Map(history.map(row => [row.request_id, row]));
+        const logs = result.logs.map(log => ({...log, historical_route: byRequest.get(log.id)}));
+        return c.json(normalizeApiTimeFields({ success: true, data: logs, total: result.total, page: result.page, page_size: result.page_size }));
 	} catch (error) {
 		return handleAdminRouteError(c, error, 'Failed to get request logs');
 	}

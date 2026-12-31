@@ -44,6 +44,10 @@ export const ANALYTICS_READ_PERMISSIONS = [
 export const ALL_ROLE_PERMISSIONS = ADMIN_PERMISSIONS.filter((code) => code !== '*');
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
+
+export const ROUTE_SOURCE_PERMISSIONS = [
+	'routes.write', 'providers.write', 'models.read', 'user_keys.write', 'users.write',
+] as const satisfies readonly AdminPermission[];
 export type AdminPrincipal =
 	| { type: 'console'; id: `console:${string}`; username: string }
 	| {

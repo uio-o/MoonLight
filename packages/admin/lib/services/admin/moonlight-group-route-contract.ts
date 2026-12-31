@@ -23,6 +23,7 @@ export interface ModelRoute {
 
 export interface GroupRouteSave {
 	request_id: string;
+	clear_models?: boolean;
 	candidate_operations?: { model_id: string; resource_id: string; operation: string }[];
 	policy_version: number | null;
 	name: string;
@@ -144,8 +145,9 @@ export function parseGroupRouteSave(
 	input: unknown,
 	editing: boolean
 ): GroupRouteSave {
-	const { request_id, policy_version, models, candidate_operations, ...settings } = object(input, [
+	const { request_id, policy_version, models, candidate_operations, clear_models, ...settings } = object(input, [
 		"request_id",
+		"clear_models",
 		"candidate_operations",
 		"policy_version",
 		"models",
@@ -191,6 +193,7 @@ export function parseGroupRouteSave(
 		throw badRequest("Invalid model routes");
 	if (!editing && policy_version != null)
 		throw badRequest("Version is only available for existing groups");
+	if (clear_models !== undefined && (clear_models !== true || !editing || models.length)) throw badRequest("Invalid clear models confirmation");
 	const seen = new Set<string>();
 	const routes = models.map((model) => parseModelRoute(model, seen));
 	const pairs = new Set(routes.flatMap(route => route.targets.map(target => JSON.stringify([route.gateway_model_id, target.resource_id]))));
@@ -209,6 +212,7 @@ export function parseGroupRouteSave(
 		throw badRequest("Too many resource targets");
 	return {
 		request_id: request_id.toLowerCase(),
+		...(clear_models === true && { clear_models: true }),
 		candidate_operations: operations,
 		policy_version: editing
 			? integer(policy_version, 1, 2147483647, "policy version")

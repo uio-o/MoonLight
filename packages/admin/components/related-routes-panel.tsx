@@ -328,33 +328,11 @@ export function RelatedRoutesPanel({
 										</td>
 										<td className="min-w-0 px-3 py-2.5">
 											<div className="flex min-w-0 items-center gap-2">
-												{isModelView ? (
-													<span className="truncate font-medium leading-5 text-gray-800">
-														{route.provider_name || route.provider_id}
-													</span>
-												) : (
-													<Link
-														href={`/gateway/routes?q=${encodeURIComponent(
-															route.model_id
-														)}`}
-														aria-disabled={disabled}
-														tabIndex={disabled ? -1 : undefined}
-														onClick={(event) => {
-															if (disabled) event.preventDefault();
-														}}
-														className={`inline-flex min-w-0 items-center gap-1 font-medium leading-5 text-gray-800 hover:underline ${
-															disabled ? 'pointer-events-none opacity-50' : ''
-														}`}
-													>
-														<span className="truncate">
-															{route.model_name || route.model_id}
-														</span>
-														<ArrowTopRightOnSquareIcon
-															className="h-3 w-3 shrink-0 text-gray-500"
-															aria-hidden
-														/>
-													</Link>
-												)}
+												<Link target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 font-medium leading-5 text-gray-800 hover:underline"
+													href={"/gateway/group-routes?" + new URLSearchParams({source:isModelView?"model":"provider",model_id:route.model_id,provider_id:route.provider_id,route_id:route.id,route_group:route.route_group})}>
+													<span className="truncate">{isModelView ? route.provider_name || route.provider_id : route.model_name || route.model_id}</span>
+													<ArrowTopRightOnSquareIcon className="h-3 w-3 shrink-0 text-gray-500" aria-hidden />
+												</Link>
 												<InfoHintPopover
 													label={t('routeDetails', { id: route.id })}
 													openOnHover
