@@ -1,3 +1,4 @@
+import { normalizeManagementUrl } from '@/lib/discovery-input';
 import { badRequest } from './errors';
 
 export type DiscoveryItem = {
@@ -13,7 +14,7 @@ export type DiscoverySnapshot = {
 	items: DiscoveryItem[];
 };
 export type DiscoveryRead = (path: string, scope: string) => Promise<unknown>;
-export type FailureCode = 'invalid' | 'access' | 'identity' | 'timeout' | 'network' | 'limit' | 'drift' | 'storage' | 'unsupported';
+export type FailureCode = 'invalid' | 'forbidden' | 'access' | 'identity' | 'revoked' | 'timeout' | 'network' | 'limit' | 'drift' | 'storage' | 'unsupported';
 export class DiscoveryError extends Error {
 	constructor(readonly scope: string, readonly code: FailureCode = 'invalid') {
 		super(code);
@@ -21,14 +22,9 @@ export class DiscoveryError extends Error {
 }
 
 export function managementUrl(input: unknown) {
-	if (typeof input !== 'string' || input.length > 2048 || /[?#\\]/.test(input)) throw badRequest('Invalid management URL');
-	let url: URL;
-	try { url = new URL(input); } catch { throw badRequest('Invalid management URL'); }
-	const local = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname);
-	if (url.username || url.password || (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))) {
-		throw badRequest('Use HTTPS or a loopback test address');
-	}
-	return url.href.replace(/\/+$/, '');
+	const base = normalizeManagementUrl(input);
+	if (!base) throw badRequest('Invalid management URL');
+	return base;
 }
 
 export function record(value: unknown, scope: string): Record<string, unknown> {
@@ -85,20 +81,28 @@ export async function readKeyPages(read: DiscoveryRead, adapter: 'new_api' | 'su
 }
 
 // Only fixed adapter paths are appended. Limit decompressed bytes, including chunked responses.
-export function discoveryClient(base: string, token: string) {
+export function discoveryClient(base: string, token = '', newApi?: { userId?: string }) {
 	const deadline = AbortSignal.timeout(45000);
 	let remaining = 24 * 1024 * 1024;
-	return async (path: string, scope: string) => {
+	return async (path: string, scope: string, payload?: Record<string, string>) => {
 		for (let attempt = 0; ; attempt++) {
 			const signal = AbortSignal.any([deadline, AbortSignal.timeout(4000)]);
 			try {
 				const response = await fetch(base + path, {
-					method: 'GET', redirect: 'manual', cache: 'no-store', signal,
-					headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+					method: payload ? 'POST' : 'GET', redirect: 'manual', cache: 'no-store', signal,
+					body: payload ? JSON.stringify(payload) : undefined,
+					headers: {
+						Accept: 'application/json',
+						...(payload && { 'Content-Type': 'application/json' }),
+						...(token && { Authorization: 'Bearer ' + token }),
+						...(newApi?.userId && { 'New-Api-User': newApi.userId }),
+					},
 				});
 				if (!response.ok || !response.body) {
 					await response.body?.cancel();
+					if (newApi && response.status === 403) throw new DiscoveryError(scope, 'forbidden');
 					if ([401, 403].includes(response.status)) throw new DiscoveryError(scope, 'access');
+					if ([404, 405].includes(response.status)) throw new DiscoveryError(scope, 'unsupported');
 					if (response.status >= 500 || response.status === 429) throw new DiscoveryError(scope, 'network');
 					throw new DiscoveryError(scope);
 				}
@@ -122,7 +126,7 @@ export function discoveryClient(base: string, token: string) {
 				} catch { throw new DiscoveryError(scope); }
 			} catch (error) {
 				const failure = error instanceof DiscoveryError ? error : new DiscoveryError(scope, signal.aborted ? 'timeout' : 'network');
-				if (attempt || deadline.aborted || !['network', 'timeout'].includes(failure.code)) throw failure;
+				if (payload || attempt || deadline.aborted || !['network', 'timeout'].includes(failure.code)) throw failure;
 				await new Promise(resolve => setTimeout(resolve, 150));
 			}
 		}

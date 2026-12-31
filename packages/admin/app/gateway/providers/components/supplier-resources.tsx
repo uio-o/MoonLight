@@ -1,18 +1,21 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useTranslations } from 'next-intl';
+import { useFormatter, useNow, useTranslations } from 'next-intl';
 import { KeyIcon, UserCircleIcon } from '@heroicons/react/24/outline';
 import { useFeedback } from '@/components/feedback';
 import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
 import { WalletDetails } from '@/app/gateway/analytics/wallet/wallet';
+import { DiscoveryGroups } from './discovery-groups';
 import { AccountDiscovery } from './account-discovery';
 import { deferQuery } from '@/lib/defer-query';
 import { assignmentAccountKind, toggleKeyReplacement } from './supplier-key-form';
 import { loadSupplierData, supplierMutationError, supplierRequestError } from './supplier-mutation-error';
 import { SupplierMappingEditor } from './supplier-mapping-editor';
 
+type Candidate = { name: string; protocol: string };
+type ReadState = { at?: string; failure?: string };
 type Collection = 'accounts' | 'groups' | 'resources';
 type Item = {
 	id: string;
@@ -24,6 +27,18 @@ type Item = {
 	upstream_group_id?: string | null;
 	cost_multiplier?: string;
 	fingerprint?: string | null;
+	manual_models?: Candidate[];
+	manual_ratio?: string | null;
+	discovery_group_id?: string;
+	discovered_models?: Candidate[];
+	upstream_ratio?: string;
+	removed_at?: string;
+	key_discovery?: {
+		catalog: ReadState & { models?: string[] };
+		allowance: ReadState & { remaining?: number | null; unit?: string; unlimited?: boolean; name?: string; expires?: string;
+			subject?: { type: 'key'; value: string | null; ownerVerified: false };
+			sourceKind?: 'key' | 'balance' | 'plan' | 'unknown'; source?: string };
+	};
 };
 type Account = Item & { account_kind: 'new_api' | 'sub2api' | 'custom' };
 type Group = Item & { supplier_account_id: string };
@@ -43,34 +58,44 @@ type Draft = {
 	accountId?: string;
 	name: string;
 	kind: string;
-	secretRequired: boolean;
 	replaceSecret: boolean;
 	secret: string;
 	cost: string;
+	ratio: string;
+	models: Candidate[];
+	discoveryGroupId?: string;
 };
-type Mutation = { collection: Collection; method: 'POST' | 'PATCH' | 'DELETE'; item?: Item; fields?: object };
+type Mutation = { collection: Collection; method: 'POST' | 'PATCH' | 'DELETE'; item?: Item; fields?: object; discover?: boolean };
 const button = 'rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50';
 const input = 'mt-1 block w-full rounded-md border bg-white px-3 py-2 text-sm';
 
-export function SupplierResources({ siteId, endpoints, visible, canWrite, setBusy, initialAccount, initialResource }: {
+export function SupplierResources({ siteId, endpoints, visible, canWrite, setBusy, initialAccount, initialResource, canReadRoutes = false }: {
+	canReadRoutes?: boolean;
 	initialAccount?: string;
 	initialResource?: string;
 	endpoints?: string | null;
 	siteId: string; visible: boolean; canWrite: boolean; setBusy: (busy: boolean) => void;
 }) {
 	const t = useTranslations('providers.supplier');
+	const format = useFormatter();
+	const now = useNow({ updateInterval: 60000 });
 	const common = useTranslations('common');
+	const discoveryText = useTranslations('providers.discovery');
+	const [showGroups, setShowGroups] = useState(false);
+	const [unused, setUnused] = useState<number>();
+	const [target, setTarget] = useState(initialResource);
 	const { confirm } = useFeedback();
 	const url = '/api/admin/moonlight/sites/' + encodeURIComponent(siteId);
 	const [site, setSite] = useState<Site>();
 	const [selected, setSelected] = useState(initialAccount ?? '');
+	const resourcesPanel = useRef<HTMLDivElement>(null);
 	const focused = useRef<HTMLDivElement>(null);
 	const loaded = Boolean(site);
 	useEffect(() => {
 		if (!loaded || !visible || !focused.current) return;
 		focused.current.focus({ preventScroll: true });
 		focused.current.scrollIntoView({ block: 'center' });
-	}, [loaded, visible, initialResource]);
+	}, [loaded, visible, target, showGroups]);
 	const [draft, setDraft] = useState<Draft>();
 	const [pending, setPending] = useState<(Mutation & { requestId: string })>();
 	const [saving, setSaving] = useState(false);
@@ -91,7 +116,16 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		if (visible && !site) return deferQuery(refresh);
 	}, [visible, site, refresh]);
 
-	function edit(collection: Collection, item?: Item, groupId?: string) {
+	useEffect(() => {
+		if (!account || !visible || showGroups) return;
+		const controller = new AbortController();
+		void loadSupplierData<{ unused: number }>(url + '/discovery-groups?account=' + encodeURIComponent(account.id))
+			.then(data => { if (!controller.signal.aborted) setUnused(data.unused); })
+			.catch(() => { if (!controller.signal.aborted) setUnused(undefined); });
+		return () => controller.abort();
+	}, [account, visible, url, showGroups]);
+
+	function edit(collection: Collection, item?: Item, groupId?: string, remote?: { id: string; name: string }) {
 		setError('');
 		const resourceGroupId = item?.upstream_group_id ?? undefined;
 		const existingResourceKind = item?.resource_kind;
@@ -101,10 +135,12 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 			item,
 			groupId: groupId ?? resourceGroupId,
 			accountId: account?.id,
-			name: item?.name ?? '',
+			name: item?.name ?? remote?.name.slice(0, 160) ?? '',
+			discoveryGroupId: remote?.id,
+			ratio: item?.manual_ratio ?? '',
+			models: item?.manual_models ?? [],
 			secret: '',
-			kind: item?.account_kind ?? resourceKind ?? (groupId ? 'api_key' : 'custom'),
-			secretRequired: !item || ('fingerprint' in item && !item.fingerprint),
+			kind: item?.account_kind ?? resourceKind ?? (collection === 'resources' ? (groupId ? 'api_key' : 'authorized_account') : 'custom'),
 			replaceSecret: false,
 			cost: item && 'cost_multiplier' in item ? String(Number(item.cost_multiplier)) : '1',
 		});
@@ -116,13 +152,14 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		setBusy(true);
 		setError('');
 		try {
-			const endpoint = url + '/' + collection + (item ? '/' + encodeURIComponent(item.id) : '');
+			const endpoint = url + '/' + collection + (item ? '/' + encodeURIComponent(item.id) : '') + (change.discover ? '/discovery' : '');
 			const response = await fetch(endpoint, { method, headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ ...fields, request_id: requestId, version: item?.version }) });
 			if (response.status >= 500) throw new Error();
 			const result = await readApiJson<{ id: string; version: string }>(response);
 			if (!result.success || !result.data) {
 				setPending(undefined);
+				if (response.status === 409) await load();
 				setError(supplierMutationError(response.status, result.code, t, common('saveFailed')));
 				return;
 			}
@@ -131,7 +168,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 			const row = saved[collection].find(entry => entry.id === id);
 			if (method === 'DELETE' ? Boolean(row) : row?.version !== version) {
 				// Acknowledged creates must not become a second POST after a concurrent edit.
-				if (method === 'POST') setDraft(undefined);
+				if (method === 'POST' && !change.discover) setDraft(undefined);
 				setPending(undefined);
 				setError(t('versionConflict'));
 				return;
@@ -157,6 +194,11 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		const fields: Record<string, unknown> = { name: form.name.trim() };
 		if (collection === 'accounts') fields.account_kind = form.kind;
 		else if (!item) fields.supplier_account_id = form.accountId;
+		if (collection === 'groups') {
+			fields.manual_ratio = form.ratio || null;
+			fields.manual_models = form.models;
+			fields.discovery_group_id = form.discoveryGroupId;
+		}
 		if (collection === 'resources') {
 			if (!item) {
 				fields.resource_kind = groupId ? 'api_key' : 'authorized_account';
@@ -193,7 +235,13 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 
 	function row(resource: Resource) {
 		const Icon = resource.resource_kind === 'authorized_account' ? UserCircleIcon : KeyIcon;
-		const targeted = resource.id === initialResource;
+		const targeted = resource.id === target;
+		const group = groups.find(entry => entry.id === resource.upstream_group_id);
+		const catalog = resource.key_discovery?.catalog;
+		const allowance = resource.key_discovery?.allowance;
+		const value = allowance?.remaining == null ? common('unknown') : allowance.remaining + ' ' + allowance.unit;
+		const candidates = [...(group?.manual_models ?? []), ...(group?.discovered_models ?? []),
+			...(catalog?.models ?? []).map(name => ({ name, protocol: 'openai' }))];
 		return <div key={resource.id} ref={targeted ? focused : undefined} tabIndex={targeted ? -1 : undefined}
 			className={`flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 px-4 py-3 ${targeted ? 'bg-blue-50 outline-offset-[-2px]' : ''}`}>
 			<div className="flex min-w-0 items-center gap-2">
@@ -202,21 +250,40 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 					<span className="font-medium">{resource.name}</span>
 					<code className="ml-2 text-xs text-gray-600">{resource.fingerprint ?? t('missing')}</code>
 					<p className="mt-1 text-xs text-gray-500">{resource.resource_kind === 'legacy' ? t('needsAssignment') : resource.inherited ? t('inherited') : t(resource.resource_kind)} · {t('mapped', { count: resource.mapping_count })}</p>
+					<div className="mt-1 space-y-1 text-xs" role="status">
+						<p>{t('keyLimit')} · {resource.name} · {allowance?.sourceKind === 'key'
+							? allowance.unlimited ? discoveryText('unlimited') : value : common('unknown')}</p>
+						{allowance?.sourceKind === 'balance' && <p>{discoveryText('balance')} · {resource.name} {allowance.subject?.value ?? resource.fingerprint}
+							{' · '}{discoveryText('unverifiedOwner')} · {value}</p>}
+						{allowance?.sourceKind === 'plan' && <p>{discoveryText('plan')} · {allowance.name} · {value}</p>}
+						{allowance?.sourceKind === 'plan' && allowance.expires && <p>{discoveryText('expires')} {format.dateTime(new Date(allowance.expires), { dateStyle: 'medium', timeStyle: 'medium' })}
+							{Date.parse(allowance.expires) <= now.getTime() && ' · ' + discoveryText('expired')}</p>}
+						{allowance?.at && <p className="text-gray-600">{allowance.source} · {discoveryText('last')} <time dateTime={allowance.at} title={allowance.at}>
+							{format.dateTime(new Date(allowance.at), { dateStyle: 'short', timeStyle: 'medium' })}</time></p>}
+						{allowance?.failure && <p className="text-amber-800">{discoveryText(allowance.failure)}{allowance.at && ' · ' + discoveryText('stale')}</p>}
+					</div>
+					{catalog && <p className="text-xs">{discoveryText('model')} · /v1/models · {catalog.models?.length ?? common('unknown')}
+						{catalog.at && ' · ' + discoveryText('last') + ' ' + new Date(catalog.at).toLocaleString()}
+						{catalog.failure && <span role="alert"> · {discoveryText(catalog.failure)} · {t('manualHint')}</span>}</p>}
 				</div>
 			</div>
 			<div className="flex min-w-0 flex-wrap items-center gap-3">
-				<SupplierMappingEditor siteId={siteId} resourceId={resource.id} reload={load} canWrite={canWrite} />
+				{canWrite && resource.fingerprint && <button type="button" className={button} disabled={resource.status === 'disabled'}
+					onClick={() => void submit({ collection: 'resources', item: resource, method: 'POST', discover: true })}>{t('readKey')}</button>}
+				<SupplierMappingEditor candidates={candidates} siteId={siteId} resourceId={resource.id} reload={load} canWrite={canWrite} />
 				{actions('resources', resource)}
 			</div>
 		</div>;
 	}
 
 	const showResourceFirst = initialResource && account?.id === initialAccount;
-	const discovery = account && account.account_kind !== 'custom' && <AccountDiscovery key={account.id} endpoints={endpoints} sub2={account.account_kind === 'sub2api'}
-		url={url + '/accounts/' + encodeURIComponent(account.id) + '/discovery'} canWrite={canWrite}
+	const discovery = account && account.account_kind !== 'custom' && <AccountDiscovery accountName={account.name}
+		onKeyMode={() => resourcesPanel.current?.focus()} key={account.id + account.account_kind} localGroups={groups} onGroup={(remote, local) => edit('groups', local, undefined, remote)} endpoints={endpoints} sub2={account.account_kind === 'sub2api'}
+		url={url + '/accounts/' + encodeURIComponent(account.id) + '/discovery'} canWrite={canWrite && account.status === 'active'}
 		refresh={load} onBusy={busy => { setBusy(busy); setSaving(busy); }}
 		choices={resources.filter(r => r.resource_kind === 'api_key').map(r => ({ id: r.id,
 			label: [groups.find(g => g.id === r.upstream_group_id)?.name, r.name, r.fingerprint].filter(Boolean).join(' · ') }))} />;
+	const needsCredential = draft?.collection === 'resources' && (!draft.item?.fingerprint || draft.replaceSecret);
 	const heading = draft?.item
 		? t(draft.collection === 'resources' && draft.item.resource_kind === 'legacy' ? 'assign' : 'edit')
 		: draft?.collection === 'resources'
@@ -241,6 +308,10 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 							{(['custom', 'new_api', 'sub2api'] as const).map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}
 						</select>
 					</label>}
+					{draft.collection === 'groups' && <label>{t('ratio')} · {t('custom')}
+						<input className={input} inputMode="decimal" pattern="[0-9]{1,10}([.][0-9]{1,8})?" value={draft.ratio}
+							placeholder={common('unknown')} onChange={event => setDraft({ ...draft, ratio: event.target.value })} />
+					</label>}
 					{draft.collection === 'resources' && (
 						<div className="min-w-0">
 							{Boolean(draft.item?.fingerprint) && (
@@ -254,14 +325,14 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 									{draft.replaceSecret ? t('cancelKeyChange') : t('changeKey')}
 								</button>
 							)}
-							{(draft.secretRequired || draft.replaceSecret) && (
+							{needsCredential && (
 								<label className="mt-2 block min-w-0">
-									{t('secret')}
+									{draft.kind === 'authorized_account' ? t('directSecret') : t('secret')}
 									<input
 										type="password"
 										autoComplete="new-password"
 										className={input}
-										aria-label={t('secret')}
+										aria-label={draft.kind === 'authorized_account' ? t('directSecret') : t('secret')}
 										required pattern=".*\S.*"
 										value={draft.secret}
 										onChange={(event) => setDraft({ ...draft, secret: event.target.value })}
@@ -271,6 +342,19 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 						</div>
 					)}
 				</div>
+				{draft.collection === 'groups' && <div className="space-y-2">
+					{draft.models.map((entry, index) => <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]" key={index}>
+						<input className={input} aria-label={t('upstreamModel')} maxLength={256} required pattern=".*\S.*" placeholder={t('upstreamModel')}
+							value={entry.name} onChange={event => setDraft({ ...draft, models: draft.models.with(index, { ...entry, name: event.target.value }) })} />
+						<select className={input} aria-label={t('protocol')} value={entry.protocol}
+							onChange={event => setDraft({ ...draft, models: draft.models.with(index, { ...entry, protocol: event.target.value }) })}>
+							{['openai', 'anthropic', 'gemini'].map(protocol => <option key={protocol}>{protocol}</option>)}
+						</select>
+						<button type="button" className={button} onClick={() => setDraft({ ...draft, models: draft.models.toSpliced(index, 1) })}>{common('delete')}</button>
+					</div>)}
+					<button className={button} type="button" disabled={draft.models.length >= 512}
+						onClick={() => setDraft({ ...draft, models: [...draft.models, { name: '', protocol: 'openai' }] })}>{t('addModel')}</button>
+				</div>}
 				{draft.collection === 'resources' && <>
 					{draft.item?.resource_kind === 'legacy' && (
 						<div className="grid min-w-0 gap-3 sm:grid-cols-3 [&>label]:min-w-0">
@@ -350,7 +434,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 				</>}
 				<div className="flex justify-end gap-2">
 					<button className={button} type="button" onClick={() => { setDraft(undefined); setError(''); }}>{common('cancel')}</button>
-					<button className="admin-primary rounded-md px-4 py-2 text-xs text-white" disabled={!draft.name.trim()}>{saving ? common('saving') : common('save')}</button>
+					<button className="admin-primary rounded-md px-4 py-2 text-xs text-white" disabled={!draft.name.trim() || (needsCredential && !draft.secret.trim())}>{saving ? common('saving') : common('save')}</button>
 				</div>
 			</fieldset>
 		</form>}
@@ -364,22 +448,29 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 					{canWrite && <button className={button} onClick={() => edit('accounts')}>{t('addAccount')}</button>}
 				</div>
 				<p className="text-xs leading-5 text-gray-500">{t('hint')}</p>
-				{account && <WalletDetails key={account.id} owner={account.id} supplier canWrite={canWrite} />}
+				{account && <p className="text-xs">{t('keyOnly')}</p>}
+				{account && unused !== undefined && <button type="button" className={button} onClick={() => setShowGroups(true)}>{discoveryText('count', { count: unused })}</button>}
 				{account && <div className="flex flex-wrap items-center justify-between gap-3">
 					{actions('accounts', account)}
-					{canWrite && <div className="flex flex-wrap gap-2">
+					{canWrite && account.status === 'active' && <div className="flex flex-wrap gap-2">
 						{!resources.some(r => r.resource_kind === 'authorized_account') && <button className={button} onClick={() => edit('resources')}>{t('addDirect')}</button>}
 						<button className="admin-primary rounded-md px-3 py-2 text-xs text-white" onClick={() => edit('groups')}>{t('addGroup')}</button>
 					</div>}
 				</div>}
 			</div>
+			<fieldset disabled={account?.status === 'disabled'} className="min-w-0 space-y-4">
 			{!showResourceFirst && discovery}
+			<div ref={resourcesPanel} tabIndex={-1} className="min-w-0 space-y-4 outline-none">
 			{resources.some(r => !r.upstream_group_id) && <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
 				{resources.filter(r => !r.upstream_group_id).map(row)}
 			</div>}
 			{groups.map(group => <section className="overflow-hidden rounded-xl border border-gray-200 bg-white" key={group.id}>
 				<div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 px-4 py-3">
-					<h4 className="break-all font-medium">{group.name}</h4>
+					<div className="min-w-0 break-all"><h4 className="font-medium">{group.name}</h4>
+						<p className="text-xs">{group.manual_ratio != null || !group.upstream_ratio ? t('custom') : discoveryText('group')} · {t('ratio')} {group.manual_ratio ?? group.upstream_ratio ?? common('unknown')}</p>
+						{group.removed_at && <p className="text-amber-800">{discoveryText('removed')}</p>}
+						{group.manual_models?.map((model, index) => <p className="text-xs" key={index}>{t('custom')} · {model.name} · {model.protocol}</p>)}
+					</div>
 					<div className="flex flex-wrap items-center gap-4">
 						{actions('groups', group)}
 						{canWrite && <button className={button} onClick={() => edit('resources', undefined, group.id)}>{t('addKey')}</button>}
@@ -388,6 +479,13 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 				{resources.filter(r => r.upstream_group_id === group.id).map(row)}
 			</section>)}
 			{showResourceFirst && discovery}
+			</div>
+			</fieldset>
+			{account && <WalletDetails key={account.id} owner={account.id} supplier canWrite={canWrite} />}
 		</fieldset>}
+		{showGroups && account && <DiscoveryGroups site={{ id: siteId, name: account.name }} initialAccount={account.id}
+			canReadRoutes={canReadRoutes} canWrite={canWrite} onClose={() => { setShowGroups(false); refresh(); }}
+			onOpen={(id, resource) => { setShowGroups(false); setSelected(id); setTarget(resource); refresh(); }}
+		/>}
 	</div>;
 }

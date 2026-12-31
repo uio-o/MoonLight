@@ -1323,7 +1323,7 @@ export function ProviderModal(props: ProviderModalProps) {
 						{editingProvider && (
 							<section hidden={activeTab !== "supplier"} role="tabpanel"
 								id={`${tabsId}-supplier-panel`} aria-labelledby={`${tabsId}-supplier`}>
-								<SupplierResources key={editingProvider.id} siteId={editingProvider.id} endpoints={editingProvider.endpoints}
+								<SupplierResources canReadRoutes={canReadRoutes} key={editingProvider.id} siteId={editingProvider.id} endpoints={editingProvider.endpoints}
 									initialAccount={initialAccount}
 									initialResource={initialResource}
 									visible={activeTab === "supplier"} canWrite={canWrite} setBusy={setSupplierBusy} />

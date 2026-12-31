@@ -156,6 +156,14 @@ describe('D1 → Postgres ETL 表注册表', () => {
 		}
 	});
 
+	it('0053 分组关联从发现项引用本地组，资源绑定保持父表先行', () => {
+		const { references } = replayMigrations(join(CORE, 'migrations-postgres'));
+		assert.ok(references.get('moonlight_discovery_items')?.has('moonlight_upstream_groups'));
+		assert.ok(references.get('moonlight_discovery_items')?.has('moonlight_resources'));
+		assert.ok(references.get('moonlight_resources')?.has('moonlight_upstream_groups'));
+		assert.ok(!references.get('moonlight_upstream_groups')?.has('moonlight_discovery_items'));
+	});
+
 	it('不会引用一张既不迁移也未排除的表', () => {
 		const { references } = replayMigrations(join(CORE, 'migrations-postgres'));
 		const orphans: string[] = [];

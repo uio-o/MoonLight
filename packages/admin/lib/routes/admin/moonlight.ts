@@ -6,7 +6,8 @@ import { Hono, type Context } from 'hono';
 import { mutateSupplier, readSupplier } from '@/lib/services/admin/supplier-service';
 import { isAdminServiceError } from '@/lib/services/admin/errors';
 import { hasAdminPermission } from '@/lib/admin-principal';
-import { readDiscovery, syncDiscovery, updateDiscovery } from '@/lib/services/admin/discovery-service';
+import { previewDiscovery, readDiscovery, syncDiscovery, updateDiscovery, verifyDiscovery } from '@/lib/services/admin/discovery-service';
+import { discoverResource } from '@/lib/services/admin/key-discovery';
 import { discoveryGroups } from '@/lib/services/admin/discovery-groups';
 import { disableSupplierMapping, listSupplierMappings, saveSupplierMapping } from '@/lib/services/admin/supplier-mappings';
 import { jsonErr } from './error-response';
@@ -100,6 +101,12 @@ async function discoveryRequest(c: Context<AdminEnv>) {
 		if (c.req.method === 'PATCH') {
 			return c.json({ success: true, data: await updateDiscovery(client, target, c.req.param('item')!, body) });
 		}
+		if (body?.verify === true) {
+			const data = await verifyDiscovery(client, target, body);
+			c.header('Cache-Control', 'no-store');
+			return 'failure' in data ? c.json({ success: false, data }, 422) : c.json({ success: true, data });
+		}
+		if (body?.preview === true) return c.json({ success: true, data: await previewDiscovery(client, target, body) });
 		const data = await syncDiscovery(client, target, body);
 		return c.json({ success: !data.failure, data }, data.failure ? 422 : 200);
 	} catch (error) {
@@ -118,6 +125,16 @@ adminMoonlightRoutes.get('/sites/:site', async c => {
 	} catch (error) {
 		return supplierError(c, error);
 	}
+});
+
+adminMoonlightRoutes.post('/sites/:site/resources/:resource/discovery', async c => {
+	const client = c.get('repositories').client;
+	if (client.driver !== 'postgres') return jsonErr(c, 501, 'PostgreSQL required');
+	try {
+		const body = await c.req.json().catch(() => null);
+		const data = await discoverResource(client, c.req.param('site'), c.req.param('resource'), c.get('principal').id, body);
+		return c.json({ success: true, data });
+	} catch (error) { return supplierError(c, error); }
 });
 
 adminMoonlightRoutes.get('/sites/:site/resources/:resource/mappings', async c => {

@@ -34,6 +34,7 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 		const reject = (status: number, code?: string) => Response.json({ success: false, message: english, code }, { status });
 		let siteAvailable = false;
 		let discoveryAvailable = false;
+		let discoveryFailed = true;
 		let resourceCode = 'SUPPLIER_DUPLICATE_CREDENTIAL';
 		t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit = {}) => {
 			if (path.includes('/wallet')) return init.method === 'POST' ? reject(409, 'WALLET_REFERENCE_CONFLICT') : reject(403);
@@ -42,7 +43,7 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 				if (init.method === 'POST') return reject(400);
 				if (!discoveryAvailable) return reject(403);
 				return Response.json({ success: true, data: { configured: true, base_url: 'https://example.test', counts: [], items: [],
-					failure: { code: 'access', scope: english } } });
+					failure: discoveryFailed ? { code: 'access', scope: 'self' } : null } });
 			}
 			if (init.method === 'PATCH') return reject(409, resourceCode);
 			if (!siteAvailable) return reject(404);
@@ -73,9 +74,11 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			discoveryAvailable = true;
 			await act(async () => button(messages.common.reload).click());
 			hasAlert(discovery.access);
-			await submit(discovery.sync);
+			discoveryFailed = false;
+			await act(async () => button(messages.common.reload).click());
+			await act(async () => button(discovery.sync).click());
 			hasAlert(supplier.invalidInput);
-			const wallet = document.querySelector('details');
+			const wallet = [...document.querySelectorAll('summary')].find(summary => summary.textContent === billing.wallets)?.closest('details');
 			assert.ok(wallet);
 			await act(async () => {
 				wallet.open = true;

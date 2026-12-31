@@ -1,7 +1,9 @@
+import { isNewApiPat } from '@/lib/discovery-input';
 import { sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
-import { DiscoveryError, managementUrl, type DiscoverySnapshot } from './discovery-client';
-import { discoverNewApi } from './new-api-discovery';
-import { discoverSub2Api } from './sub2api-discovery';
+import { discoveryClient, DiscoveryError, managementUrl, record, type DiscoverySnapshot } from './discovery-client';
+import { openCredentials, sealCredentials } from './discovery-credentials';
+import { discoverNewApi, verifyNewApi } from './new-api-discovery';
+import { discoverSub2Api, refreshSub2Api } from './sub2api-discovery';
 import { badRequest, conflict, notFound } from './errors';
 
 type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
@@ -18,7 +20,7 @@ function parse(data: unknown, fields: string[]) {
 }
 
 async function lock(sql: Transaction, { site, account }: Target) {
-	const [row] = await sql`SELECT a.account_kind, a.xmin::text AS version
+	const [row] = await sql`SELECT a.account_kind, a.status, a.xmin::text AS version
 		FROM octafuse_gateway.moonlight_supplier_accounts a
 		WHERE a.provider_id = ${site} AND a.id = ${account} FOR UPDATE`;
 	if (!row) throw notFound('Account not found');
@@ -65,11 +67,80 @@ async function publish(sql: Transaction, account: string, id: string, snapshot: 
 	return removed.count;
 }
 
+export async function previewDiscovery(client: PgClient, target: Target, data: unknown) {
+	const base = managementUrl((data as { base_url?: unknown })?.base_url);
+	const [account] = await client.raw`SELECT account_kind FROM octafuse_gateway.moonlight_supplier_accounts
+		WHERE id = ${target.account} AND provider_id = ${target.site} AND status = 'active'`;
+	if (!account || !['new_api', 'sub2api'].includes(account.account_kind)) throw notFound('Account unavailable');
+	const sub2 = account.account_kind === 'sub2api';
+	const path = sub2 ? '/api/v1/settings/public' : '/api/status';
+	try {
+		const result = await discoveryClient(base)(path, 'version');
+		const version = record(result.data, 'version').version;
+		if (typeof version === 'string' && /^v?\d+\.\d+\.\d+[\w.+-]{0,48}$/.test(version)) return { version };
+	} catch (error) {
+		if (!(error instanceof DiscoveryError)) throw error;
+	}
+	return { version: null };
+}
+
+function optionalUserId(value: unknown) {
+	if (value === undefined) return null;
+	if (typeof value !== 'string' || !/^[1-9]\d{0,15}$/.test(value) || !Number.isSafeInteger(Number(value))) {
+		throw badRequest('Invalid user ID');
+	}
+	return value;
+}
+
+export async function verifyDiscovery(client: PgClient, target: Target, data: unknown) {
+	const { body } = parse(data, ['verify', 'base_url', 'management_token', 'user_id', 'version', 'replace_base']);
+	const base = managementUrl(body.base_url);
+	const userId = optionalUserId(body.user_id);
+	if (!isNewApiPat(body.management_token)) throw badRequest('Invalid personal access token');
+	const [account] = await client.raw`SELECT a.xmin::text AS version, d.subject, COALESCE(d.management_base, s.base_url) AS base_url
+		FROM octafuse_gateway.moonlight_supplier_accounts a
+		LEFT JOIN octafuse_gateway.moonlight_discovery_accounts d ON d.account_id = a.id
+		LEFT JOIN octafuse_gateway.moonlight_discovery_sites s ON s.provider_id = a.provider_id
+		WHERE a.id = ${target.account} AND a.provider_id = ${target.site} AND a.status = 'active' AND a.account_kind = 'new_api'`;
+	if (!account) throw notFound('Account unavailable');
+	if (account.version !== body.version || (account.base_url && account.base_url !== base && body.replace_base !== true)) {
+		throw conflict('Reload the account', 'SUPPLIER_VERSION_CONFLICT');
+	}
+	try {
+		if (userId && account.subject && userId !== account.subject) throw new DiscoveryError('self.id', 'identity');
+		return await verifyNewApi(base, body.management_token, account.subject ?? userId, userId ?? undefined);
+	} catch (error) {
+		if (!(error instanceof DiscoveryError)) throw error;
+		return { failure: { code: error.code, scope: error.scope } };
+	}
+}
+
+type Plan = { id: string; expires: string | null; periods: { period: string; remaining: number | null }[] };
+
+function checkSubscriptions(previous: Plan[] | null | undefined, next: unknown) {
+	if (!previous?.length) return;
+	if (!Array.isArray(next)) throw new DiscoveryError('subscriptions', 'unsupported');
+	// Summary has no explicit deletion marker. Omissions cannot retire known facts.
+	const plans = new Map<string, Plan>(next.map(plan => [plan.id, plan]));
+	for (const prior of previous) {
+		const plan = plans.get(prior.id);
+		if (!plan || (prior.expires && !plan.expires)) throw new DiscoveryError('subscriptions');
+		for (const period of prior.periods) {
+			const current = plan.periods.find(entry => entry.period === period.period);
+			if (!current || (period.remaining != null && current.remaining == null)) throw new DiscoveryError('subscriptions');
+		}
+	}
+}
+
 export async function syncDiscovery(client: PgClient, target: Target, data: unknown) {
 	const { site, account } = target;
-	const { body, id } = parse(data, ['base_url', 'management_token', 'version']);
+	const { body, id } = parse(data, ['base_url', 'management_token', 'version', 'user_id', 'compat_user_id', 'refresh_token', 'replace_base']);
 	const address = body.base_url === undefined ? null : managementUrl(body.base_url);
 	const secret = body.management_token;
+	const refresh = body.refresh_token;
+	const userId = optionalUserId(body.user_id);
+	const compatibilityUserId = optionalUserId(body.compat_user_id);
+	if (refresh !== undefined && (!secret || typeof refresh !== 'string' || !/^[!-~]{8,8192}$/.test(refresh))) throw badRequest('Invalid refresh token');
 	if (secret !== undefined && (typeof secret !== 'string' || !/^[!-~]{8,8192}$/.test(secret))) throw badRequest('Invalid management token');
 	if (typeof body.version !== 'string') throw badRequest('Missing account version');
 	const hash = await sha256Hex(stableStringify({ target, body, action: 'discovery.sync' }));
@@ -79,25 +150,37 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 		if (replay) return { replay };
 		if (row.version !== body.version) throw conflict('Reload the account', 'SUPPLIER_VERSION_CONFLICT');
 		if (!['new_api', 'sub2api'].includes(row.account_kind)) throw badRequest('Unsupported account type');
-		const [saved] = await sql`SELECT subject, management_token, running, attempt_id,
+		const [saved] = await sql`SELECT subject, management_token, pending_rotation, management_base, running, attempt_id,
 			attempted_at > clock_timestamp() - interval '75 seconds' AS fresh
 			FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
 		if (saved?.running && saved.fresh) throw conflict('Sync in progress');
 		const [pinned] = await sql`SELECT base_url FROM octafuse_gateway.moonlight_discovery_sites WHERE provider_id = ${site}`;
+		if (row.status === 'disabled' || (refresh && row.account_kind !== 'sub2api') || (userId && row.account_kind !== 'new_api')) {
+			throw badRequest('Unsupported account configuration');
+		}
+		if (userId && saved?.subject && userId !== saved.subject) throw conflict('Account identity changed');
+		if (compatibilityUserId && row.account_kind !== 'new_api') throw badRequest('Unsupported account configuration');
+		if (compatibilityUserId && (saved?.subject ?? userId) && compatibilityUserId !== (saved?.subject ?? userId)) throw conflict('Account identity changed');
+		if (row.account_kind === 'new_api' && secret && !isNewApiPat(secret)) throw badRequest('Invalid personal access token');
 		if (secret && !address) throw badRequest('Confirm management URL');
-		if (address && pinned && address !== pinned.base_url) throw conflict('Management URL changed');
-		const base = managementUrl(pinned?.base_url ?? address);
-		const token: string = secret ?? saved?.management_token;
+		const previous = saved?.management_base ?? pinned?.base_url;
+		if (previous && address && address !== previous && !(secret && body.replace_base === true)) throw conflict('Management URL changed');
+		const base = managementUrl(address ?? previous);
+		const pending = !secret && Boolean(saved?.pending_rotation);
+		const token: string = secret ?? saved?.pending_rotation ?? saved?.management_token;
 		if (!token) throw badRequest('Management token required');
 		if (replay === undefined) await audit(sql, target, id, hash, 'discovery.sync', null);
 		else if (saved?.attempt_id !== id) throw conflict('Sync superseded');
 		const [lease] = await sql`INSERT INTO octafuse_gateway.moonlight_discovery_accounts (account_id, attempt_id) VALUES (${account}, ${id})
 			ON CONFLICT (account_id) DO UPDATE SET running = TRUE, attempt_id = EXCLUDED.attempt_id, attempted_at = clock_timestamp()
 			RETURNING xmin::text AS generation`;
-		return { base, token, generation: lease.generation, subject: saved?.subject ?? null, kind: row.account_kind };
+		return { base, activeBase: previous ?? base, token, pending, generation: lease.generation, subject: saved?.subject ?? userId ?? compatibilityUserId, kind: row.account_kind,
+			refresh: (refresh ?? null) as string | null };
 	});
 	if ('replay' in claim) return claim.replay;
 
+	const sensitive = [claim.token, claim.refresh];
+	let sealed = claim.token;
 	async function finish(snapshot: DiscoverySnapshot | null, failure: DiscoveryError | null) {
 		return client.raw.begin(async sql => {
 			const row = await lock(sql, target);
@@ -110,16 +193,22 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 				await sql`INSERT INTO octafuse_gateway.moonlight_discovery_sites (provider_id, base_url)
 					VALUES (${site}, ${claim.base!}) ON CONFLICT DO NOTHING`;
 				const [pinned] = await sql`SELECT base_url FROM octafuse_gateway.moonlight_discovery_sites WHERE provider_id = ${site}`;
-				if (pinned.base_url !== claim.base) throw new DiscoveryError('site', 'drift');
+				if (pinned.base_url !== claim.base && !body.replace_base && !claim.subject) throw new DiscoveryError('site', 'drift');
 				if (snapshot.summary.channels === false && current.summary?.channels === true) {
 					throw new DiscoveryError('channels', 'unsupported');
 				}
+				checkSubscriptions(current.summary?.plans, snapshot.summary.plans);
 				removed = await publish(sql, account, id, snapshot);
 				await sql`UPDATE octafuse_gateway.moonlight_discovery_accounts SET subject = ${snapshot.subject},
-					management_token = ${claim.token!}, summary = ${JSON.stringify(snapshot.summary)}::text::jsonb, snapshot_id = ${id}
+					management_base = ${claim.base!}, management_token = ${sealed!}, pending_rotation = NULL, renewable = ${Boolean(claim.refresh)},
+					summary = ${JSON.stringify(snapshot.summary)}::text::jsonb, snapshot_id = ${id}
 					WHERE account_id = ${account}`;
+			} else if (claim.pending && (failure?.code === 'identity' || failure?.code === 'revoked')) {
+				await sql`UPDATE octafuse_gateway.moonlight_discovery_accounts SET pending_rotation = NULL WHERE account_id = ${account}`;
 			}
-			const problem = failure && { code: failure.code, scope: failure.scope.includes(claim.token!) ? 'inventory' : failure.scope };
+			const reauthorize = failure?.code === 'revoked' || (claim.pending && failure?.code === 'identity');
+			const problem = failure && { code: reauthorize ? 'access' : failure.code,
+				scope: sensitive.some(value => value && failure.scope.includes(value)) ? 'inventory' : failure.scope };
 			await sql`UPDATE octafuse_gateway.moonlight_discovery_accounts SET running = FALSE,
 				failure = ${problem && JSON.stringify(problem)}::text::jsonb WHERE account_id = ${account}`;
 			const [updated] = await sql`UPDATE octafuse_gateway.moonlight_supplier_accounts SET
@@ -133,8 +222,45 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 		});
 	}
 	try {
+		let legacyUserId = compatibilityUserId ?? undefined;
+		if (!secret) {
+			const credentials = await openCredentials(account, claim.base, claim.token);
+			if (claim.pending && credentials.candidateBase) claim.base = managementUrl(credentials.candidateBase);
+			claim.token = credentials.token;
+			claim.refresh = credentials.refresh;
+			legacyUserId ??= credentials.compatibilityUserId;
+			sensitive.push(claim.token, claim.refresh);
+		}
 		const discover = claim.kind === 'sub2api' ? discoverSub2Api : discoverNewApi;
-		const snapshot = await discover(claim.base, claim.token, claim.subject);
+		let snapshot: DiscoverySnapshot;
+		try {
+			snapshot = claim.kind === 'new_api' ? await discoverNewApi(claim.base, claim.token, claim.subject, legacyUserId) : await discover(claim.base, claim.token, claim.subject);
+		} catch (error) {
+			if (!(error instanceof DiscoveryError) || error.code !== 'access' || !claim.refresh || claim.kind !== 'sub2api') throw error;
+			// Never exchange a token whose owner has not been verified.
+			if (claim.pending || !claim.subject) throw error;
+			const rotated = await refreshSub2Api(claim.base, claim.refresh);
+			sensitive.push(rotated.token, rotated.refresh);
+			claim.token = rotated.token;
+			claim.refresh = rotated.refresh;
+			// Bind staging to the active address so a retry can recover the encrypted replacement address.
+			sealed = await sealCredentials(account, claim.activeBase, rotated.token, rotated.refresh,
+				{ candidateBase: claim.base === claim.activeBase ? undefined : claim.base });
+			const [lease] = await client.raw`UPDATE octafuse_gateway.moonlight_discovery_accounts SET
+				pending_rotation = ${sealed}, attempted_at = clock_timestamp()
+				WHERE account_id = ${account} AND subject = ${claim.subject} AND attempt_id = ${id}
+				AND running AND xmin::text = ${claim.generation}
+				RETURNING xmin::text AS generation`;
+			if (!lease) throw conflict('Sync superseded');
+			claim.generation = lease.generation;
+			claim.pending = true;
+			snapshot = await discover(claim.base, claim.token, claim.subject);
+		}
+		if (sealed === claim.token || claim.base !== claim.activeBase) {
+			sealed = await sealCredentials(account, claim.base, claim.token, claim.refresh, { compatibilityUserId: legacyUserId });
+		}
+		const serialized = JSON.stringify(snapshot);
+		if (sensitive.some(value => value && serialized.includes(value))) throw new DiscoveryError('inventory');
 		return await finish(snapshot, null);
 	} catch (error) {
 		// Even a failed SQL statement rolls back the whole snapshot before recording the attempt.
@@ -151,7 +277,8 @@ export async function readDiscovery(client: PgClient, target: Target, query: Rec
 	}
 	return client.raw.begin('isolation level repeatable read read only', async sql => {
 		const [state] = await sql`SELECT a.xmin::text AS version, a.last_discovered_at, a.last_discovery_status,
-			s.base_url, d.management_token IS NOT NULL AS configured, d.attempt_id, d.attempted_at,
+			COALESCE(d.management_base, s.base_url) AS base_url, d.management_base, s.base_url AS site_base, d.renewable,
+			d.management_token IS NOT NULL AS configured, d.pending_rotation IS NOT NULL AS rotation_pending, d.attempt_id, d.attempted_at,
 			d.running AND d.attempted_at > clock_timestamp() - interval '75 seconds' AS running,
 			d.subject, d.summary, d.snapshot_id,
 			CASE WHEN d.running AND d.attempted_at <= clock_timestamp() - interval '75 seconds'
@@ -201,16 +328,30 @@ export async function updateDiscovery(client: PgClient, target: Target, item: st
 		} else if (row.kind === 'key' && body.ignored === undefined && (body.resource_id === null || typeof body.resource_id === 'string')) {
 			const resource = body.resource_id;
 			if (resource !== null) {
+				// Use the same lock order as group creation. Recheck associations in a fresh statement after waiting.
+				const [remote] = await sql`SELECT id, local_group_id FROM octafuse_gateway.moonlight_discovery_items
+					WHERE account_id = ${account} AND kind = 'group' AND external_id = ${row.group_key}
+					AND removed_at IS NULL FOR UPDATE`;
+				if (!remote || row.removed_at) throw badRequest('Invalid resource or group');
 				const [local] = await sql`SELECT r.upstream_group_id FROM octafuse_gateway.moonlight_resources r
-					JOIN octafuse_gateway.moonlight_discovery_items g ON g.account_id = r.supplier_account_id
-						AND g.kind = 'group' AND g.external_id = ${row.group_key} AND g.removed_at IS NULL
-					WHERE r.id = ${resource} AND r.supplier_account_id = ${account} AND r.resource_kind = 'api_key' FOR KEY SHARE OF r`;
-				if (!local || row.removed_at) throw badRequest('Invalid resource or group');
+					JOIN octafuse_gateway.moonlight_upstream_groups local ON local.id = r.upstream_group_id
+					WHERE r.id = ${resource} AND r.supplier_account_id = ${account} AND r.resource_kind = 'api_key'
+						AND NOT EXISTS (SELECT 1 FROM octafuse_gateway.moonlight_discovery_items linked
+							WHERE linked.local_group_id = local.id AND linked.id <> ${remote.id})
+					FOR KEY SHARE OF r`;
+				if (!local) throw badRequest('Invalid resource or group');
+				if (remote.local_group_id && remote.local_group_id !== local.upstream_group_id) throw conflict('Group already linked');
 				const [other] = await sql`SELECT k.id FROM octafuse_gateway.moonlight_discovery_items k
 					JOIN octafuse_gateway.moonlight_resources r ON r.id = k.resource_id
 					WHERE k.account_id = ${account} AND k.id <> ${item} AND
 						((k.linked_group_key = ${row.group_key}) <> (r.upstream_group_id = ${local.upstream_group_id})) LIMIT 1`;
 				if (other) throw conflict('Inconsistent group association');
+				// Move the ignore flag to the single row that will represent both groups.
+				await sql`WITH moved AS (
+					UPDATE octafuse_gateway.moonlight_upstream_groups SET ignored = FALSE
+					WHERE id = ${local.upstream_group_id} AND ignored RETURNING id
+				) UPDATE octafuse_gateway.moonlight_discovery_items SET ignored = TRUE
+					WHERE id = ${remote.id} AND EXISTS (SELECT 1 FROM moved)`;
 			}
 			await sql`UPDATE octafuse_gateway.moonlight_discovery_items SET resource_id = ${resource},
 				linked_group_key = ${resource === null ? null : row.group_key} WHERE id = ${item}`;

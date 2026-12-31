@@ -11,7 +11,9 @@ type Model = { id: string; name: string };
 type Snapshot = { models: Model[]; mappings: Mapping[] };
 const field = 'min-w-0 rounded-md border border-gray-200 bg-white px-2 py-2 text-xs';
 
-export function SupplierMappingEditor({ siteId, resourceId, reload, canWrite }: { siteId: string; resourceId: string; reload: () => Promise<unknown>; canWrite: boolean }) {
+export function SupplierMappingEditor({ siteId, resourceId, reload, canWrite, candidates = [] }: {
+	candidates?: { name: string; protocol?: string | null }[];
+	siteId: string; resourceId: string; reload: () => Promise<unknown>; canWrite: boolean }) {
 	const t = useTranslations('providers.supplier');
 	const common = useTranslations('common');
 	const { confirm } = useFeedback();
@@ -83,6 +85,14 @@ export function SupplierMappingEditor({ siteId, resourceId, reload, canWrite }: 
 			) : canWrite && snapshot ? (
 				<form className="grid min-w-0 gap-2 sm:grid-cols-3" onSubmit={save}>
 					<select aria-label={common('model')} required className={field} value={model} onChange={event => setModel(event.target.value)}>{snapshot.models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+					{candidates.length > 0 && <select className={field + ' sm:col-span-3'} aria-label={t('candidates')} value="" onChange={event => {
+						const entry = candidates[Number(event.target.value)];
+						setUpstream(entry.name);
+						if (entry.protocol && ['openai', 'anthropic', 'gemini'].includes(entry.protocol)) setProtocol(entry.protocol);
+					}}>
+						<option value="" disabled>{t('candidates')}</option>
+						{candidates.map((candidate, index) => <option key={index} value={index}>{candidate.name} · {candidate.protocol ?? t('protocol')}</option>)}
+					</select>}
 					<input aria-label={t('upstreamModel')} required maxLength={256} className={field} placeholder={t('upstreamModel')} value={upstream} onChange={event => setUpstream(event.target.value)} />
 					<select aria-label={t('protocol')} className={field} value={protocol} onChange={event => setProtocol(event.target.value)}>{['openai', 'anthropic', 'gemini'].map(item => <option key={item}>{item}</option>)}</select>
 					<button className="rounded-md bg-blue-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 sm:col-span-3" disabled={!model || !upstream.trim()}>{t('addMapping')}</button>

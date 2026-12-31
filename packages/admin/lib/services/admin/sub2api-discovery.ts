@@ -97,6 +97,45 @@ function catalog(raw: unknown, groups: Map<string, DiscoveryItem>) {
 	return [...models.keys()].sort().map(identity => models.get(identity)!);
 }
 
+async function subscriptions(read: DiscoveryRead) {
+	const path = '/subscriptions/summary';
+	try {
+		const summary = record(await read(path, 'subscriptions'), 'subscriptions');
+		const entries = list(summary.subscriptions, 'subscriptions');
+		if (entries.length !== summary.active_count || entries.length > 256) throw new DiscoveryError('subscriptions', 'drift');
+		return entries.map(entry => {
+			const item = record(entry, 'subscription');
+			const id = identifier(item.id, 'subscription.id');
+			const name = label(item.group_name, 'subscription.group_name', true);
+			const expires = item.expires_at == null ? null : label(item.expires_at, 'subscription.expires_at');
+			if (expires && !Number.isFinite(Date.parse(expires))) throw new DiscoveryError('subscription.expires_at');
+			const periods = ['daily', 'weekly', 'monthly'].flatMap(period => {
+				const limit = item[period + '_limit_usd'];
+				const used = item[period + '_used_usd'];
+				if (limit == null) return [];
+				const remaining = used == null ? null : nonnegative(limit, 'limit') - nonnegative(used, 'used');
+				return [{ period, remaining }];
+			});
+			return { id, name, expires, periods };
+		});
+	} catch (error) {
+		if (error instanceof DiscoveryError && error.code === 'unsupported') return null;
+		throw error;
+	}
+}
+
+export async function refreshSub2Api(base: string, refresh: string) {
+	const result = await discoveryClient(base)('/api/v1/auth/refresh', 'refresh', { refresh_token: refresh });
+	if (result.code !== 0) throw new DiscoveryError('refresh', 'access');
+	const data = record(result.data, 'refresh');
+	const token = data.access_token;
+	const rotated = data.refresh_token;
+	if (typeof token !== 'string' || typeof rotated !== 'string' || ![token, rotated].every(value => /^[!-~]{8,8192}$/.test(value))) {
+		throw new DiscoveryError('refresh', 'access');
+	}
+	return { token, refresh: rotated };
+}
+
 export async function discoverSub2Api(base: string, token: string, expected: string | null): Promise<DiscoverySnapshot> {
 	const get = discoveryClient(base + '/api/v1', token);
 	const read: DiscoveryRead = async (path, scope) => {
@@ -108,6 +147,7 @@ export async function discoverSub2Api(base: string, token: string, expected: str
 		const data = record(await read('/user/profile', 'profile'), 'profile');
 		const subject = identifier(data.id, 'profile.id');
 		if (expected && expected !== subject) throw new DiscoveryError('profile.id', 'identity');
+		if (data.status === 'disabled' || data.status === 'banned') throw new DiscoveryError('profile.status', 'revoked');
 		if (data.status !== 'active') throw new DiscoveryError('profile.status', 'access');
 		return { subject, balance: { value: numeric(data.balance, 'profile.balance'), unit: 'USD',
 			frozen: numeric(data.frozen_balance, 'profile.frozen_balance'), source: '/api/v1/user/profile.balance · Sub2API v0.2.32' } };
@@ -135,6 +175,7 @@ export async function discoverSub2Api(base: string, token: string, expected: str
 	}
 	const before = await inventory();
 	const after = await inventory();
+	const plans = await subscriptions(read);
 	const last = await profile();
 	if (first.subject !== last.subject) throw new DiscoveryError('profile.id', 'identity');
 	if (before.version !== after.version || before.channels !== after.channels || before.items.length !== after.items.length) {
@@ -148,7 +189,7 @@ export async function discoverSub2Api(base: string, token: string, expected: str
 		}
 		if (JSON.stringify(item) !== JSON.stringify(prior)) throw new DiscoveryError(item.kind + '[' + index + ']', 'drift');
 	}
-	const summary = { adapter: 'sub2api@v0.2.32', version: after.version, channels: after.channels, balance: last.balance };
+	const summary = { adapter: 'sub2api@v0.2.32', version: after.version, channels: after.channels, balance: last.balance, plans };
 	const snapshot = { subject: last.subject, items: after.items, summary };
 	if (JSON.stringify(snapshot).includes(JSON.stringify(token).slice(1, -1))) throw new DiscoveryError('inventory');
 	return snapshot;

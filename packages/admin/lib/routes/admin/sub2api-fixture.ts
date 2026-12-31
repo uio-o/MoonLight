@@ -8,6 +8,7 @@ export async function sub2ApiFixture() {
 	const discarded = randomUUID();
 	const calls: string[] = [];
 	const state = { fault: '', retired: false, onlyFirst: false, inventories: 0, balance: 12.5 };
+	const rotation = { refresh: randomUUID(), count: 0, subject: 1, after: '' };
 	const server = createServer((req, res) => {
 		const subject = tokens.findIndex(token => req.headers.authorization === 'Bearer ' + token) + 1;
 		const url = new URL(req.url!, 'http://localhost');
@@ -17,8 +18,37 @@ export async function sub2ApiFixture() {
 			res.setHeader('Content-Type', 'application/json');
 			res.end(JSON.stringify({ data, code: fault === 'business' ? 1 : 0, message: discarded }));
 		}
+		if (url.pathname === '/panel/api/v1/auth/refresh') {
+			rotation.count++;
+			let body = '';
+			req.on('data', chunk => { body += chunk; });
+			req.on('end', () => {
+				if (fault !== 'expired' || JSON.parse(body).refresh_token !== rotation.refresh) return res.writeHead(401).end();
+				state.fault = rotation.after;
+				rotation.refresh = randomUUID();
+				const index = rotation.subject - 1;
+				tokens[index] = randomUUID();
+				reply({ access_token: tokens[index], refresh_token: rotation.refresh, expires_in: 3600 });
+			});
+			return;
+		}
+		if (fault === 'unsupported') return res.writeHead(405).end();
+		if (fault === 'expired') return res.writeHead(401).end();
+		if (url.pathname === '/panel/v1/models' && subject) return res.end(JSON.stringify({ data: [{ id: 'visible' }] }));
+		if (url.pathname === '/panel/v1/usage' && subject) {
+			const usage = { mode: 'unrestricted', isValid: true, unit: 'USD' };
+			if (fault === 'unrestricted') return res.end(JSON.stringify(usage));
+			if (fault === 'wallet') return res.end(JSON.stringify({ ...usage, balance: 15, remaining: 15 }));
+			if (fault === 'plan') return res.end(JSON.stringify({ ...usage, remaining: 0, planName: 'Basic',
+				subscription: { expires_at: '2027-02-01T00:00:00Z' } }));
+			return res.end(JSON.stringify({ mode: 'quota_limited', quota: { remaining: 0, unit: 'USD' } }));
+		}
 		if (!subject || fault === 'access') return res.writeHead(401).end(discarded);
 		if (fault === 'timeout') return;
+		if (fault === 'temporary401' && url.pathname.endsWith('/groups/available')) return res.writeHead(401).end();
+		if (fault === 'temporary503') return res.writeHead(503).end();
+		if (fault === 'offline') return req.socket.destroy();
+		if (fault === 'inventoryTimeout' && url.pathname.endsWith('/settings/public')) return;
 		if (fault === 'retry') {
 			state.fault = '';
 			return res.writeHead(429).end();
@@ -31,8 +61,16 @@ export async function sub2ApiFixture() {
 			video_rate_independent: false,
 		})).filter(group => !noGroups && (!retired || group.id !== 1));
 		switch (url.pathname) {
+			case '/panel/api/v1/subscriptions/summary':
+				if (fault === 'missingPlan') return reply({ active_count: 0, subscriptions: [] });
+				if (fault === 'summaryFailure') return res.writeHead(503).end();
+				if (fault === 'summaryMissing') return reply({ active_count: 1 });
+				if (fault === 'summaryPartial') return reply({ active_count: 1, subscriptions: [{ id: 5, group_name: 'Plan', daily_limit_usd: 5 }] });
+				return reply({ active_count: 1, subscriptions: [{ id: 5, group_name: 'Plan', daily_used_usd: 5,
+					daily_limit_usd: fault === 'missingLimit' ? undefined : 5,
+					expires_at: fault === 'missingExpiry' ? undefined : '2027-01-01T00:00:00Z' }] });
 			case '/panel/api/v1/user/profile':
-				return reply({ id: subject, status: 'active', balance: state.balance * subject, frozen_balance: 2, email: discarded });
+				return reply({ id: subject, status: fault === 'revoked' ? 'disabled' : 'active', balance: state.balance * subject, frozen_balance: 2, email: discarded });
 			case '/panel/api/v1/settings/public':
 				state.inventories++;
 				return reply({ version: fault === 'storage' ? '\ud800' : 'v0.2.32', available_channels_enabled: !['disabled', 'closedEmpty'].includes(fault) });
@@ -75,6 +113,6 @@ export async function sub2ApiFixture() {
 	await once(server, 'listening');
 	const address = server.address();
 	if (!address || typeof address === 'string') throw new Error('No loopback listener');
-	return { base: 'http://127.0.0.1:' + address.port + '/panel', tokens, discarded, state, calls,
+	return { base: 'http://127.0.0.1:' + address.port + '/panel', tokens, discarded, state, calls, rotation,
 		close() { server.closeAllConnections(); server.close(); } };
 }
