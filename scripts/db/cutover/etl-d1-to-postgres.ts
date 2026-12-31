@@ -267,7 +267,7 @@ async function hasMoonlightApiKeySettings(sql: postgres.Sql): Promise<boolean> {
 		`SELECT column_name FROM information_schema.columns
 		 WHERE table_schema = current_schema() AND table_name = 'api_keys'
 		   AND column_name = ANY($1::text[])`,
-		['moonlight_enabled', 'moonlight_group_id', 'moonlight_model_access_mode', 'moonlight_model_ids']
+		[['moonlight_enabled', 'moonlight_group_id', 'moonlight_model_access_mode', 'moonlight_model_ids']]
 	);
 	if (columns.length < 4) return false;
 	const rows = await sql.unsafe<{ has_settings: boolean }[]>(

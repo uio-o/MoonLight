@@ -4,6 +4,7 @@ import test from 'node:test';
 import { assignmentAccountKind, toggleKeyReplacement } from './supplier-key-form';
 import { Window } from 'happy-dom';
 import { createElement as h, act, useState } from 'react';
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { NextIntlClientProvider } from 'next-intl';
 import { FeedbackProvider } from '@/components/feedback';
 import { SupplierResources } from './supplier-resources';
@@ -35,9 +36,21 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 		let siteAvailable = false;
 		let discoveryAvailable = false;
 		let discoveryFailed = true;
+		let walletReadable = false;
+		const walletPosts: Record<string, unknown>[] = [];
 		let resourceCode = 'SUPPLIER_DUPLICATE_CREDENTIAL';
 		t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit = {}) => {
-			if (path.includes('/wallet')) return init.method === 'POST' ? reject(409, 'WALLET_REFERENCE_CONFLICT') : reject(403);
+			if (path.includes('/wallet')) {
+				if (init.method === 'POST') {
+					walletPosts.push(JSON.parse(String(init.body)));
+					return reject(409, 'WALLET_REFERENCE_CONFLICT');
+				}
+				if (!walletReadable) return reject(403);
+				return Response.json({ success: true, data: {
+					account: { name: site.accounts[0].name }, wallets: [], entries: [],
+					quote: { unit: 'USD', rate: 7.2, rateUpdatedAt: '2026-12-31T00:00:00Z' },
+				} });
+			}
 			if (path.endsWith('/mappings')) return reject(404);
 			if (path.includes('/discovery')) {
 				if (init.method === 'POST') return reject(400);
@@ -49,8 +62,8 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			if (!siteAvailable) return reject(404);
 			return Response.json({ success: true, data: site });
 		});
-		function button(label: string) {
-			const target = Array.from(document.querySelectorAll('button')).find(el => el.textContent === label);
+		function button(label: string, buttons = document.querySelectorAll('button')) {
+			const target = Array.from(buttons).find(el => el.textContent === label);
 			assert.ok(target, label);
 			return target;
 		}
@@ -71,7 +84,8 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			}
 			const resources = h(ResourceWorkspace);
 			await act(async () => root.render(h(NextIntlClientProvider, { locale, messages, timeZone: 'UTC',
-				children: h(FeedbackProvider, { children: resources }) })));
+				children: h(PathnameContext.Provider, { value: '/gateway/providers/demo/keys' },
+					h(FeedbackProvider, { children: resources })) })));
 			hasAlert(supplier.itemMissing);
 			siteAvailable = true;
 			await act(async () => button(messages.common.reload).click());
@@ -90,8 +104,37 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 				wallet.dispatchEvent(new window.Event('toggle'));
 			});
 			hasAlert(supplier.accessDenied);
-			await submit(billing.post);
+			assert.ok(wallet.querySelector('[role=alert]')?.textContent?.includes(supplier.accessDenied));
+			assert.ok(!Array.from(wallet.querySelectorAll('button')).some(el => el.textContent === billing.post));
+			assert.equal(walletPosts.length, 0);
+			walletReadable = true;
+			await act(async () => button(billing.retry, wallet.querySelectorAll('button')).click());
+			assert.equal(wallet.querySelector('[role=alert]'), null);
+			await act(async () => button(billing.post, wallet.querySelectorAll('button')).click());
+			const dialog = document.querySelector('[role=dialog]');
+			assert.ok(dialog);
+			const confirm = button(messages.common.confirm, dialog.querySelectorAll('button'));
+			assert.equal(confirm.disabled, true);
+			const amount = dialog.querySelector<HTMLInputElement>('input[name=amount]');
+			const setValue = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
+			assert.ok(amount && setValue);
+			await act(async () => {
+				setValue.call(amount, '0.000001');
+				amount.dispatchEvent(new window.Event('input', { bubbles: true }));
+			});
+			assert.equal(dialog.querySelector<HTMLInputElement>('input[name=credits]')?.value, '0.000001');
+			assert.equal(confirm.disabled, false);
+			const form = confirm.form;
+			assert.ok(form && dialog.contains(form));
+			await act(async () => confirm.click());
+			assert.equal(walletPosts.length, 1);
+			const { external_ref, kind, currency, amount: paid, credits, bonus, credits_mode } = walletPosts[0];
+			assert.ok(typeof external_ref === 'string' && external_ref.length > 0);
+			assert.deepEqual({ kind, currency, paid, credits, bonus, credits_mode },
+				{ kind: 'topup', currency: 'USD', paid: 0.000001, credits: 0.000001, bonus: 0, credits_mode: 'converted' });
+			assert.equal(dialog.querySelector('[role=alert]')?.textContent, billing.walletReferenceConflict);
 			hasAlert(billing.walletReferenceConflict);
+			await act(async () => button(messages.common.cancel, dialog.querySelectorAll('button')).click());
 			await act(async () => button(supplier.configureMappings).click());
 			hasAlert(supplier.itemMissing);
 			await act(async () => button('Return').click());

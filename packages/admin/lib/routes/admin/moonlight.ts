@@ -1,6 +1,6 @@
 import { routeSource, verifyRoutePermissions } from '@/lib/services/admin/moonlight-route-source';
 import { authorizedGroupModels, GroupRouteSaveRejection, readGroupRoute, readGroupRouteCatalog, saveGroupRoute } from '@/lib/services/admin/moonlight-group-routes';
-import { postReceipt, reconciliation, walletHistory } from '@/lib/services/admin/moonlight-wallet';
+import { postReceipt, reconciliation, walletHistory, walletOriginals } from '@/lib/services/admin/moonlight-wallet';
 import { modelPrice } from '@/lib/services/admin/moonlight-prices';
 import { bodyLimit } from 'hono/body-limit';
 import { Hono, type Context } from 'hono';
@@ -36,8 +36,12 @@ for (const collection of ['accounts', 'users']) {
 		const owner = context.req.param('owner')!;
 		const supplier = collection === 'accounts';
 		try {
-			const data = context.req.method === 'GET' ? await walletHistory(repos.client, owner, supplier, context.req.query('from'), context.req.query('until')) :
-				await postReceipt(repos, owner, supplier, context.get('principal').id, await context.req.json().catch(() => null));
+			const original = context.req.query('original');
+			const data = context.req.method === 'POST'
+				? await postReceipt(repos, owner, supplier, context.get('principal').id, await context.req.json().catch(() => null))
+				: original === undefined
+					? await walletHistory(repos.client, owner, supplier, context.req.query('from'), context.req.query('until'))
+					: await walletOriginals(repos.client, owner, supplier, original);
 			return context.json({ success: true, data });
 		} catch (error) {
 			if ((error as { code?: string }).code === '23505') return jsonErr(context, 409, 'Duplicate wallet reference', 'WALLET_REFERENCE_CONFLICT');
