@@ -911,7 +911,9 @@
 			"kindOrphanedTitle": "The official template was renamed or removed. Click to migrate to a new type",
 			"viewRoutes": "View resources and routes for {name}",
 			"editEndpoints": "Configure endpoints for {name}",
-			"resources": "Resources: {count}"
+			"resources": "Resources: {count}",
+			"endpointRefs": "Endpoint references: {count}",
+			"inheritedKeys": "Using the default key: {count}"
 		},
 		"import": {
 			"title": "Import from templates",
@@ -1322,7 +1324,8 @@
 				"dynamic": "Dynamic inheritance (no models)",
 				"groupDisabled": "Group disabled",
 				"targetDisabled": "Target disabled",
-				"otherEndpoint": "Uses another provider’s endpoint"
+				"otherEndpoint": "Uses another provider’s endpoint",
+				"siteEndpoint": "Uses the site default endpoint"
 			},
 			"baseUrlHint": "Base URL + standard paths enables all capabilities.",
 			"endpointUrlPlaceholder": "Complete endpoint URL",

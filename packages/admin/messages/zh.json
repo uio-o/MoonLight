@@ -911,7 +911,9 @@
 			"kindOrphanedTitle": "官方模板已改名或下线，点击迁移到新类型",
 			"viewRoutes": "查看 {name} 的资源与路由",
 			"editEndpoints": "配置 {name} 的协议端点",
-			"resources": "{count} 个资源"
+			"resources": "{count} 个资源",
+			"endpointRefs": "端点引用 {count}",
+			"inheritedKeys": "其中继承主 Key {count}"
 		},
 		"import": {
 			"title": "从模板导入",
@@ -1322,7 +1324,8 @@
 				"dynamic": "动态继承（暂无模型）",
 				"groupDisabled": "分组已停用",
 				"targetDisabled": "目标已停用",
-				"otherEndpoint": "使用其他供应商端点"
+				"otherEndpoint": "使用其他供应商端点",
+				"siteEndpoint": "使用本站默认端点"
 			},
 			"baseUrlHint": "Base URL + 标准路径，支持全部能力。",
 			"endpointUrlPlaceholder": "完整端点 URL",

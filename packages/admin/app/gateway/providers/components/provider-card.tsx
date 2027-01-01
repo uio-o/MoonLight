@@ -107,6 +107,8 @@ export function ProviderCard(props: ProviderCardProps) {
 	const usage = provider.usage;
 	const routeTitle = [
 		usage && t('resources', { count: usage.resource_count }),
+		usage && usage.endpoint_ref_count > 0 && t('endpointRefs', { count: usage.endpoint_ref_count }),
+		usage && usage.inherited_key_count > 0 && t('inheritedKeys', { count: usage.inherited_key_count }),
 		permissions.includes('routes.read') && usage?.group_count != null && tSupplier('mappingReferences', { count: usage.group_count }),
 		routesCount > 0 && t('enabledRouteRatio', { active: activeRoutesCount, total: routesCount }),
 	].filter(Boolean).join(' · ') || t('noRoutes');

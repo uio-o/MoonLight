@@ -25,6 +25,8 @@ export function ProviderRelatedRoutes({ state, disabled, canReadRoutes }: {
 		{usage && <section className="space-y-2">
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<h3 className="font-medium">{card('resources', { count: usage.resource_count })}
+					{usage.endpoint_ref_count > 0 && ' · ' + card('endpointRefs', { count: usage.endpoint_ref_count })}
+					{usage.inherited_key_count > 0 && ' · ' + card('inheritedKeys', { count: usage.inherited_key_count })}
 					{groupCount != null && ' · ' + supplier('mappingReferences', { count: groupCount })}
 				</h3>
 				<button type="button" onClick={state.reload} disabled={state.isDeleting} className="text-xs underline">{t('refresh')}</button>
@@ -36,7 +38,8 @@ export function ProviderRelatedRoutes({ state, disabled, canReadRoutes }: {
 				const resource = rows[0];
 				return <div key={id} className="space-y-1 rounded-lg border border-gray-200 px-3 py-2">
 					<p>{resource.site} · {resource.account} · <strong>{resource.resource}</strong>
-						<span className="ml-2 text-xs text-gray-600">{t(resource.endpoint ? 'endpoint' : 'otherEndpoint')}</span>
+						<span className="ml-2 text-xs text-gray-600">{t(resource.explicit_endpoint ? 'endpoint' : resource.endpoint ? 'siteEndpoint' : 'otherEndpoint')}</span>
+						{resource.inherited && <span className="ml-2 text-xs text-gray-600">{supplier('inherited')}</span>}
 					</p>
 					{groupCount != null && rows.map(row => row.group_id ? (
 						<a key={JSON.stringify([row.group_id, row.model_id])} target="_blank" rel="noopener noreferrer"

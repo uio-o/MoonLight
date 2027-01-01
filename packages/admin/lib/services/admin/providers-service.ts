@@ -148,9 +148,11 @@ async function withProviderUsage(repos: GatewayRepositories, rows: AdminProvider
 	const usage = await sql`WITH resources AS (
 		SELECT p.id AS provider_id, r.id AS resource_id, r.name AS resource, a.name AS account,
 			site.name AS site, COALESCE(r.credential_ref, a.provider_id) = p.id AS endpoint,
-			r.credential_ref = p.id AS explicit_endpoint
+			r.credential_ref IS NOT DISTINCT FROM p.id AS explicit_endpoint,
+			r.credential_ref IS NOT DISTINCT FROM p.id AND c.resource_id IS NULL AS inherited
 		FROM octafuse_gateway.moonlight_resources r
 		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
+		LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
 		JOIN octafuse_gateway.providers site ON site.id = a.provider_id
 		JOIN octafuse_gateway.providers p ON p.id = a.provider_id OR p.id = r.credential_ref
 		WHERE p.id IN ${sql(rows.map(row => row.id))}
@@ -176,8 +178,9 @@ async function withProviderUsage(repos: GatewayRepositories, rows: AdminProvider
 	)
 	SELECT r.provider_id, count(DISTINCT r.resource_id)::int AS resource_count,
 		count(DISTINCT r.resource_id) FILTER (WHERE r.explicit_endpoint)::int AS endpoint_ref_count,
+		count(DISTINCT r.resource_id) FILTER (WHERE r.inherited)::int AS inherited_key_count,
 		count(DISTINCT refs.group_id)::int AS group_count,
-		${detail ? sql`jsonb_agg(to_jsonb(r) - 'provider_id' - 'explicit_endpoint' || jsonb_build_object(
+		${detail ? sql`jsonb_agg(to_jsonb(r) - 'provider_id' || jsonb_build_object(
 			'group_id', refs.group_id, 'group_name', refs.group_name, 'group_enabled', refs.group_enabled,
 			'target_enabled', refs.target_enabled, 'model_id', refs.model_id, 'model', refs.model)
 			ORDER BY r.site, r.account, r.resource, r.resource_id, refs.group_name, refs.model)` : sql`NULL`} AS details
@@ -192,6 +195,7 @@ async function withProviderUsage(repos: GatewayRepositories, rows: AdminProvider
 		return { ...provider, usage: {
 			resource_count: row?.resource_count ?? 0,
 			endpoint_ref_count: row?.endpoint_ref_count ?? 0,
+			inherited_key_count: row?.inherited_key_count ?? 0,
 			has_wallet: walletSites.has(provider.id),
 			group_count: canReadRoutes ? row?.group_count ?? 0 : null,
 			references: detail ? row?.details ?? [] : undefined,

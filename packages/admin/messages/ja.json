@@ -911,7 +911,9 @@
 			"kindOrphanedTitle": "公式テンプレートの名称変更または廃止。クリックして新しいタイプへ移行",
 			"viewRoutes": "{name} のリソースとルートを表示",
 			"editEndpoints": "{name} のエンドポイントを設定",
-			"resources": "リソース {count} 件"
+			"resources": "リソース {count} 件",
+			"endpointRefs": "エンドポイント参照 {count} 件",
+			"inheritedKeys": "うち既定キーを継承 {count} 件"
 		},
 		"import": {
 			"title": "テンプレートからインポート",
@@ -1322,7 +1324,8 @@
 				"dynamic": "動的継承（モデルなし）",
 				"groupDisabled": "グループ無効",
 				"targetDisabled": "ターゲット無効",
-				"otherEndpoint": "別のプロバイダーのエンドポイントを使用"
+				"otherEndpoint": "別のプロバイダーのエンドポイントを使用",
+				"siteEndpoint": "サイトの既定エンドポイントを使用"
 			},
 			"baseUrlHint": "Base URL + 標準パスですべての機能を有効化。",
 			"endpointUrlPlaceholder": "完全なエンドポイント URL",

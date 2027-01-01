@@ -911,7 +911,9 @@
 			"kindOrphanedTitle": "공식 템플릿 이름이 바뀌었거나 삭제되었습니다. 클릭하여 새 유형으로 이전",
 			"viewRoutes": "{name}의 리소스 및 경로 보기",
 			"editEndpoints": "{name}의 엔드포인트 설정",
-			"resources": "리소스 {count}개"
+			"resources": "리소스 {count}개",
+			"endpointRefs": "엔드포인트 참조 {count}개",
+			"inheritedKeys": "기본 키 상속 {count}개"
 		},
 		"import": {
 			"title": "템플릿에서 가져오기",
@@ -1322,7 +1324,8 @@
 				"dynamic": "동적 상속(모델 없음)",
 				"groupDisabled": "그룹 비활성화",
 				"targetDisabled": "대상 비활성화",
-				"otherEndpoint": "다른 공급자의 엔드포인트 사용"
+				"otherEndpoint": "다른 공급자의 엔드포인트 사용",
+				"siteEndpoint": "사이트 기본 엔드포인트 사용"
 			},
 			"baseUrlHint": "Base URL + 표준 경로로 전체 기능을 활성화합니다.",
 			"endpointUrlPlaceholder": "전체 엔드포인트 URL",

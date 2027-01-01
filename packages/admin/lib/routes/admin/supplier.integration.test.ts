@@ -94,6 +94,7 @@ test('provider usage counts groups separately from legacy routes and follows the
 	assert.equal(provider.routes_count, 0);
 	assert.equal(provider.usage?.resource_count, 1);
 	assert.equal(provider.usage?.endpoint_ref_count, 1);
+	assert.equal(provider.usage?.inherited_key_count, 1);
 	assert.equal(provider.has_resource_key, true);
 	assert.equal(provider.usage?.group_count, 1);
 	assert.equal(provider.usage?.references, undefined);
@@ -119,6 +120,9 @@ test('provider usage counts groups separately from legacy routes and follows the
 	assert.equal(implicit?.group_count, 1);
 	assert.equal(implicit?.references?.[0].endpoint, true);
 	assert.equal(implicit?.endpoint_ref_count, 0);
+	assert.equal(implicit?.inherited_key_count, 0);
+	assert.equal(implicit?.references?.[0].explicit_endpoint, false);
+	assert.equal(implicit?.references?.[0].inherited, false);
 });
 
 test('M7: provider deletion returns 409 and retains supplier wallet and usage history', { skip: !databaseUrl }, async t => {
@@ -831,6 +835,8 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	assert.equal(dynamic.usage?.references?.[0].group_id, groups[1]);
 	assert.equal(dynamic.usage?.references?.[0].resource_id, legacy);
 	assert.equal(dynamic.routes_count, 0);
+	assert.equal(dynamic.usage?.inherited_key_count, 1);
+	assert.equal(dynamic.usage?.references?.[0].inherited, true);
 	await write('PATCH', endpointPath, { api_key: null });
 	await checkLegacySummary();
 	await check();
@@ -917,10 +923,15 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	}[];
 	assert.ok(summaryResources.some((item) => item.resource === 'Legacy' && item.fingerprint === '…' + inherited.slice(-4)));
 	assert.ok(!JSON.stringify(modelSummary).includes(inherited));
-	assert.equal((await providerDetail(true)).usage?.endpoint_ref_count, 1);
+	const rotated = await providerDetail(true);
+	assert.equal(rotated.usage?.endpoint_ref_count, 1);
+	assert.equal(rotated.usage?.inherited_key_count, 0);
+	assert.equal(rotated.usage?.references?.[0].explicit_endpoint, true);
+	assert.equal(rotated.usage?.references?.[0].inherited, false);
 	const owner = (await (await request('GET', sitePath)).json() as { data: GatewayProvider }).data;
 	assert.equal(owner.usage?.references?.find(row => row.resource_id === legacy)?.endpoint, false);
 	assert.equal(owner.usage?.endpoint_ref_count, 0);
+	assert.equal(owner.usage?.inherited_key_count, 0);
 	const deleteEndpointProvider = await request('DELETE', '/admin/providers/' + legacyProvider);
 	assert.equal(deleteEndpointProvider.status, 409);
 	const deleteError = (await deleteEndpointProvider.json()) as {

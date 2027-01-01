@@ -146,6 +146,8 @@ export type ProviderUsage = {
   resource_count: number;
   /** Only explicit credential_ref values prevent deletion. */
   endpoint_ref_count: number;
+  /** Subset of explicit references without a separate resource credential. */
+  inherited_key_count: number;
   has_wallet: boolean;
   group_count: number | null;
   references?: {
@@ -154,6 +156,8 @@ export type ProviderUsage = {
     account: string;
     site: string;
     endpoint: boolean;
+    explicit_endpoint: boolean;
+    inherited: boolean;
     group_id: string | null;
     group_name: string | null;
     group_enabled: boolean | null;

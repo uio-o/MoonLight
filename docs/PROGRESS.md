@@ -10,7 +10,7 @@
 
 New API 首次旧版授权、同身份新版授权后，连续两次切回不支持按组读取模型的旧版本，验证返回 200、同步返回 422。仅丢失既有分区且适配器明确标记不支持时提示恢复路径。核对成功快照、最近成功时间、沿用已保存授权同步和新版重新授权恢复。空列表、模型响应错误及倍率缺失继续沿用原错误分类。
 
-Node.js 24.24.0、回环 PostgreSQL 16 临时空库、55 项迁移、本机合成上游。在管理包执行 `node --import tsx --test --test-concurrency=1 lib/routes/admin/{account-access,discovery,sub2api,supplier,supplier-models}.integration.test.ts lib/services/admin/providers-service.test.ts app/gateway/providers/provider-api.test.ts app/gateway/providers/components/{new-api-authorization,supplier-mutation-error}.test.ts`，80 项通过，零跳过。弹窗错误回显调整后复跑供应商接口和四语错误组件测试 29 项通过，临时 DOM 夹具验证 5 个删除与重试场景。四语各 5,197 个键。管理端类型检查、定向 ESLint 和临时副本 standalone 构建通过。新回环实例的供应商列表、Key 页和抽查的脚本与样式均返回 200。原验收库只读核对旧账号与旧资源指向一个分组，一条显式端点引用，零条旧路由。桌面浏览器交由主会话复验。回退可撤销本节对应提交并重建 Admin。
+Node.js 24.24.0、回环 PostgreSQL 16 临时空库、55 项迁移、本机合成上游。在管理包执行 `node --import tsx --test --test-concurrency=1 lib/routes/admin/{account-access,discovery,sub2api,supplier,supplier-models}.integration.test.ts lib/services/admin/providers-service.test.ts app/gateway/providers/provider-api.test.ts app/gateway/providers/components/{new-api-authorization,supplier-mutation-error}.test.ts`，80 项通过，零跳过。弹窗错误回显调整后复跑供应商接口和四语错误组件测试 29 项通过，临时 DOM 夹具验证 5 个删除与重试场景。补充端点与凭据继承计数后，复跑供应商、发现和四语错误测试 15 项通过，零跳过。四语各 5,200 个键。管理端类型检查、定向 ESLint 和临时副本 standalone 构建通过。新回环实例的供应商列表、Key 页和抽查的脚本与样式均返回 200。原验收库只读核对旧账号与旧资源指向一个分组，一条显式端点引用，其中一条继承供应商主 Key，零条旧路由。资源设置独立 Key 后仍引用原端点，只有继承计数归零。桌面浏览器交由主会话复验。回退可撤销本节对应提交并重建 Admin。
 
 ## 供应商端点与 Key 独立复核返修（2027-01-01）
 
