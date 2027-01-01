@@ -1,5 +1,5 @@
 import {
-	discoveryClient, DiscoveryError, identifier, label, numeric, readKeyPages, record,
+	discoveryClient, DiscoveryError, sub2AuthError, identifier, label, numeric, readKeyPages, record,
 	type DiscoveryItem, type DiscoveryRead, type DiscoverySnapshot,
 } from './discovery-client';
 
@@ -124,13 +124,36 @@ async function subscriptions(read: DiscoveryRead) {
 	}
 }
 
+export type Sub2Login = { email: string; password: string } | { temp_token: string; totp_code: string };
+
+export async function loginSub2Api(base: string, login: Sub2Login) {
+	const second = 'totp_code' in login;
+	const scope = second ? 'login2fa' : 'login';
+	const path = second ? '/api/v1/auth/login/2fa' : '/api/v1/auth/login';
+	const result = await discoveryClient(base)(path, scope, login);
+	if (result.code !== 0) throw sub2AuthError(scope, Number(result.code), result.reason);
+	const data = record(result.data, scope);
+	if (data.requires_2fa === true) {
+		if (second || !isSub2Token(data.temp_token)) throw new DiscoveryError(scope);
+		return { challenge: data.temp_token };
+	}
+	const user = record(data.user, scope);
+	const refresh = data.refresh_token ?? null;
+	if (!isSub2Token(data.access_token) || (refresh !== null && !isSub2Token(refresh))) throw new DiscoveryError(scope);
+	return { token: data.access_token, refresh, subject: identifier(user.id, scope) };
+}
+
+export function isSub2Token(value: unknown): value is string {
+	return typeof value === 'string' && /^[!-~]{8,8192}$/.test(value);
+}
+
 export async function refreshSub2Api(base: string, refresh: string) {
 	const result = await discoveryClient(base)('/api/v1/auth/refresh', 'refresh', { refresh_token: refresh });
-	if (result.code !== 0) throw new DiscoveryError('refresh', 'access');
+	if (result.code !== 0) throw sub2AuthError('refresh', Number(result.code), result.reason);
 	const data = record(result.data, 'refresh');
 	const token = data.access_token;
 	const rotated = data.refresh_token;
-	if (typeof token !== 'string' || typeof rotated !== 'string' || ![token, rotated].every(value => /^[!-~]{8,8192}$/.test(value))) {
+	if (!isSub2Token(token) || !isSub2Token(rotated)) {
 		throw new DiscoveryError('refresh', 'access');
 	}
 	return { token, refresh: rotated };
@@ -140,7 +163,8 @@ export async function discoverSub2Api(base: string, token: string, expected: str
 	const get = discoveryClient(base + '/api/v1', token);
 	const read: DiscoveryRead = async (path, scope) => {
 		const result = await get(path, scope);
-		if (result.code !== 0) throw new DiscoveryError(scope, [401, 403].includes(Number(result.code)) ? 'access' : 'invalid');
+		if (result.code === 403) throw new DiscoveryError(scope, 'subForbidden');
+		if (result.code !== 0) throw new DiscoveryError(scope, result.code === 401 ? 'access' : 'invalid');
 		return result.data;
 	};
 	async function profile() {

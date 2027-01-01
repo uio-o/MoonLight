@@ -1,6 +1,6 @@
 import { fingerprintProviderApiKey, isPendingProviderImportApiKey, sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
 import { badRequest, conflict, notFound } from './errors';
-import { keySourceId } from './key-discovery';
+import { keySourceId, resourceDiscoveryEndpoints } from './key-discovery';
 
 type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
 type Collection = 'accounts' | 'groups' | 'resources';
@@ -33,6 +33,8 @@ export async function readSupplier(client: PgClient, site: string) {
 					AND linked.external_id = binding.linked_group_key WHERE child.upstream_group_id = g.id LIMIT 1))
 			WHERE a.provider_id = ${site} ORDER BY g.discovered_at, g.id`;
 		const rows = await sql`SELECT r.id, r.name, r.status, r.supplier_account_id, r.upstream_group_id,
+			p.id AS endpoint_provider_id, p.name AS endpoint_name, p.status AS endpoint_status,
+			p.xmin::text AS endpoint_version, p.endpoints AS discovery_endpoints,
 			r.resource_kind, r.cost_multiplier, r.xmin::text AS version,
 			CASE WHEN r.key_discovery->>'sourceId' = ${keySourceId(sql)} THEN r.key_discovery - 'sourceId' END AS key_discovery,
 			COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END) AS secret,
@@ -44,12 +46,12 @@ export async function readSupplier(client: PgClient, site: string) {
 			LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
 			LEFT JOIN octafuse_gateway.providers p ON p.id = COALESCE(r.credential_ref, a.provider_id)
 			WHERE a.provider_id = ${site} ORDER BY r.discovered_at, r.id`;
-		const resources = rows.map(({ secret, version, key_discovery, ...row }) => {
+		const resources = rows.map(({ secret, version, key_discovery, discovery_endpoints, ...row }) => {
 			const fingerprint = secret?.trim() && !isPendingProviderImportApiKey(secret.trim()) ? fingerprintProviderApiKey(secret) : null;
 			if (key_discovery?.allowance?.sourceKind === 'balance') {
 				key_discovery.allowance.subject = { type: 'key', value: fingerprint, ownerVerified: false };
 			}
-			return { ...row, version, key_discovery, fingerprint };
+			return { ...row, version, key_discovery, fingerprint, model_discovery: resourceDiscoveryEndpoints(discovery_endpoints) };
 		});
 		return { provider, accounts, groups, resources };
 	});
@@ -70,6 +72,7 @@ function parseMutation(collection: Collection, method: string, data: unknown) {
 	if (method !== 'DELETE') {
 		allowed.push('name', 'status');
 		if (creating && collection !== 'accounts') allowed.push('supplier_account_id');
+		if (creating && collection === 'resources') allowed.push('first_account');
 		if (!creating && collection === 'resources') allowed.push('supplier_account_id');
 		if (collection === 'groups') allowed.push('manual_ratio', 'manual_models', 'ignored', ...(creating ? ['discovery_group_id'] : []));
 		if (collection === 'accounts') allowed.push('account_kind');
@@ -82,7 +85,11 @@ function parseMutation(collection: Collection, method: string, data: unknown) {
 	const name = creating || body.name !== undefined ? field(body.name) : null;
 	const status = body.status === undefined ? null : field(body.status);
 	if (status && !['active', 'disabled'].includes(status)) throw badRequest('Invalid status');
-	const account = collection !== 'accounts' && (creating || body.supplier_account_id !== undefined) ? field(body.supplier_account_id) : null;
+	const firstAccount = body.first_account === undefined ? null : field(body.first_account);
+	if (firstAccount && (body.supplier_account_id !== undefined || body.resource_kind !== 'api_key' || body.upstream_group_id != null)) {
+		throw badRequest('Only a standalone key can create its first account');
+	}
+	const account = !firstAccount && collection !== 'accounts' && (creating || body.supplier_account_id !== undefined) ? field(body.supplier_account_id) : null;
 	const kind = body.account_kind === undefined ? null : field(body.account_kind);
 	if (kind && !['new_api', 'sub2api', 'custom'].includes(kind)) throw badRequest('Invalid account type');
 	const resource = collection === 'resources' && (creating || body.resource_kind !== undefined) ? field(body.resource_kind) : null;
@@ -90,7 +97,7 @@ function parseMutation(collection: Collection, method: string, data: unknown) {
 	if (method === 'PATCH' && collection === 'resources' && (body.supplier_account_id !== undefined || body.upstream_group_id !== undefined) && !resource) {
 		throw badRequest('Legacy resource assignment requires a resource type');
 	}
-	const group = resource === 'api_key' ? field(body.upstream_group_id) : null;
+	const group = resource === 'api_key' && body.upstream_group_id != null ? field(body.upstream_group_id) : null;
 	if (!group && body.upstream_group_id != null) throw badRequest('Direct accounts cannot use a group');
 	const secret = (creating && collection === 'resources') || body.api_key !== undefined ? field(body.api_key, 65536) : null;
 	if (isPendingProviderImportApiKey(secret)) throw badRequest('A callable credential is required');
@@ -122,6 +129,7 @@ function parseMutation(collection: Collection, method: string, data: unknown) {
 	}
 	if (method === 'PATCH' && !name && !status && !kind && !resource && !secret && cost === undefined && !Object.keys(groupFields).length) throw badRequest('Empty update');
 	return {
+		...(firstAccount && { firstAccount }),
 		...(Object.keys(groupFields).length && { groupFields }),
 		...(discoveryGroupId && { discoveryGroupId }),
 		requestId, version, name, account, resource, group, secret,
@@ -165,10 +173,16 @@ export async function mutateSupplier(client: PgClient, site: string, actor: stri
 		if (itemId && collection === 'accounts' && input.kind) {
 			const [bound] = await sql`SELECT a.id FROM octafuse_gateway.moonlight_supplier_accounts a
 				JOIN octafuse_gateway.moonlight_discovery_accounts d ON d.account_id = a.id
-				WHERE a.id = ${id} AND a.account_kind <> ${input.kind} AND (d.subject IS NOT NULL OR d.running)`;
+				WHERE a.id = ${id} AND a.account_kind <> ${input.kind} AND (d.subject IS NOT NULL OR d.pending_rotation IS NOT NULL OR d.running)`;
 			if (bound) throw conflict('Discovery is bound to this account type');
 		}
-		if (input.account) {
+		if (input.firstAccount) {
+			const [existing] = await sql`SELECT 1 FROM octafuse_gateway.moonlight_supplier_accounts WHERE provider_id = ${site} LIMIT 1`;
+			if (existing) throw conflict('Reload accounts', 'SUPPLIER_VERSION_CONFLICT');
+			input.account = crypto.randomUUID();
+			await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind)
+				VALUES (${input.account}, ${site}, ${input.firstAccount}, 'custom')`;
+		} else if (input.account) {
 			const [parent] = await sql`SELECT id FROM octafuse_gateway.moonlight_supplier_accounts
 				WHERE provider_id = ${site} AND id = ${input.account} ${input.discoveryGroupId ? sql`FOR UPDATE` : sql``}`;
 			if (!parent) throw notFound('Supplier account not found');
@@ -184,13 +198,17 @@ export async function mutateSupplier(client: PgClient, site: string, actor: stri
 			if (linked) throw conflict('Group already linked');
 		}
 		let resourceCredential = input.secret;
-		const assigningLegacy = method === 'PATCH' && collection === 'resources' && Boolean(input.resource);
-		const creatingApiKey = method === 'POST' && collection === 'resources' && input.resource === 'api_key';
-		const replacingApiKey =
-			method === 'PATCH' && collection === 'resources' && (input.resource ?? before?.resource_kind) === 'api_key' && input.secret !== null;
-		if (assigningLegacy || creatingApiKey || replacingApiKey) {
-			if (assigningLegacy) {
-				if (before!.resource_kind !== 'legacy') throw conflict('Only legacy resources can be assigned', 'SUPPLIER_LEGACY_ASSIGNMENT_CONFLICT');
+		const assigning = method === 'PATCH' && collection === 'resources' && Boolean(input.resource);
+		const assigningLegacy = assigning && before!.resource_kind === 'legacy';
+		const groupingKey = assigning && !assigningLegacy;
+		if (groupingKey && (before!.resource_kind !== 'api_key' || before!.upstream_group_id || !input.group || input.account || !input.version)) {
+			throw conflict('Resource is already assigned', 'SUPPLIER_LEGACY_ASSIGNMENT_CONFLICT');
+		}
+		const creatingResource = method === 'POST' && collection === 'resources';
+		const replacingKey = method === 'PATCH' && collection === 'resources' && before!.resource_kind !== 'legacy' && input.secret !== null;
+		if (assigning || creatingResource || replacingKey) {
+			let credential = resourceCredential;
+			if (assigning) {
 				if (input.group) {
 					const [group] = await sql`SELECT id FROM octafuse_gateway.moonlight_upstream_groups
 						WHERE id = ${input.group} AND supplier_account_id = ${input.account ?? before!.supplier_account_id}`;
@@ -201,9 +219,10 @@ export async function mutateSupplier(client: PgClient, site: string, actor: stri
 					LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
 					LEFT JOIN octafuse_gateway.providers p ON p.id = r.credential_ref
 					WHERE r.id = ${id}`;
-				resourceCredential ??= legacy?.api_key?.trim() ?? null;
+				credential ??= legacy?.api_key?.trim() ?? null;
+				if (assigningLegacy) resourceCredential = credential;
 			}
-			const credential = resourceCredential?.trim();
+			credential = credential?.trim() ?? null;
 			if (!credential || isPendingProviderImportApiKey(credential)) {
 				throw badRequest(assigningLegacy ? 'Legacy credential is unavailable. Enter a replacement key.' : 'A callable credential is required');
 			}

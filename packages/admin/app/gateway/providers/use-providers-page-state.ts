@@ -2,7 +2,7 @@
 
 import { deferQuery } from '@/lib/defer-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { providerImportCatalogMatchesQuery } from '@/lib/provider-catalog-pure';
 import { CUSTOM_PROVIDER_KIND, sortProvidersByKindThenName } from '@/lib/provider-kind';
@@ -12,9 +12,9 @@ import { useFeedback } from '@/components/feedback';
 import { useReplaceListPageQuery } from '@/lib/use-replace-list-query';
 import { useAdminPagePermissions } from '@/lib/admin-page-permissions';
 import {
+	fetchProviderApiKeyPlaintext,
 	deleteProvider,
 	fetchImportCatalog,
-	fetchProviderApiKeyPlaintext,
 	fetchProvidersList,
 	importProviderPresets,
 	confirmProviderSave,
@@ -72,6 +72,7 @@ export function useProvidersPageState() {
 	const pendingSave = useRef<ProviderSaveAttempt | null>(null);
 	const tCommon = useTranslations('common');
 	const { notify, confirm } = useFeedback();
+	const router = useRouter();
 	const searchParams = useSearchParams();
 	const [rawProviders, setProviders] = useState<GatewayProvider[]>([]);
 	/** 管理员手动「检查官方更新」的结果；null = 还没检查过。 */
@@ -88,7 +89,6 @@ export function useProvidersPageState() {
 	const [formData, setFormData] = useState<ProviderFormData>(EMPTY_PROVIDER_FORM);
 	const [saveError, setSaveError] = useState('');
 	const [isSaving, setIsSaving] = useState(false);
-	const [isApiKeyLoading, setIsApiKeyLoading] = useState(false);
 	const [isDeleting, setIsDeleting] = useState(false);
 	const [copiedId, setCopiedId] = useState<string | null>(null);
 	const [showImportModal, setShowImportModal] = useState(false);
@@ -100,8 +100,6 @@ export function useProvidersPageState() {
 	const [importSubmitting, setImportSubmitting] = useState(false);
 	const [statusTogglingId, setStatusTogglingId] = useState<string | null>(null);
 	const catalogLoadingRef = useRef(false);
-	const apiKeyTouchedRef = useRef(false);
-	const apiKeyLoadGenRef = useRef(0);
 
 	useEffect(() => {
 		const q = searchParams.get('q');
@@ -230,16 +228,8 @@ export function useProvidersPageState() {
 		[notify, refreshProviders, tCommon]
 	);
 
-	const handleFormChange = useCallback((next: ProviderFormData) => {
-		if (next.api_key !== formData.api_key) apiKeyTouchedRef.current = true;
-		setFormData(next);
-	}, [formData.api_key]);
-
 	const handleCreate = useCallback(() => {
 		pendingSave.current = null;
-		setIsApiKeyLoading(false);
-		apiKeyTouchedRef.current = false;
-		apiKeyLoadGenRef.current += 1;
 		setEditingProvider(null);
 		setDuplicateSourceId(null);
 		setFormData({
@@ -256,9 +246,6 @@ export function useProvidersPageState() {
 	}, []);
 
 	const handleEdit = useCallback((provider: GatewayProvider) => {
-		setIsApiKeyLoading(canReadSecret);
-		const loadGen = ++apiKeyLoadGenRef.current;
-		apiKeyTouchedRef.current = false;
 		pendingSave.current = null;
 		setEditingProvider(provider);
 		setDuplicateSourceId(null);
@@ -270,29 +257,10 @@ export function useProvidersPageState() {
 		});
 		setShowModal(true);
 		setSaveError('');
-		if (!canReadSecret) return;
-		void fetchProviderApiKeyPlaintext(provider.id)
-			.then((apiKey) => {
-				if (apiKeyLoadGenRef.current !== loadGen || apiKeyTouchedRef.current) return;
-				setFormData((current) => {
-					if (current.id !== provider.id || apiKeyTouchedRef.current) return current;
-					return { ...current, api_key: apiKey };
-				});
-			})
-			.catch((error) => {
-				if (apiKeyLoadGenRef.current !== loadGen) return;
-				console.error('Load provider API key error:', error);
-			})
-			.finally(() => {
-				if (apiKeyLoadGenRef.current === loadGen) setIsApiKeyLoading(false);
-			});
-	}, [canReadSecret]);
+	}, []);
 
 	const handleDuplicate = useCallback(
 		(provider: GatewayProvider) => {
-			setIsApiKeyLoading(false);
-			apiKeyTouchedRef.current = false;
-			apiKeyLoadGenRef.current += 1;
 			setEditingProvider(null);
 			setDuplicateSourceId(provider.id);
 			pendingSave.current = null;
@@ -423,7 +391,7 @@ export function useProvidersPageState() {
 	}, [importSelected, locale, notify, refreshProviders, tImport]);
 
 	const handleSave = useCallback(async () => {
-		if (!editingProvider && !formData.api_key.trim() && !Object.keys(formDataToEndpointsMap(formData)).length) {
+		if (!editingProvider && !Object.keys(formDataToEndpointsMap(formData)).length) {
 			setSaveError(tSupplier('address'));
 			return;
 		}
@@ -439,7 +407,8 @@ export function useProvidersPageState() {
 				form: formData,
 				editingId: editingProvider?.id ?? null,
 				originalVersion: editingProvider?.version,
-				updateApiKey: !editingProvider || apiKeyTouchedRef.current,
+				original: editingProvider ?? undefined,
+				updateApiKey: false,
 			};
 			const result = await confirmProviderSave(attempt);
 			if (result.state === 'rejected') {
@@ -458,12 +427,13 @@ export function useProvidersPageState() {
 			}
 			pendingSave.current = null;
 			setShowModal(false);
+			if (!editingProvider) router.push(`/gateway/providers/${encodeURIComponent(attempt.id)}/keys`);
 		} catch {
 			setSaveError(tSupplier('unconfirmed'));
 		} finally {
 			setIsSaving(false);
 		}
-	}, [editingProvider, formData, tModal, tSupplier]);
+	}, [editingProvider, formData, router, tCommon, tModal, tSupplier]);
 
 	const closeProviderModal = useCallback(() => {
 		if (isSaving || isDeleting) return;
@@ -487,10 +457,9 @@ export function useProvidersPageState() {
 		editingProvider,
 		duplicateSourceId,
 		formData,
-		handleFormChange,
+		handleFormChange: setFormData,
 		saveError,
 		isSaving,
-		isApiKeyLoading,
 		isDeleting,
 		showImportModal,
 		setShowImportModal,

@@ -14,7 +14,8 @@ export type DiscoverySnapshot = {
 	items: DiscoveryItem[];
 };
 export type DiscoveryRead = (path: string, scope: string) => Promise<unknown>;
-export type FailureCode = 'invalid' | 'forbidden' | 'access' | 'identity' | 'revoked' | 'timeout' | 'network' | 'limit' | 'drift' | 'storage' | 'unsupported';
+export type FailureCode = 'invalid' | 'groupModelsUnsupported' | 'forbidden' | 'access' | 'identity' | 'revoked' | 'timeout' | 'network' | 'limit' | 'drift' | 'storage' | 'unsupported'
+	| 'captcha' | 'invalidCode' | 'loginFailed' | 'refreshExpired' | 'throttled' | 'subForbidden' | 'inactive';
 export class DiscoveryError extends Error {
 	constructor(readonly scope: string, readonly code: FailureCode = 'invalid') {
 		super(code);
@@ -80,8 +81,24 @@ export async function readKeyPages(read: DiscoveryRead, adapter: 'new_api' | 'su
 	}
 }
 
+// Translate only known reasons. Upstream messages can contain submitted credentials.
+export function sub2AuthError(scope: string, status: number, reason: unknown) {
+	if (typeof reason === 'string' && /CAPTCHA|TURNSTILE/.test(reason)) return new DiscoveryError(scope, 'captcha');
+	if (status === 429) return new DiscoveryError(scope, 'throttled');
+	if (status === 404 || status === 405) return new DiscoveryError(scope, 'unsupported');
+	if (status >= 500) return new DiscoveryError(scope, 'network');
+	if (reason === 'USER_NOT_ACTIVE') return new DiscoveryError(scope, 'inactive');
+	if (status === 403) return new DiscoveryError(scope, 'subForbidden');
+	if (scope === 'login2fa') return new DiscoveryError(scope, 'invalidCode');
+	if (scope === 'login') return new DiscoveryError(scope, 'loginFailed');
+	if (reason === 'REFRESH_TOKEN_EXPIRED' || reason === 'REFRESH_TOKEN_REUSED' || reason === 'REFRESH_TOKEN_INVALID') {
+		return new DiscoveryError(scope, 'refreshExpired');
+	}
+	return new DiscoveryError(scope, 'access');
+}
+
 // Only fixed adapter paths are appended. Limit decompressed bytes, including chunked responses.
-export function discoveryClient(base: string, token = '', newApi?: { userId?: string }) {
+export function discoveryClient(base: string, token = '', newApi?: { userId?: string }, headers?: Record<string, string>) {
 	const deadline = AbortSignal.timeout(45000);
 	let remaining = 24 * 1024 * 1024;
 	return async (path: string, scope: string, payload?: Record<string, string>) => {
@@ -96,13 +113,17 @@ export function discoveryClient(base: string, token = '', newApi?: { userId?: st
 						...(payload && { 'Content-Type': 'application/json' }),
 						...(token && { Authorization: 'Bearer ' + token }),
 						...(newApi?.userId && { 'New-Api-User': newApi.userId }),
+						...headers,
 					},
 				});
-				if (!response.ok || !response.body) {
+				if ((!response.ok && !payload) || !response.body) {
+					if (payload) throw sub2AuthError(scope, response.status, null);
 					await response.body?.cancel();
+					if (!newApi && response.status === 403 && base.endsWith('/api/v1')) throw new DiscoveryError(scope, 'subForbidden');
 					if (newApi && response.status === 403) throw new DiscoveryError(scope, 'forbidden');
 					if ([401, 403].includes(response.status)) throw new DiscoveryError(scope, 'access');
 					if ([404, 405].includes(response.status)) throw new DiscoveryError(scope, 'unsupported');
+					if (response.status === 429 && attempt) throw new DiscoveryError(scope, 'throttled');
 					if (response.status >= 500 || response.status === 429) throw new DiscoveryError(scope, 'network');
 					throw new DiscoveryError(scope);
 				}
@@ -121,9 +142,15 @@ export function discoveryClient(base: string, token = '', newApi?: { userId?: st
 					}
 					body += decoder.decode(value, { stream: true });
 				}
+				let result;
 				try {
-					return record(JSON.parse(body + decoder.decode()), scope);
-				} catch { throw new DiscoveryError(scope); }
+					result = record(JSON.parse(body + decoder.decode()), scope);
+				} catch {
+					if (!response.ok) throw sub2AuthError(scope, response.status, null);
+					throw new DiscoveryError(scope);
+				}
+				if (!response.ok) throw sub2AuthError(scope, response.status, result.reason);
+				return result;
 			} catch (error) {
 				const failure = error instanceof DiscoveryError ? error : new DiscoveryError(scope, signal.aborted ? 'timeout' : 'network');
 				if (payload || attempt || deadline.aborted || !['network', 'timeout'].includes(failure.code)) throw failure;

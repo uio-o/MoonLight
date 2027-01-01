@@ -179,7 +179,7 @@ export function DiscoveryGroups({ site, canWrite, canReadRoutes, onOpen, onClose
 					<div className="min-w-0 space-y-1 text-xs leading-5 text-slate-600">
 						<strong className={item.status === 'used' ? 'text-emerald-700' : 'text-slate-900'}>{t(item.status)}</strong>
 						<p>{t(item.status + 'Help')}</p>
-						{item.failure && <p className="text-amber-800">{t(item.failure.code)} · {item.failure.scope}</p>}
+						{item.failure && <p className="text-amber-800">{t(item.failure.code)}{item.failure.code !== 'groupModelsUnsupported' && ' · ' + item.failure.scope}</p>}
 						{item.warnings.map(warning => <p className="text-amber-800" key={warning}>{t(warning)}</p>)}
 						{item.last_success && <p>{t('last')} {format.dateTime(new Date(item.last_success), { dateStyle: 'short', timeStyle: 'medium' })}</p>}
 						{item.references.length > 0 && <details open={item.removed}>

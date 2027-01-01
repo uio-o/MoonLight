@@ -62,13 +62,15 @@ async function check({ admin, proxy, cookie }, sql) {
 		await page.goto('/gateway/providers', { timeout: 90000 });
 		await page.getByRole('button', { name: 'Edit provider: ' + site }).press('Enter');
 		const details = page.getByRole('dialog');
-		await details.getByRole('tab', { name: 'Accounts & groups' }).focus();
+		await details.getByRole('tab', { name: 'Accounts & keys' }).focus();
 		await page.keyboard.press('ArrowRight');
 		await details.getByText('No resources to map.', { exact: false }).waitFor();
 		assert.equal(await details.getByRole('tab', { name: 'Model mappings' }).getAttribute('aria-selected'), 'true');
 		await page.goto('/gateway/providers/' + site + '/keys', {timeout: 90000});
 		await button('Model mappings').click();
 		await page.getByText('No resources to map.', {exact:false}).waitFor();
+		assert.equal(await button('Add key').count(), 0);
+		await button('Accounts & keys').click();
 		await button('Add key').waitFor();
 		const direct = await api(prefix + '/resources', {
 			name: 'Standalone account', supplier_account_id: account, resource_kind: 'authorized_account',
@@ -98,7 +100,7 @@ async function check({ admin, proxy, cookie }, sql) {
 		await page.goBack();
 		await mappingHeading(1).waitFor();
 		assert.equal(await page.evaluate(() => performance.timeOrigin), documentTime);
-		await button('Accounts & groups').click();
+		await button('Accounts & keys').click();
 		await page.evaluate(href => window.history.replaceState(null, '', href), keysPage);
 		await page.locator('div.flex.border-t[tabindex="-1"]').waitFor({ state: 'detached' });
 		await keyRow(2).waitFor();

@@ -3,18 +3,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { useFeedback } from '@/components/feedback';
+import type { GatewayProvider } from '@/lib/types';
+import { loadSupplierData } from './components/supplier-mutation-error';
 import type { RouteListRow } from '../routes/types';
 import { deleteProviderRoutes, fetchProviderRoutes } from './provider-api';
 
 export function useProviderRoutes(
 	providerId: string | null,
+	canReadRoutes: boolean,
 	onChanged: () => Promise<void>
 ) {
 	const t = useTranslations('providers.modal.relatedRoutes');
 	const tCommon = useTranslations('common');
 	const { confirm, notify } = useFeedback();
 	const [data, setData] = useState<{
-		providerId: string;
+		provider: GatewayProvider;
+		canReadRoutes: boolean;
 		routes: RouteListRow[];
 	} | null>(null);
 	const [loading, setLoading] = useState(false);
@@ -30,24 +34,26 @@ export function useProviderRoutes(
 		if (!providerId) return;
 		const controller = new AbortController();
 		setLoading(true);
-		void fetchProviderRoutes(providerId, controller.signal)
-			.then((routes) => {
-				if (!controller.signal.aborted) setData({ providerId, routes });
+		void Promise.all([
+			loadSupplierData<GatewayProvider>('/api/admin/providers/' + encodeURIComponent(providerId), controller.signal),
+			canReadRoutes ? fetchProviderRoutes(providerId, controller.signal) : [],
+		])
+			.then(([provider, routes]) => {
+				if (provider.id !== providerId) throw new Error(t('loadFailed'));
+				if (!controller.signal.aborted) setData({ provider, canReadRoutes, routes });
 			})
-			.catch((cause: unknown) => {
-				if (!controller.signal.aborted)
-					setError(cause instanceof Error ? cause.message : t('loadFailed'));
+			.catch(() => {
+				if (!controller.signal.aborted) setError(t('loadFailed'));
 			})
 			.finally(() => {
 				if (!controller.signal.aborted) setLoading(false);
 			});
 		return () => controller.abort();
-	}, [providerId, revision, t]);
+	}, [providerId, canReadRoutes, revision, t]);
 
-	const routes = data?.providerId === providerId ? data?.routes ?? [] : [];
-	const ready = Boolean(
-		providerId && data?.providerId === providerId && !loading && !error
-	);
+	const current = data?.provider.id === providerId && data.canReadRoutes === canReadRoutes ? data : null;
+	const routes = current?.routes ?? [];
+	const ready = Boolean(current && !loading && !error);
 
 	const remove = async (ids: string[]) => {
 		if (deletingRef.current || !ready || !providerId) return;
@@ -72,7 +78,7 @@ export function useProviderRoutes(
 					}`
 			);
 			setData((current) =>
-				current?.providerId === providerId
+				current?.provider.id === providerId
 					? {
 							...current,
 							routes: current.routes.filter((route) => !deleted.has(route.id)),
@@ -96,8 +102,9 @@ export function useProviderRoutes(
 	};
 
 	return {
+		provider: current?.provider,
 		routes,
-		loading: Boolean(providerId) && (loading || ((!data || data.providerId !== providerId) && !error)),
+		loading: Boolean(providerId) && (loading || (!current && !error)),
 		error,
 		ready,
 		isDeleting,

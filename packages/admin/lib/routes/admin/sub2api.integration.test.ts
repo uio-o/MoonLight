@@ -27,7 +27,7 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 	const site = randomUUID();
 	const actor = 'admin_key:' + site;
 	const url = '/admin/moonlight/sites/' + site;
-	const { base, tokens, discarded, state, calls, close } = await sub2ApiFixture();
+	const { base, tokens, login, rotation, discarded, state, calls, close } = await sub2ApiFixture();
 	// The inference endpoint is separate from the read-only panel fixture.
 	const edits: string[] = [];
 	const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
@@ -61,7 +61,7 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 			STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions },
 		});
 		const text = await response.text();
-		for (const secret of [discarded, ...tokens]) assert.ok(!text.includes(secret));
+		for (const secret of [discarded, ...tokens, login.password, login.temp, rotation.refresh]) assert.ok(!text.includes(secret));
 		assert.equal(response.status, status, state.fault + ' ' + path + ' ' + text.slice(0, 180));
 		return JSON.parse(text).data;
 	}
@@ -331,6 +331,69 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 	assert.equal((await read(second)).items[0].removed_at, null);
 	assert.deepEqual([...new Set(calls)].sort(), ['user/profile', 'settings/public', 'groups/available', 'groups/rates', 'channels/available',
 		'subscriptions/summary', 'keys?page=1&page_size=100', 'keys?page=2&page_size=100'].map(route => 'GET /panel/api/v1/' + route).sort());
+	const newAccount = await add('accounts', { name: 'Login', account_kind: 'sub2api' });
+	const loginPath = url + '/accounts/' + newAccount + '/discovery';
+	const credentials = { email: login.email, password: login.password, base_url: base };
+	const authorize = async (fields: object, status = 200) => request(loginPath, 'POST', {
+		request_id: randomUUID(), version: (await read(loginPath)).version, base_url: base, ...fields,
+	}, status);
+	const beforeLogin = calls.length;
+	await authorize({ ...credentials, refresh_token: rotation.refresh }, 400);
+	await authorize({ ...credentials, version: 'old' }, 409);
+	await request(loginPath, 'POST', credentials, 403, ['providers.read']);
+	assert.equal(calls.length, beforeLogin);
+	state.fault = '';
+	assert.equal((await authorize({ ...credentials, password: randomUUID() }, 422)).failure.code, 'loginFailed');
+	for (const [fault, code] of Object.entries({ captcha: 'captcha', inactive: 'inactive', forbidden: 'subForbidden', throttled: 'throttled', unsupported: 'unsupported', mismatch: 'identity' })) {
+		state.fault = fault;
+		assert.equal((await authorize(credentials, 422)).failure.code, code);
+		assert.equal((await read(loginPath)).snapshot_id, null);
+	}
+	state.fault = '2fa';
+	const temp = login.temp;
+	const firstFactor = await authorize(credentials);
+	assert.ok(firstFactor.challenge.startsWith('moonlight:v1:'));
+	assert.equal((await read(loginPath)).snapshot_id, null);
+	const badChallenge = { challenge: firstFactor.challenge + 'x', totp_code: login.code };
+	assert.equal((await authorize(badChallenge, 422)).failure.code, 'invalidCode');
+	const wrongCode = login.code === '000000' ? '000001' : '000000';
+	const rejected = await authorize({ challenge: (await authorize(credentials)).challenge, totp_code: wrongCode }, 422);
+	assert.equal(rejected.failure.code, 'invalidCode');
+	const challenge = (await authorize(credentials)).challenge;
+	assert.equal((await authorize({ challenge, totp_code: login.code })).failure, null);
+	const stored = async () => (await sql`SELECT management_token, subject, snapshot_id, pending_rotation FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${newAccount}`)[0];
+	const bound = await stored();
+	assert.equal(bound.subject, '1');
+	assert.ok(bound.management_token.startsWith('moonlight:v1:'));
+	state.fault = '';
+	rotation.subject = 2;
+	assert.equal((await authorize(credentials, 422)).failure.code, 'identity');
+	state.fault = 'refreshExpired';
+	assert.equal((await authorize({ refresh_token: rotation.refresh }, 422)).failure.code, 'refreshExpired');
+	state.fault = 'expired';
+	assert.equal((await authorize({ refresh_token: rotation.refresh }, 422)).failure.code, 'identity');
+	assert.deepEqual(await stored(), bound);
+	rotation.subject = 1;
+	state.fault = 'single';
+	assert.equal((await authorize(credentials)).failure, null);
+	assert.equal((await request(loginPath)).renewable, false);
+	state.fault = 'expired';
+	rotation.after = 'temporary503';
+	const freshId = await add('accounts', { name: 'Refresh', account_kind: 'sub2api' });
+	const freshPath = url + '/accounts/' + freshId + '/discovery';
+	const initial = { request_id: randomUUID(), version: (await read(freshPath)).version, base_url: base, refresh_token: rotation.refresh };
+	const rotations = rotation.count;
+	const failed = await request(freshPath, 'POST', initial, 422);
+	assert.equal(failed.failure.code, 'network');
+	assert.deepEqual(await request(freshPath, 'POST', initial, 422), failed);
+	const staged = await request(freshPath);
+	assert.equal(staged.configured, false);
+	assert.equal(staged.subject, null);
+	assert.equal(staged.rotation_pending, true);
+	state.fault = '';
+	await sync(freshPath);
+	assert.equal((await request(freshPath)).subject, '1');
+	assert.equal(rotation.count, rotations + 1);
 	const logs = await sql`SELECT * FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
-	for (const secret of [...tokens, discarded]) assert.ok(!JSON.stringify(logs).includes(secret));
+	for (const secret of [...tokens, discarded, login.password, temp, challenge, rotation.refresh, initial.refresh_token]) assert.ok(!JSON.stringify(logs).includes(secret));
 });

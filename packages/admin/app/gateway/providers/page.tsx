@@ -252,7 +252,6 @@ function ProvidersContent() {
 				formData={state.formData}
 				saveError={state.saveError}
 				isSaving={state.isSaving}
-				isApiKeyLoading={state.isApiKeyLoading}
 				isDeleting={state.isDeleting}
 				onClose={state.closeProviderModal}
 				onFormChange={state.handleFormChange}

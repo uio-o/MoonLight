@@ -9,6 +9,7 @@ import type { ProtocolEndpointForm } from './types';
 
 type EndpointFormField = Exclude<
 	keyof ProtocolEndpointForm,
+	| 'enabled'
 	| 'mode'
 	| 'selectedCapabilities'
 	| 'base'

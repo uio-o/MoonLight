@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { useFeedback } from '@/components/feedback';
 import { api, RequestError } from '@/lib/moonlight-api';
@@ -18,7 +18,7 @@ type Entry = {
 	gateway_model_id: string; upstream_model_name: string; upstream_protocol: MappingProtocol;
 	capabilities?: { endpoints: MappingEndpoint[] };
 };
-type Candidate = { name: string; protocol: string; source?: "key" | "group" };
+type Candidate = { name: string; protocol: string; source?: string };
 const field = 'w-full min-w-0 rounded-md border border-gray-300 bg-white px-2 py-2 text-sm';
 const button = 'rounded-md border bg-white px-3 py-2 text-xs font-medium disabled:opacity-50';
 const primary = 'admin-primary rounded-md px-3 py-2 text-xs font-medium text-white disabled:opacity-50';
@@ -33,6 +33,7 @@ export function SupplierMappingEditor({ siteId, resourceId, resourceLabel, initi
 	const common = useTranslations('common');
 	const { confirm } = useFeedback();
 	const heading = useRef<HTMLHeadingElement>(null);
+	const manualHint = useId();
 	const running = useRef(false);
 	const pendingWrites = useRef(new Map<string, Set<string>>());
 	const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -68,7 +69,7 @@ export function SupplierMappingEditor({ siteId, resourceId, resourceLabel, initi
 	const existing = snapshot?.mappings.find(mapping => identity(mapping) === identity(entry));
 	const valid = !!enabledModel && !!entry.upstream_model_name && (!existing || pendingWrites.current.has(identity(entry)));
 	const choices = [...new Map(candidates.filter(candidate => isMappingProtocol(candidate.protocol))
-		.map(candidate => [JSON.stringify([candidate.name, candidate.protocol]), candidate])).values()].sort((a, b) =>
+		.map(candidate => [JSON.stringify([candidate.name, candidate.protocol, candidate.source]), candidate])).values()].sort((a, b) =>
 		Number(b.name === enabledModel?.name) - Number(a.name === enabledModel?.name) || a.name.localeCompare(b.name));
 
 	function message(error: unknown) {
@@ -196,9 +197,11 @@ export function SupplierMappingEditor({ siteId, resourceId, resourceLabel, initi
 						if (!selected || !isMappingProtocol(selected.protocol)) return;
 						setUpstream(selected.name); setProtocol(selected.protocol); setOperations([]);
 					}}><option value="" disabled>{t('candidates')}</option>
-						{choices.map((candidate, index) => <option key={index} value={index}>{candidate.name} · {candidate.protocol}{candidate.source && ' · ' + (candidate.source === 'key' ? '/v1/models' : t('groups'))}{candidate.name === enabledModel?.name ? ' · ' + t('sameName') : ''}</option>)}
+						{choices.map((candidate, index) => <option key={index} value={index}>{candidate.name} · {candidate.protocol}{candidate.source && ' · ' + candidate.source}{candidate.name === enabledModel?.name ? ' · ' + t('sameName') : ''}</option>)}
 					</select></label>}
-					<label className="min-w-0">{t('upstreamModel')}<input className={field} maxLength={256} value={upstream} onChange={event => setUpstream(event.target.value)} /></label>
+					<div className="min-w-0"><label>{t('upstreamModel')}<input className={field} maxLength={256} value={upstream}
+						onChange={event => setUpstream(event.target.value)} aria-describedby={manualHint} /></label>
+						<p id={manualHint} className="mt-1 text-xs text-gray-600">{t('catalogManual')}</p></div>
 					<label className="min-w-0">{t('protocol')}<select className={field} value={protocol} onChange={event => {
 						const value = event.target.value;
 						if (isMappingProtocol(value)) setProtocol(value);

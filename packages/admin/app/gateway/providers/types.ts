@@ -69,7 +69,8 @@ export type GeminiLegacyPerActionEndpoints = {
 
 /** 单协议表单；模式、能力选择与草稿标记仅用于编辑器，不写入 API。 */
 export type ProtocolEndpointForm = {
-	mode?: 'all' | 'partial';
+	enabled?: boolean;
+	mode?: 'all' | 'partial' | 'mixed';
 	/** 未设置时从已有完整端点推断；取消勾选保留 URL 草稿但不提交。 */
 	selectedCapabilities?: ProviderEndpointCapability[];
 	base: string;
@@ -128,7 +129,7 @@ export type ProviderFormData = {
 	name: string;
 	/** 导入模板英文名、`__custom__`，或空字符串（尚未分类）。 */
 	kind: string;
-	/** 创建必填；编辑时显式清空并保存 = 清空密钥 */
+	/** 兼容旧版保存接口。站点编辑不提交密钥。 */
 	api_key: string;
 	/** `active` | `disabled` */
 	status: 'active' | 'disabled';

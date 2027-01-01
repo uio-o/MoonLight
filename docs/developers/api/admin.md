@@ -88,7 +88,7 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 
 站点沿用供应商（Providers）及其协议端点。列表和详情返回行版本 `version`。站点创建和更新成功时返回 `data.version`。编辑时可在 `PATCH /admin/providers/:id` 请求体里带上打开表单时的版本，数据库按版本更新，冲突返回 409。页面按写入版本核对回读结果，回读失败后重试只查询。写入回执丢失或其他会话已更新该行时，需重新打开记录核对。
 
-下表路径相对 `/admin/moonlight/sites/:site`，`:site` 为供应商 ID。使用 PostgreSQL 16 并应用迁移 `0046`。
+下表路径相对 `/admin/moonlight/sites/:site`，`:site` 为供应商 ID。使用 PostgreSQL 16，供应商资源从迁移 `0046` 引入，无分组调用密钥需要迁移 `0055`。
 
 | 方法与路径 | 权限 | 请求与结果 |
 |---|---|---|
@@ -98,13 +98,19 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 | `PATCH /resources/:resource/mappings/:id` | `providers.write` | 仅接受 `{"enabled":false}` 停用。响应包含该映射网关模型当前引用的网关分组及数量，重新启用可用 POST 写入同一映射 |
 | `POST /accounts` | `providers.write` | `name` 在站点内唯一，`account_kind` 可选 `new_api`、`sub2api` 或默认的 `custom` |
 | `POST /groups` | `providers.write` | 提交 `name` 和 `supplier_account_id` 创建上游分组。网关分组单独管理 |
-| `POST /resources` | `providers.write` | 提交 `name`、`supplier_account_id`、`api_key` 和 `resource_kind`。类型 `api_key` 需同账号的 `upstream_group_id`，`authorized_account` 跳过分组且每账号限一个。可选 `cost_multiplier` 默认 1 |
-| `PATCH /:collection/:id` | `providers.write` | 集合可选 `accounts`、`groups`、`resources`。可改名称和状态，账号可改接入类型，资源可改倍率或替换调用凭据。省略凭据时沿用原值，显式空值返回 400。仅旧资源（`legacy`）可在原 ID 上确认 `supplier_account_id`、`resource_kind` 和对应的 `upstream_group_id`。归属时保存独立凭据，保留原端点引用、映射与路由。同账号同分组已归属的重复 Key 返回 409（`SUPPLIER_DUPLICATE_CREDENTIAL`），重复归属已确认的资源返回 409（`SUPPLIER_LEGACY_ASSIGNMENT_CONFLICT`） |
+| `POST /resources` | `providers.write` | 提交 `name`、`supplier_account_id`、`api_key` 和 `resource_kind`。类型 `api_key` 可省略 `upstream_group_id`，指定时须属于同一账号。站点尚无账号时，无分组密钥可用首个账号名称 `first_account` 代替 `supplier_account_id`，同时创建自定义账号。`authorized_account` 跳过分组且每账号限一个。可选 `cost_multiplier` 默认 1 |
+| `PATCH /:collection/:id` | `providers.write` | 集合可选 `accounts`、`groups`、`resources`。可改名称和状态，账号可改接入类型，资源可改倍率或替换调用凭据。省略凭据时沿用原值，显式空值返回 400。未分组的 `api_key` 可提交 `version`、`resource_kind: "api_key"` 和同账号的 `upstream_group_id` 补绑定一次，省略 `supplier_account_id`。旧资源（`legacy`）可在原 ID 上确认 `supplier_account_id`、`resource_kind` 和对应的 `upstream_group_id`。归属时保存独立凭据，保留原端点引用、映射与路由。同账号同分组已归属的重复 Key 返回 409（`SUPPLIER_DUPLICATE_CREDENTIAL`），重复归属已确认的资源返回 409（`SUPPLIER_LEGACY_ASSIGNMENT_CONFLICT`） |
 | `DELETE /:collection/:id` | `providers.write` | 一并移除下属资源、对应映射及资源引用。保留网关组内模型路由、下游密钥绑定与历史结算 |
 
 创建默认启用。停用时传 `status: "disabled"`，恢复时传 `status: "active"`。写入可带唯一 UUID `request_id`，同一操作重试时沿用该值。主体、站点、操作、目标和规范化后的请求内容均相同才重放回执。更换凭据等内容后复用原 ID 返回 409。回执保存请求摘要，凭据只写入资源凭据表。更新或删除可带上次读取的 `version`，版本冲突返回 409（`SUPPLIER_VERSION_CONFLICT`）。创建和更新后按返回的 `id` 和 `version` 回读确认。
 
 新资源使用站点端点和各自的调用凭据。旧资源沿用 `credential_ref` 指向的供应商端点，归属后仍保留 `credential_ref`，替换密钥仅影响该资源。删除仍被资源 `credential_ref` 引用的供应商会返回 409，数据库外键使用 `RESTRICT`，不会静默删除资源。目前没有修改 `credential_ref` 的管理接口。管理员可先删除对应旧资源，或停用原供应商并保留历史。钱包历史关联也会使删除返回 409，建议停用供应商。账号接入类型用于标识后续发现方式。管理登录信息、模板占位密钥均不能用于 MoonLight 出站。实际调用还需资源加入网关组，并显式配置映射。映射 `upstream_protocol` 接受 `openai`、`anthropic` 或 `gemini`。列表结果含 `models`（可映射的启用网关模型）和 `mappings`，每条映射含 `groups` 及 `group_reference_count`，只统计同时引用该网关模型并启用此资源的网关分组。停用映射后，代理排除该映射。某模型在当前授权分组内没有任何可用映射时，`/v1/models` 不再列出该模型。对应路由仍保留，引用分组可在供应商映射列表查看。模型目录详情只读展示有效映射关联的供应商和资源摘要。
+
+### MoonLight 调用 Key 模型发现
+
+`POST /admin/moonlight/sites/:site/resources/:resource/discovery` 需要 `providers.write`。提交 UUID `request_id`、资源 `version`、回读的 `endpoint_version` 和 `protocol`。协议为 `openai`、`anthropic` 或 `gemini`。省略协议沿用旧版 OpenAI 探测，支持的 New API 或 Sub2API 账号还会读取 Key 限额。成功响应返回该资源的新版本。每次读取复用当前资源的调用凭据与已保存的调用端点，旧资源仍按 `credential_ref` 回退。管理授权和调用凭据分别维护。地址或密钥变化后先重新加载资源。
+
+站点回读的 `resources[].model_discovery` 列出协议、模型列表 URL 和逐操作覆盖的名称，暂不支持的协议或端点返回 `url: null`。结果按协议保存在 `key_discovery`。OpenAI 沿用 `catalog`，Anthropic 与 Gemini 使用 `catalogs[protocol]`。列表去重后以 `models` 和最近成功时间 `at` 回读，后续成功读取可附 `difference.added` 和 `difference.removed`。上游错误随 `failure` 回读，同来源的上次成功清单保留。发现操作只写本地发现快照和审计回执，映射须单独确认。
 
 ### MoonLight 上游账号发现
 
@@ -113,10 +119,14 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 | 方法与路径 | 权限 | 请求与结果 |
 |---|---|---|
 | `GET /sites/:site/accounts/:account/discovery` | `providers.read` | 返回最近成功时间、同步状态、余额及单位、分页条目和各类移除数。具有 `routes.read` 且查询 `kind=model` 时，`unmatched_model_ids` 列出当前页尚无启用映射的有效发现条目 ID。`kind` 可选 `group`（默认）、`key`、`model`，`page` 从 1 开始，每页 20 条。 |
-| `POST /sites/:site/accounts/:account/discovery` | `providers.write` | 提交 UUID `request_id` 和回读的 `version`，首次同步或轮换凭据时另提交 `base_url` 和 `management_token`。首次成功后固定站点管理地址和账号主体。成功返回 200，含 `version` 和 `removed`。 |
+| `POST /sites/:site/accounts/:account/discovery` | `providers.write` | 提交 UUID `request_id` 和回读的 `version`，首次同步或轮换凭据时另提交 `base_url` 和下述授权信息。首次成功后固定站点管理地址和账号主体。成功返回 200，含 `version` 和 `removed`。 |
 | `PATCH /sites/:site/accounts/:account/discovery/:item` | `providers.write` | 提交 `request_id`、条目 `version`，对分组传 `ignored`，或对密钥传 `resource_id` 关联本地资源（传 `null` 解除）。关联资源须属于同账号，且已配置为独立的本地调用密钥。 |
 | `GET /discovery-counts` | `providers.read` | 返回以站点 ID 为键的未启用数。 |
 | `GET /sites/:site/discovery-groups` | `providers.read` | 支持 `view=unused`（默认）或 `all`、`account`、`q`、`status` 和 `page`。状态可选 `all`、`missing`、`unmapped`、`unrouted`、`removed`、`ignored`、`disabled`、`unknown`、`used`；每页 20 条。 |
+
+New API 可先提交 `verify: true` 验证身份，确认后再同步。个人访问令牌（PAT）填入 `management_token`，旧版系统令牌还需提供上游用户 ID（`user_id`）。若旧版上游明确不支持按组获取模型，且本次同步会丢失已有模型分区，接口返回 422 和 `data.failure.code = groupModelsUnsupported`。原授权和成功快照保留。可用同一身份在支持按组获取模型的版本重新授权，或按调用密钥获取模型并手动确认映射。
+
+Sub2API 支持管理令牌（`management_token`）、刷新令牌（`refresh_token`）或邮箱登录，登录时按需完成二次验证。
 
 两种发现查询只有同时具备 `routes.read` 才返回网关分组、模型与资源引用。同步请求只读上游。首次提交使用 HTTPS 管理地址，隔离测试可用回环 HTTP。读取响应不返回管理令牌、上游密钥正文或调用凭据。管理令牌与调用凭据分别维护。重复提交相同操作可用原请求 ID 核对结果；输入变化、版本不匹配或同步正在进行时可能返回 409。
 
@@ -837,6 +847,8 @@ curl "http://localhost:8789/api/admin/keys/uuid-here/logs?page=1&page_size=10" \
 | GET / POST | `/admin/providers/import/catalog`、`/import` | 静态模板导入（占位 key，须手动替换）。写入 `kind =` 模板英文名；`name` 按 `locale`（`zh` 中文，`ja` 日文，`ko` 韩文，其余英文）；介绍不入库。仅同一 `kind` 下同名才追加 `(2)` 后缀 |
 
 **`custom_params`（Provider 级默认参数下界）**：JSON 对象，按**上游协议**分组，形如 `{ "openai": { "headers": {...}, "body": {...} }, "gemini": { "body": {...} } }`；协议 key 须为已支持的上游协议（`openai` / `anthropic` / `gemini` / `dashscope` / `minimax` / `volcengine` / `elevenlabs`），非法 key 返回 **400**。单个分组内的 `headers` / `body` 形状与 Route 级 `custom_params` 信封里的同名字段一致（受保护头不可配置，返回 **400**）；但 Provider 层**没有** `force_override`（该字段仍只属于 Route）。运行时该 Provider 下每条 Route 按自身 `upstream_protocol` 取出对应分组，与 Route 自己的 `custom_params` 合并为一份有效参数后再发往上游：headers 优先级为「协议默认头 < Provider < Route < 客户端（Route 未开 `force_override.headers` 时）」，body 优先级为「适配器默认 < Provider < Route < 客户端同名字段（Route 未开 `force_override.body` 时）」；**Route 打开 `force_override.body` 后，整份合并后的有效 body（含其中的 Provider 默认值）一起强制覆盖客户端**，不是只强制 Route 自己配置的字段。Provider 未配置该协议或该字段为空时行为与改造前完全一致。原生透传入口（DashScope / MiniMax / ElevenLabs / Volcengine 的直连路径）不合并 body 默认值（只替换 `model`），但仍会合并 headers。序列化后超过 32KB 返回 **400**。
+
+PostgreSQL 的供应商列表和详情均返回 `has_resource_key`。启用账号下至少有一个启用资源具备非空白、非占位的调用密钥时返回 `true`。优先检查资源独立凭据，缺少独立凭据时检查 `credential_ref` 指向的供应商主密钥。供应商自身的启停由 `status` 表示，旧默认 Key 仍由 `api_key` 和 `has_pending_key` 表示。
 
 `GET /admin/providers/:id/quota` 的 `data` 是归一化快照，不保存。请求发往与该 `kind` 默认域名同一注册域的 https origin；保存的 Endpoint 若换了注册域，则回退默认 origin。
 

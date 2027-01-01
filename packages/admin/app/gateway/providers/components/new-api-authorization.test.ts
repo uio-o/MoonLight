@@ -72,7 +72,7 @@ test('New API keeps authorization open and retries with the refreshed account ve
 		assert.equal(button.disabled, false);
 		return button;
 	};
-	const pat = details.querySelector('input');
+	const pat = [...details.querySelectorAll('input')].find(input => input.type === 'password');
 	assert.ok(pat);
 	const value = 'nap_' + (randomUUID() + randomUUID()).replaceAll('-', '').slice(0, 43);
 	const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;

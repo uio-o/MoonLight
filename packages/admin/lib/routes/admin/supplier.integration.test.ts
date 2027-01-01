@@ -11,11 +11,119 @@ import { createPostgresStorageContext, PROVIDER_IMPORT_PENDING_API_KEY } from '@
 import { migratePostgresThroughForTest } from '../../../../core/src/migrate/postgres-test-runner.js';
 import { migratePostgres } from '../../../../core/src/migrate/postgres.js';
 import { createAdminApp } from '@/lib/admin-app';
-import { deleteProviderService } from '@/lib/services/admin/providers-service';
+import { deleteProviderService, getProviderService, listProvidersService } from '@/lib/services/admin/providers-service';
 import { getModelService, listModelsService } from '@/lib/services/admin/models-service';
+import type { GatewayProvider } from '@/lib/types';
 import type { AdminPermission } from '@/lib/admin-principal';
 
 const databaseUrl = process.env.MOONLIGHT_TEST_DATABASE_URL;
+
+test('provider list and detail count only usable local resource credentials', { skip: !databaseUrl }, async t => {
+	const storage = await createPostgresStorageContext(databaseUrl!);
+	assert.equal(storage.client.driver, 'postgres');
+	const sql = storage.client.raw;
+	const site = randomUUID();
+	const resource = randomUUID();
+	const env = { CATALOG_BASE_URL: 'http://127.0.0.1:18487' };
+	t.after(async () => {
+		try { await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`; }
+		finally { await sql.end(); }
+	});
+	await sql`INSERT INTO octafuse_gateway.providers (id, name, api_key, status)
+		VALUES (${site}, ${site}, ${PROVIDER_IMPORT_PENDING_API_KEY}, 'disabled')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind)
+		VALUES (${site}, ${site}, 'Local', 'custom')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, resource_kind)
+		VALUES (${resource}, ${site}, ${resource}, 'Test resource', 'api_key')`;
+	async function check(expected: boolean) {
+		const list = await listProvidersService(storage.repositories, env);
+		const detail = await getProviderService(storage.repositories, site, env);
+		assert.equal(list.find(provider => provider.id === site)?.has_resource_key, expected);
+		assert.equal(detail.has_resource_key, expected);
+		assert.equal(detail.has_pending_key, true);
+	}
+	async function setKey(value: string) {
+		await sql`INSERT INTO octafuse_gateway.moonlight_resource_credentials (resource_id, api_key) VALUES (${resource}, ${value})
+			ON CONFLICT (resource_id) DO UPDATE SET api_key = excluded.api_key`;
+	}
+	await check(false);
+	await setKey(' \t\n ');
+	await check(false);
+	await setKey(' ' + PROVIDER_IMPORT_PENDING_API_KEY + ' ');
+	await check(false);
+	await setKey(randomUUID());
+	await check(true);
+	await sql`UPDATE octafuse_gateway.moonlight_resources SET status = 'disabled' WHERE id = ${resource}`;
+	await check(false);
+	await sql`UPDATE octafuse_gateway.moonlight_resources SET status = 'active' WHERE id = ${resource}`;
+	await sql`UPDATE octafuse_gateway.moonlight_supplier_accounts SET status = 'disabled' WHERE id = ${site}`;
+	await check(false);
+});
+
+test('provider usage counts groups separately from legacy routes and follows the current routing mode', { skip: !databaseUrl }, async t => {
+	const storage = await createPostgresStorageContext(databaseUrl!);
+	assert.equal(storage.client.driver, 'postgres');
+	const sql = storage.client.raw;
+	const site = randomUUID();
+	const other = randomUUID();
+	const env = { CATALOG_BASE_URL: 'http://127.0.0.1:18487' };
+	t.after(async () => {
+		try {
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_groups WHERE id = ${site}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_resources WHERE id = ${site}`;
+			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_gateway_models WHERE id IN (${site}, ${other})`;
+		} finally { await sql.end(); }
+	});
+	await sql`INSERT INTO octafuse_gateway.providers (id, name, api_key) VALUES (${site}, ${site}, ${site})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind)
+		VALUES (${site}, ${site}, 'Account', 'custom')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref)
+		VALUES (${site}, ${site}, ${site}, 'Resource', ${site})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_models (id, name) VALUES (${site}, ${site}), (${other}, ${other})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${site}, ${site})`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id) VALUES (${site}, ${site})`;
+	const detail = () => getProviderService(storage.repositories, site, env, true);
+	assert.equal((await detail()).usage?.references?.[0].model_id, null);
+	await sql`UPDATE octafuse_gateway.moonlight_gateway_group_resources SET enabled = false WHERE gateway_group_id = ${site}`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_resource_model_mappings
+		(id, resource_id, gateway_model_id, upstream_model_name, upstream_protocol) VALUES
+		(${site}, ${site}, ${site}, 'm', 'openai'), (${other}, ${site}, ${other}, 'n', 'openai')`;
+	const list = await listProvidersService(storage.repositories, env, true);
+	const provider = list.find(row => row.id === site)!;
+	assert.equal(provider.routes_count, 0);
+	assert.equal(provider.usage?.resource_count, 1);
+	assert.equal(provider.usage?.endpoint_ref_count, 1);
+	assert.equal(provider.usage?.inherited_key_count, 1);
+	assert.equal(provider.has_resource_key, true);
+	assert.equal(provider.usage?.group_count, 1);
+	assert.equal(provider.usage?.references, undefined);
+	assert.equal((await listProvidersService(storage.repositories, env, false)).find(row => row.id === site)?.usage?.group_count, null);
+	const dynamic = (await detail()).usage?.references;
+	assert.equal(dynamic?.length, 2);
+	assert.ok(dynamic.every(row => row.group_enabled && !row.target_enabled));
+	await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET model_routing_enabled = true WHERE id = ${site}`;
+	assert.equal((await detail()).usage?.group_count, 0);
+	await sql`INSERT INTO octafuse_gateway.moonlight_group_model_resources
+		(gateway_group_id, gateway_model_id, resource_id, priority, position, weight) VALUES (${site}, ${other}, ${site}, 1, 0, 1)`;
+	await sql`UPDATE octafuse_gateway.moonlight_gateway_groups SET enabled = false WHERE id = ${site}`;
+	await sql`UPDATE octafuse_gateway.moonlight_group_model_resources SET enabled = false WHERE gateway_group_id = ${site}`;
+	const explicit = await detail();
+	assert.equal(explicit.usage?.group_count, 1);
+	assert.deepEqual(explicit.usage?.references?.map(row => [row.model_id, row.group_enabled, row.target_enabled]), [[other, false, false]]);
+	const restricted = await getProviderService(storage.repositories, site, env, false);
+	assert.ok(!JSON.stringify(restricted).includes(other));
+	assert.equal(restricted.usage?.references?.[0].target_enabled, null);
+	await sql`UPDATE octafuse_gateway.moonlight_resources SET credential_ref = NULL WHERE id = ${site}`;
+	const implicit = (await detail()).usage;
+	assert.equal(implicit?.resource_count, 1);
+	assert.equal(implicit?.group_count, 1);
+	assert.equal(implicit?.references?.[0].endpoint, true);
+	assert.equal(implicit?.endpoint_ref_count, 0);
+	assert.equal(implicit?.inherited_key_count, 0);
+	assert.equal(implicit?.references?.[0].explicit_endpoint, false);
+	assert.equal(implicit?.references?.[0].inherited, false);
+});
 
 test('M7: provider deletion returns 409 and retains supplier wallet and usage history', { skip: !databaseUrl }, async t => {
 	const storage = await createPostgresStorageContext(databaseUrl!);
@@ -70,6 +178,8 @@ test('M7: provider deletion returns 409 and retains supplier wallet and usage hi
 	}, { STORAGE_CONTEXT: storage, ADMIN_IDENTITY: { type: 'api_key', id: actor, keyId: site, permissions: ['providers.write'] } });
 	assert.equal(response.status, 409);
 	assert.equal(((await response.clone().json()) as { code: string }).code, 'PROVIDER_WALLET_HISTORY_RETAINED');
+	const detail = await getProviderService(storage.repositories, site, { CATALOG_BASE_URL: 'http://127.0.0.1:18487' }, false);
+	assert.equal(detail.usage?.has_wallet, true);
 	const [provider] = await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${site}`;
 	const [discovery] = await sql`SELECT account_id FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
 	const wallets = await sql`SELECT unit, balance::float AS balance FROM octafuse_gateway.moonlight_supplier_wallets
@@ -712,6 +822,21 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	}
 	await checkLegacySummary();
 	const endpointPath = '/admin/providers/' + legacyProvider;
+	const providerDetail = async (canReadRoutes: boolean) => {
+		const response = await request('GET', endpointPath, undefined, 'providers.read', canReadRoutes ? ['routes.read'] : []);
+		assert.equal(response.status, 200);
+		return (await response.json() as { data: GatewayProvider }).data;
+	};
+	const hidden = await providerDetail(false);
+	assert.equal(hidden.usage?.endpoint_ref_count, 1);
+	assert.equal(hidden.usage?.group_count, null);
+	assert.ok(!JSON.stringify(hidden).includes(groups[1]));
+	const dynamic = await providerDetail(true);
+	assert.equal(dynamic.usage?.references?.[0].group_id, groups[1]);
+	assert.equal(dynamic.usage?.references?.[0].resource_id, legacy);
+	assert.equal(dynamic.routes_count, 0);
+	assert.equal(dynamic.usage?.inherited_key_count, 1);
+	assert.equal(dynamic.usage?.references?.[0].inherited, true);
 	await write('PATCH', endpointPath, { api_key: null });
 	await checkLegacySummary();
 	await check();
@@ -798,6 +923,15 @@ test('M1: manage supplier resources through admin and dispatch only mapped, call
 	}[];
 	assert.ok(summaryResources.some((item) => item.resource === 'Legacy' && item.fingerprint === '…' + inherited.slice(-4)));
 	assert.ok(!JSON.stringify(modelSummary).includes(inherited));
+	const rotated = await providerDetail(true);
+	assert.equal(rotated.usage?.endpoint_ref_count, 1);
+	assert.equal(rotated.usage?.inherited_key_count, 0);
+	assert.equal(rotated.usage?.references?.[0].explicit_endpoint, true);
+	assert.equal(rotated.usage?.references?.[0].inherited, false);
+	const owner = (await (await request('GET', sitePath)).json() as { data: GatewayProvider }).data;
+	assert.equal(owner.usage?.references?.find(row => row.resource_id === legacy)?.endpoint, false);
+	assert.equal(owner.usage?.endpoint_ref_count, 0);
+	assert.equal(owner.usage?.inherited_key_count, 0);
 	const deleteEndpointProvider = await request('DELETE', '/admin/providers/' + legacyProvider);
 	assert.equal(deleteEndpointProvider.status, 409);
 	const deleteError = (await deleteEndpointProvider.json()) as {

@@ -1,12 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useFormatter, useNow, useTranslations } from 'next-intl';
 import { parseProviderEndpoints } from '@octafuse/core/provider-endpoints';
 import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
 import { loadSupplierData, supplierMutationError, supplierRequestError } from './supplier-mutation-error';
-import { NewApiAuthorization, useSiteVersion } from './new-api-authorization';
+import { Sub2ApiAuthorization } from './sub2api-authorization';
+import { NewApiAuthorization } from './new-api-authorization';
 import { normalizeManagementUrl } from '@/lib/discovery-input';
 import { deferQuery } from '@/lib/defer-query';
 
@@ -51,7 +52,7 @@ type LocalGroup = { id: string; name: string; version: string; status: string; d
 export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWrite, choices, onBusy, refresh, sub2, onGroup, localGroups }: {
 	accountName: string; onKeyMode: () => void;
 	localGroups: LocalGroup[];
-	onGroup: (remote: { id: string; name: string }, local?: LocalGroup) => void;
+	onGroup?: (remote: { id: string; name: string }, local?: LocalGroup) => void;
 	sub2: boolean;
 	endpoints?: string | null;
 	url: string; canWrite: boolean; choices: { id: string; label: string }[];
@@ -62,13 +63,6 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 	const supplier = useTranslations('providers.supplier');
 	const format = useFormatter();
 	const now = useNow({ updateInterval: 60000 });
-	const [base, setBase] = useState(() => suggestedBase(endpoints));
-	const [token, setToken] = useState('');
-	const [renewal, setRenewal] = useState('');
-	const [expanded, setExpanded] = useState(false);
-	const [changeBase, setChangeBase] = useState(false);
-	const panel = useRef<HTMLDetailsElement>(null);
-	const credential = useRef<HTMLInputElement>(null);
 	const [state, setState] = useState<Discovery>();
 	const [kind, setKind] = useState<Kind>('group');
 	const [page, setPage] = useState(1);
@@ -88,9 +82,10 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 	}, [load, common, supplier]);
 	useEffect(() => deferQuery(reload), [reload]);
 
-	async function submit(change: Change) {
+	async function submit(change: Change): Promise<string | undefined> {
 		setBusy(true);
 		const background = !sub2 && !change.item;
+		const temporary = 'password' in change.body || 'challenge' in change.body;
 		if (!background) onBusy(true);
 		if (!change.item) setSyncing(true);
 		setError('');
@@ -99,31 +94,32 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 				method: change.item ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change.body),
 			});
 			if (response.status >= 500) throw new Error();
-			const result = await readApiJson<{ id: string; version: string }>(response);
+			const result = await readApiJson<{ id: string; version: string; challenge?: string }>(response);
 			if (!result.data || (!result.success && response.status !== 422)) {
 				setPending(undefined);
 				if (response.status === 409) { await load(); await refresh(); }
 				setError(supplierMutationError(response.status, result.code, supplier, common('saveFailed')));
 				return;
 			}
+			if (result.success && result.data.challenge) return result.data.challenge;
 			const latest = await load();
-			if (!change.item) await refresh();
+			await refresh();
 			const saved = change.item ? latest.items.find(i => i.id === change.item) : latest;
 			if (saved?.version !== result.data.version) setError(supplier('versionConflict'));
-			else if (!change.item && (result.success || latest.rotation_pending)) {
-				setToken('');
-				setRenewal('');
-				setChangeBase(false);
-			}
 			setPending(undefined);
 		} catch {
-			if (background) {
+			if (!change.item) {
 				const latest = await load().catch(() => null);
-				if (latest?.attempt_id === change.body.request_id && !latest?.running) {
+				if (latest && latest.attempt_id === change.body.request_id && !latest.running) {
+					if (temporary && latest.version === change.body.version) setError(common('requestFailed'));
 					setPending(undefined);
 					await refresh().catch(() => setError(common('requestFailed')));
 					return;
 				}
+			}
+			if (temporary) {
+				setError(common('requestFailed'));
+				return;
 			}
 			setPending(change);
 			setError(supplier('unconfirmed'));
@@ -136,9 +132,8 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 	function update(item: Item, patch: object) {
 		void submit({ item: item.id, body: { request_id: generateCustomProviderId(), version: item.version, ...patch } });
 	}
-	const address = changeBase ? base : state?.base_url ?? base;
 	const inherited = suggestedBase(endpoints);
-	const version = useSiteVersion(url, expanded && canWrite && sub2 ? address : '');
+
 	const last = state?.last_discovered_at ? format.dateTime(new Date(state.last_discovered_at), { dateStyle: 'short', timeStyle: 'medium' }) : common('unknown');
 	const balance = state?.summary?.balance;
 	const lastSuccess = <span>{t('last')} <time dateTime={state?.last_discovered_at ?? undefined} title={state?.last_discovered_at ?? undefined}>{last}</time>
@@ -149,10 +144,10 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 		return count ? count.total - count.removed : 0;
 	}
 	useEffect(() => {
-		if (sub2 || !state?.running || busy) return;
+		if (!state?.running || busy) return;
 		const timer = setTimeout(reload, 2000);
 		return () => clearTimeout(timer);
-	}, [state, busy, reload, sub2]);
+	}, [state, busy, reload]);
 	const total = state?.counts.find(c => c.kind === kind)?.total ?? 0;
 	return <section className="space-y-3 rounded-xl border border-gray-200 bg-slate-50 p-4 text-xs [overflow-wrap:anywhere]" aria-busy={busy}>
 		<div className="flex flex-wrap items-center justify-between gap-2">
@@ -162,54 +157,23 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 			</button>
 		</div>
 		{error && <p role="alert" className="text-red-700">{error}</p>}
+		{busy && !syncing && <p role="status">{common('loading')}</p>}
 		{state && <fieldset disabled={busy || !!pending} className="min-w-0 space-y-3">
 			{canWrite && !sub2 && <NewApiAuthorization key={JSON.stringify([url, state.base_url, inherited])}
 				url={url} accountName={accountName} inherited={inherited} state={state} onKeyMode={onKeyMode}
 				reload={load} sync={fields => submit({ body: { request_id: generateCustomProviderId(), version: state.version, ...fields } })} />}
-			{canWrite && sub2 && <details ref={panel} onToggle={event => setExpanded(event.currentTarget.open)} className="space-y-2">
-				<summary className="cursor-pointer font-medium">{t('optional')} · {state.configured ? '#' + state.subject : supplier('keyMode')}</summary>
-				<p className="text-slate-600">{t('protected')}</p>
-				<form className="space-y-2" onSubmit={event => {
-				event.preventDefault();
-				void submit({ body: { request_id: generateCustomProviderId(), version: state.version,
-					base_url: address.trim(), replace_base: changeBase, management_token: token.trim() || undefined,
-					refresh_token: renewal.trim() || undefined } });
-			}}>
-				<div className="grid gap-3 sm:grid-cols-2">
-					<label>{t('address')} · {t(address === inherited ? 'defaultBase' : 'overrideBase')}
-						<input type="url" className={input} required readOnly={!!state.base_url && !changeBase} value={address} onChange={e => setBase(e.target.value)} /></label>
-					<div className="flex flex-wrap items-end gap-2">
-						{state.base_url && <button type="button" className={button} onClick={() => { setChangeBase(!changeBase); setBase(state.base_url!); setToken(''); setRenewal(''); }}>
-							{changeBase ? common('cancel') : t('changeBase')}</button>}
-						{(!state.base_url || changeBase) && inherited && <button type="button" className={button} onClick={() => setBase(inherited)}>{t('defaultBase')}</button>}
-					</div>
-
-					<label>{t('jwt')}<input type="password" autoComplete="new-password" className={input} ref={credential} required={!state.configured || changeBase || !!renewal} value={token}
-						placeholder={state.configured && !changeBase ? supplier('keep') : ''} onChange={e => setToken(e.target.value)} /></label>
-					<label>{t('refreshToken')}<input type="password" autoComplete="new-password" className={input}
-						value={renewal} onChange={event => setRenewal(event.target.value)} /></label>
-				</div>
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<span className="text-gray-600">{version} · {t('subHint')}</span>
-					<button type="submit" className="admin-primary rounded-md px-3 py-2 text-white" disabled={state.running}>
-						{state.running || busy ? common('loading') : t('sync')}
-					</button>
-				</div>
-			</form>
-			</details>}
-			{sub2 && state.failure?.code === 'access' && canWrite && <button type="button" className={button} onClick={() => {
-				if (panel.current) panel.current.open = true;
-				credential.current?.focus();
-			}}>{t('reauthorize')}</button>}
-			{state.failure && <p role="alert" className="text-amber-800">{t('failed')} · {state.failure.scope} · {t.has(state.failure.code) ? t(state.failure.code) : common('requestFailed')}
-				{!sub2 && state.failure.code === 'identity' && ' · ' + t('switchAccount')}
+			{canWrite && sub2 && <Sub2ApiAuthorization key={JSON.stringify([url, state.base_url, inherited])}
+				url={url} inherited={inherited} state={state} onKeyMode={onKeyMode}
+				sync={fields => submit({ body: { request_id: generateCustomProviderId(), version: state.version, ...fields } })} />}
+			{state.failure && <p role="alert" className="text-amber-800">{state.failure.code !== 'groupModelsUnsupported' && t('failed') + ' · ' + state.failure.scope + ' · '}{t.has(state.failure.code) ? t(state.failure.code) : common('requestFailed')}
+				{state.failure.code === 'identity' && ' · ' + t('switchAccount')}
 				{!sub2 && state.failure.code === 'unsupported' && ' · ' + t('checkSite')}</p>}
 			{state.rotation_pending && canWrite && <button type="button" className={button} disabled={state.running}
 				onClick={() => void submit({ body: { request_id: generateCustomProviderId(), version: state.version } })}>
 				{t('resumeRotation')}
 			</button>}
 			<div role="status" className="flex flex-wrap gap-x-4 gap-y-2">
-				{!sub2 && <strong>{syncing || state.running ? t('syncing') : state.summary ? t(state.failure ? 'stale' : 'synced') : t('notSynced')}</strong>}
+				<strong>{syncing || state.running ? t('syncing') : state.summary ? t(state.failure ? 'stale' : 'synced') : t('notSynced')}</strong>
 				<span>{t('balance')} · {state?.subject ? '#' + state.subject : common('unknown')} · {balance ? format.number(balance.value, { maximumFractionDigits: 10 }) + ' ' + balance.unit : common('unknown')}</span>
 				{balance?.frozen !== undefined && <span>{t('frozen')} {balance.frozen} {balance.unit}</span>}
 				{balance && <span className="text-gray-600">{state.summary?.version} · {balance.source}
@@ -230,7 +194,7 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 					{t(tab)} {activeCount(tab)}
 				</button>)}
 			</div>}
-			{!sub2 && state.summary && !activeCount('group') && <p>{t('noGroups')}</p>}
+			{state.summary && !activeCount('group') && <p>{t('noGroups')}</p>}
 			{state.items.map(item => <div key={item.id} className="space-y-2 border-t border-gray-200 pt-2">
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="min-w-0 flex-1 space-y-1">
@@ -246,7 +210,7 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 						{state.unmatched_model_ids?.includes(item.id) && <p className="text-amber-800">{t('unmatchedModel')}</p>}
 						{item.ignored && <p>{t('ignored')}</p>}
 					</div>
-					{canWrite && kind === 'group' && !item.removed_at && <button type="button" className={button} onClick={() =>
+					{canWrite && onGroup && kind === 'group' && !item.removed_at && <button type="button" className={button} onClick={() =>
 						onGroup({ id: item.id, name: item.metadata.name }, localGroups.find(group => group.discovery_group_id === item.id))}>{supplier('manualHint')}</button>}
 					{canWrite && kind === 'group' && <button type="button" className={button} onClick={() => update(item, { ignored: !item.ignored })}>
 						{t(item.ignored ? 'restore' : 'ignore')}

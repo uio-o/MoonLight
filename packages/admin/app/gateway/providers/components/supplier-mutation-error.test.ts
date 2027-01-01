@@ -35,7 +35,7 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 		const reject = (status: number, code?: string) => Response.json({ success: false, message: english, code }, { status });
 		let siteAvailable = false;
 		let discoveryAvailable = false;
-		let discoveryFailed = true;
+		let discoveryFailure: { code: string; scope: string } | null = { code: 'access', scope: 'self' };
 		let walletReadable = false;
 		const walletPosts: Record<string, unknown>[] = [];
 		let resourceCode = 'SUPPLIER_DUPLICATE_CREDENTIAL';
@@ -56,7 +56,7 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 				if (init.method === 'POST') return reject(400);
 				if (!discoveryAvailable) return reject(403);
 				return Response.json({ success: true, data: { configured: true, base_url: 'https://example.test', counts: [], items: [],
-					failure: discoveryFailed ? { code: 'access', scope: 'self' } : null } });
+					failure: discoveryFailure } });
 			}
 			if (init.method === 'PATCH') return reject(409, resourceCode);
 			if (!siteAvailable) return reject(404);
@@ -80,7 +80,7 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			function ResourceWorkspace() {
 				const [mapping, setMapping] = useState(false);
 				return h('div', null, h('button', { onClick: () => setMapping(false) }, 'Return'), h(SupplierResources,
-					{ siteId: 'demo', mapping, onOpenMapping: () => setMapping(true), canWrite: true, visible: true, setBusy: () => {} }));
+					{ siteId: 'demo', keyManager: true, mapping, onOpenMapping: () => setMapping(true), canWrite: true, visible: true, setBusy: () => {} }));
 			}
 			const resources = h(ResourceWorkspace);
 			await act(async () => root.render(h(NextIntlClientProvider, { locale, messages, timeZone: 'UTC',
@@ -93,7 +93,11 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			discoveryAvailable = true;
 			await act(async () => button(messages.common.reload).click());
 			hasAlert(discovery.access);
-			discoveryFailed = false;
+			discoveryFailure = { code: 'groupModelsUnsupported', scope: 'groups.team / A.models' };
+			await act(async () => button(messages.common.reload).click());
+			hasAlert(discovery.groupModelsUnsupported);
+			assert.ok(!document.body.textContent?.includes(discoveryFailure.scope));
+			discoveryFailure = null;
 			await act(async () => button(messages.common.reload).click());
 			await act(async () => button(discovery.sync).click());
 			hasAlert(supplier.invalidInput);
