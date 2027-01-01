@@ -433,7 +433,7 @@ export function useProvidersPageState() {
 		} finally {
 			setIsSaving(false);
 		}
-	}, [editingProvider, formData, router, tModal, tSupplier]);
+	}, [editingProvider, formData, router, tCommon, tModal, tSupplier]);
 
 	const closeProviderModal = useCallback(() => {
 		if (isSaving || isDeleting) return;
