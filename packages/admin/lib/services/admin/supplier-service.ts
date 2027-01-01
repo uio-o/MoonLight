@@ -165,7 +165,7 @@ export async function mutateSupplier(client: PgClient, site: string, actor: stri
 		if (itemId && collection === 'accounts' && input.kind) {
 			const [bound] = await sql`SELECT a.id FROM octafuse_gateway.moonlight_supplier_accounts a
 				JOIN octafuse_gateway.moonlight_discovery_accounts d ON d.account_id = a.id
-				WHERE a.id = ${id} AND a.account_kind <> ${input.kind} AND (d.subject IS NOT NULL OR d.running)`;
+				WHERE a.id = ${id} AND a.account_kind <> ${input.kind} AND (d.subject IS NOT NULL OR d.pending_rotation IS NOT NULL OR d.running)`;
 			if (bound) throw conflict('Discovery is bound to this account type');
 		}
 		if (input.account) {

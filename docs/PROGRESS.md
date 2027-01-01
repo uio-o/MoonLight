@@ -4,6 +4,18 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## 供应商账号授权整改（2027-01-01）
+
+本地候选沿用 PR #20 合并基线 `65bc54838106`。按 `git worktree list --porcelain` 中 `refs/heads/kettu/moonlight-provider-config` 定位工作树。
+
+- 基线中文面板的验证按钮同时检查忙碌、同步中、令牌格式、用户 ID 和管理地址。旧式系统令牌被固定 PAT 正则挡住，无效 ID 在高级设置折叠后继续阻塞。改为直接显示地址、令牌和 ID，并逐项解释缺项。管理地址取账号覆盖、已固定站点地址或可唯一推导的供应商端点，改址清空待提交授权信息。仅调用 Key 可继续独立使用。
+- 按 [New API 管理鉴权](https://docs.newapi.pro/zh/docs/api/management/auth/)、[v0.11.8 生成与模型查询](https://github.com/QuantumNous/new-api/blob/v0.11.8/controller/user.go) 和 [rc.53 PAT 契约](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.53/docs/authentication.md) 验证。新版 PAT 默认省略 ID，旧式系统令牌要求个人资料中的 ID。先读取 `/api/user/self` 核实本人，再确认同步。旧版 0.x 按 v0.11.8 兼容，分组倍率和 Key 绑定可以读取，按组模型标为暂不支持。该版本模型查询返回账号合集，逐 Key 模型仍从调用端点获取。
+- 根据 [Sub2API 登录](https://github.com/Wei-Shaw/sub2api/blob/main/frontend/src/api/auth.ts)、[刷新](https://github.com/Wei-Shaw/sub2api/blob/main/frontend/src/api/tokenRefresh.ts) 和 [服务端处理](https://github.com/Wei-Shaw/sub2api/blob/main/backend/internal/handler/auth_handler.go) 接入邮箱登录、二次验证和独立刷新令牌。二次验证的加密挑战仅在页面内存使用，绑定操作者、账号版本和管理地址，5 分钟后失效，上游可提前失效。密码和验证码只随当次请求发送。遇到人机校验由本人到上游完成。轮换使用既有租约和加密暂存，校验资料、主体和完整清单后发布。失败时保留原授权和最近一次完整快照。
+- 复跑使用 Node.js 24.24.0、专用回环 PostgreSQL 16。配置 `DATABASE_URL`、`MOONLIGHT_TEST_DATABASE_URL` 后执行 `npm run db:migrate:pg`、`npm run build -w @octafuse/core`、`npm run build:docker -w @octafuse/admin`。复制管理包的 `.next/static` 和 `public` 到 standalone 管理包相同位置。设置 `NODE_PATH`、`CHROMIUM_PATH` 后，在仓库根执行 `node --import tsx packages/admin/scripts/verify-account-access.mjs`。联测在管理包执行 `node --import tsx --test lib/routes/admin/{account-access,discovery,sub2api,supplier}.integration.test.ts app/gateway/providers/components/{new-api-authorization,supplier-mutation-error}.test.ts`。
+- 回环合成服务、54 项迁移，组件和管理路由联测 37 项通过。Playwright Chromium 以独立管理员打开供应商面板，中文 320、390、1280 像素及英日韩复验。覆盖手输、剪贴板粘贴、权限拒绝补 ID 重试、确认同步、刷新回读、管理地址覆盖和账号切换清空。Sub2API 验证人机校验提示、二次验证、轮换后清单超时和免凭据重试。Kettu 浏览器在本次 Bot 会话返回不可用，桌面独立验收待补。上游按公开接口模拟，未连接商业站点。
+
+- 管理端类型检查、standalone 构建、改动涉及的 TS、TSX 和浏览器脚本 ESLint、`git diff --check` 通过。`npm run test:docs` 的链接和待发布说明通过，图片目录用例缺少独立 `octafuse-website` 模板。
+
 ## M8.7 P04 分组候选操作返修与 E01 验收（2027-01-01）
 
 P04 候选从 `kettu/moonlight-m8-7-p04` 转入 `kettu/moonlight-m8-7-e01` 工作树完成返修与验收。共同基线为 PR #19 的合并提交 `3ff3a32d6c53f0287e3ca5b41c98c4f0d8ce72d2`。

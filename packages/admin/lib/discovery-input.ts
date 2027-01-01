@@ -3,6 +3,15 @@ export function isNewApiPat(value: unknown): value is string {
 	return typeof value === 'string' && /^nap_[A-Za-z0-9]{43}$/.test(value);
 }
 
+// v0.11.8 GenerateRandomKey encodes 21–24 random bytes using standard base64.
+export function isLegacyNewApiToken(value: unknown): value is string {
+	return typeof value === 'string' && /^(?:[A-Za-z0-9+/]{28}|[A-Za-z0-9+/]{30}(?:==|[A-Za-z0-9+/]=|[A-Za-z0-9+/]{2}))$/.test(value);
+}
+
+export function isUpstreamUserId(value: unknown): value is string {
+	return typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
 export function normalizeManagementUrl(input: unknown) {
 	if (typeof input !== 'string' || input.length > 2048 || /[?#\\\s]/.test(input) || !/^https?:\/\//i.test(input)) return '';
 	let url: URL;

@@ -7,6 +7,7 @@ export async function sub2ApiFixture() {
 	const tokens = [randomUUID(), randomUUID()];
 	const discarded = randomUUID();
 	const calls: string[] = [];
+	const login = { email: 'member@example.test', password: randomUUID(), temp: randomUUID(), code: String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0') };
 	const state = { fault: '', retired: false, onlyFirst: false, inventories: 0, balance: 12.5 };
 	const rotation = { refresh: randomUUID(), count: 0, subject: 1, after: '' };
 	const server = createServer((req, res) => {
@@ -18,12 +19,40 @@ export async function sub2ApiFixture() {
 			res.setHeader('Content-Type', 'application/json');
 			res.end(JSON.stringify({ data, code: fault === 'business' ? 1 : 0, message: discarded }));
 		}
+		if (url.pathname === '/panel/api/v1/auth/login' || url.pathname === '/panel/api/v1/auth/login/2fa') {
+			let body = '';
+			req.on('data', chunk => { body += chunk; });
+			req.on('end', () => {
+				const fields = JSON.parse(body);
+				function reject(status: number, reason: string) {
+					res.writeHead(status).end(JSON.stringify({ code: status, reason, message: discarded }));
+				}
+				if (req.method !== 'POST' || req.headers.authorization || Object.keys(fields).length !== 2) return reject(400, 'INVALID');
+				if (fault === 'captcha') return reject(400, 'TURNSTILE_VERIFICATION_FAILED');
+				if (fault === 'inactive') return reject(403, 'USER_NOT_ACTIVE');
+				if (fault === 'forbidden') return reject(403, 'BACKEND_MODE_ADMIN_ONLY');
+				if (fault === 'throttled') return reject(429, 'RATE_LIMITED');
+				if (fault === 'unsupported') return reject(404, 'UNSUPPORTED');
+				if (url.pathname.endsWith('/2fa')) {
+					if (fields.temp_token !== login.temp || fields.totp_code !== login.code) return reject(400, 'INVALID_CODE');
+					login.temp = randomUUID();
+				} else {
+					if (fields.email !== login.email || fields.password !== login.password) return reject(401, 'INVALID_CREDENTIALS');
+					if (fault === '2fa') return reply({ requires_2fa: true, temp_token: login.temp });
+				}
+				reply({ access_token: tokens[rotation.subject - 1], refresh_token: fault === 'single' ? undefined : rotation.refresh,
+					user: { id: fault === 'mismatch' ? 2 : rotation.subject }, expires_in: 3600 });
+			});
+			return;
+		}
 		if (url.pathname === '/panel/api/v1/auth/refresh') {
 			rotation.count++;
 			let body = '';
 			req.on('data', chunk => { body += chunk; });
 			req.on('end', () => {
-				if (fault !== 'expired' || JSON.parse(body).refresh_token !== rotation.refresh) return res.writeHead(401).end();
+				if (fault === 'refreshExpired') return res.writeHead(401).end(JSON.stringify({ code: 401, reason: 'REFRESH_TOKEN_EXPIRED' }));
+				if (req.method !== 'POST' || req.headers.authorization || Object.keys(JSON.parse(body)).length !== 1 ||
+					fault !== 'expired' || JSON.parse(body).refresh_token !== rotation.refresh) return res.writeHead(401).end();
 				state.fault = rotation.after;
 				rotation.refresh = randomUUID();
 				const index = rotation.subject - 1;
@@ -113,6 +142,6 @@ export async function sub2ApiFixture() {
 	await once(server, 'listening');
 	const address = server.address();
 	if (!address || typeof address === 'string') throw new Error('No loopback listener');
-	return { base: 'http://127.0.0.1:' + address.port + '/panel', tokens, discarded, state, calls, rotation,
+	return { base: 'http://127.0.0.1:' + address.port + '/panel', tokens, discarded, state, calls, rotation, login,
 		close() { server.closeAllConnections(); server.close(); } };
 }

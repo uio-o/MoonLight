@@ -21,7 +21,7 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	const secondGatewayGroup = site + '-m5-a20-group';
 	const actor = 'admin_key:' + site;
 	const url = '/admin/moonlight/sites/' + site;
-	const { base, tokens, discarded, state, calls, modelCalls, waiting, close } = await newApiFixture();
+	const { base, tokens, legacyToken, discarded, state, calls, modelCalls, waiting, close } = await newApiFixture();
 	t.after(async () => {
 		close();
 		try {
@@ -57,7 +57,7 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		const res = await request(endpoint, 'GET', undefined, routes ? ['providers.read', 'routes.read'] : ['providers.read']);
 		assert.equal(res.status, 200);
 		const text = await res.text();
-		for (const token of [...tokens, discarded]) assert.ok(!text.includes(token));
+		for (const token of [...tokens, legacyToken, discarded]) assert.ok(!text.includes(token));
 		return JSON.parse(text).data as Awaited<ReturnType<typeof readDiscovery>> & Record<string, unknown>;
 	}
 	async function sync(status = 200, endpoint = path, fields = {}) {
@@ -74,7 +74,7 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		const response = await request(path, 'POST', { ...verify, ...fields });
 		assert.equal(response.status, status);
 		const text = await response.text();
-		for (const secret of [...tokens, discarded]) assert.ok(!text.includes(secret));
+		for (const secret of [...tokens, legacyToken, discarded]) assert.ok(!text.includes(secret));
 		assert.deepEqual(JSON.parse(text).data, expected);
 	}
 	await checkIdentity({}, { subject: '1', username: 'member-1' });
@@ -87,6 +87,8 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	state.fault = 'requireId';
 	await checkIdentity({}, { failure: { code: 'forbidden', scope: 'self' } }, 422);
 	await checkIdentity({ user_id: '1' }, { subject: '1', username: 'member-1' });
+	assert.equal((await request(path, 'POST', { ...verify, management_token: legacyToken })).status, 400);
+	await checkIdentity({ management_token: legacyToken, user_id: '1' }, { subject: '1', username: 'member-1' });
 	state.fault = 'reflect';
 	await checkIdentity({}, { subject: '1', username: null });
 	state.fault = 'disabled';
@@ -328,5 +330,12 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		'GET /panel/api/token/?p=1&page_size=100', 'GET /panel/api/token/?p=2&page_size=100',
 	].sort());
 	const logs = await sql`SELECT * FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
-	for (const secret of [...tokens, discarded]) assert.ok(!JSON.stringify(logs).includes(secret));
+	for (const secret of [...tokens, legacyToken, discarded]) assert.ok(!JSON.stringify(logs).includes(secret));
+	const legacy = await create(url + '/accounts', { name: 'Legacy', account_kind: 'new_api' });
+	const legacyPath = url + '/accounts/' + legacy + '/discovery';
+	const bound = await sync(200, legacyPath, { base_url: base, management_token: legacyToken, user_id: '1' });
+	assert.equal(bound.subject, '1');
+	assert.equal(bound.items.length, 2);
+	assert.ok(bound.items.every(item => item.metadata.modelState === 'unsupported'));
+	assert.equal((await sync(200, legacyPath)).subject, '1');
 });

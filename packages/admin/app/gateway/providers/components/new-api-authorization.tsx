@@ -4,49 +4,19 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
-import { isNewApiPat, normalizeManagementUrl } from '@/lib/discovery-input';
+import { isLegacyNewApiToken, isNewApiPat, isUpstreamUserId, normalizeManagementUrl } from '@/lib/discovery-input';
 import { supplierMutationError } from './supplier-mutation-error';
-
-type State = {
-	version: string;
-	configured: boolean;
-	base_url: string | null;
-	management_base: string | null;
-	site_base: string | null;
-	subject: string | null;
-	running: boolean;
-	failure: { code: string; scope: string } | null;
-};
+import { ManagementAddress, type AuthorizationState } from './management-address';
 
 type Verified = { subject: string; username: string | null };
 const button = 'min-h-11 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
 const input = 'mt-1 block min-h-11 w-full min-w-0 rounded-md border bg-white px-3 py-2 text-sm';
 
-export function useSiteVersion(url: string, address: string) {
-	const [preview, setPreview] = useState<{ url: string; address: string; version: string | null }>();
-	useEffect(() => {
-		if (!address) return;
-		const controller = new AbortController();
-		const timer = setTimeout(async () => {
-			try {
-				const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-					signal: controller.signal, body: JSON.stringify({ preview: true, base_url: address }) });
-				const result = await readApiJson<{ version: string | null }>(response);
-				if (!controller.signal.aborted) setPreview({ url, address, version: result.data?.version ?? null });
-			} catch {
-				if (!controller.signal.aborted) setPreview({ url, address, version: null });
-			}
-		}, 400);
-		return () => { clearTimeout(timer); controller.abort(); };
-	}, [address, url]);
-	return preview?.url === url && preview.address === address ? preview.version : null;
-}
-
 export function NewApiAuthorization({ url, accountName, inherited, state, onKeyMode, reload, sync }: {
 	url: string;
 	accountName: string;
 	inherited: string;
-	state: State;
+	state: AuthorizationState;
 	onKeyMode: () => void;
 	reload: () => Promise<unknown>;
 	sync: (fields: Record<string, unknown>) => Promise<unknown>;
@@ -62,16 +32,16 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 	const [verificationResult, setVerified] = useState<Verified & { accountVersion: string }>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
-	const [advanced, setAdvanced] = useState(false);
 	const verification = useRef<AbortController | null>(null);
 	const credential = useRef<HTMLInputElement>(null);
 	useEffect(() => () => verification.current?.abort(), []);
-	const base = normalizeManagementUrl(address);
-	const version = useSiteVersion(url, open ? base : '');
+	const base = normalizeManagementUrl(address.trim());
 	const replaceBase = Boolean(state.base_url && state.base_url !== base);
 	const path = (suffix: string) => base + suffix;
-	const patValid = isNewApiPat(token.trim());
-	const idValid = !userId.trim() || (/^[1-9]\d{0,15}$/.test(userId.trim()) && Number.isSafeInteger(Number(userId)));
+	const legacy = isLegacyNewApiToken(token.trim());
+	const patValid = legacy || isNewApiPat(token.trim());
+	const idValid = (!legacy && !userId.trim()) || isUpstreamUserId(userId.trim());
+	const blocked = busy || state.running || !base || !patValid || !idValid;
 	const verified = verificationResult?.accountVersion === state.version ? verificationResult : undefined;
 	const identityLabel = verified ? `${verified.username ?? t('unnamed')} · #${verified.subject}` : '';
 
@@ -88,7 +58,7 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 	}
 
 	async function verify() {
-		if (busy || !patValid || !idValid || !base) return;
+		if (blocked) return;
 		const controller = new AbortController();
 		verification.current = controller;
 		setBusy(true);
@@ -120,7 +90,7 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 	}
 
 	function confirmAndSync() {
-		if (!verified || busy || !patValid || !base) return;
+		if (!verified || blocked) return;
 		const userIdForSync = verified.subject;
 		setVerified(undefined);
 		setToken('');
@@ -150,40 +120,38 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 		<summary className="cursor-pointer font-medium">{t('optional')} · {state.subject ? `#${state.subject}` : supplier('keyMode')}</summary>
 		<p className="text-slate-600">{t('manualOnly')}</p>
 		<button type="button" className={button} onClick={keyMode}>{t('continueKey')}</button>
-		{error && <p role="alert" className="text-red-700">{error}</p>}
 		<div className="grid min-w-0 gap-3 sm:grid-cols-2">
 			<div className="min-w-0 space-y-2">
 				<h5 className="font-medium">{t('steps')}</h5>
-				{base ? <><a className="block break-all underline underline-offset-2" href={path('/sign-in')} target="_blank" rel="noopener noreferrer">{t('loginSite', { site: base })}</a>
+				{base && <><a className="block break-all underline underline-offset-2" href={path('/sign-in')} target="_blank" rel="noopener noreferrer">{t('loginSite', { site: base })}</a>
 					<a className="block underline underline-offset-2" href={path('/profile')} target="_blank" rel="noopener noreferrer">{t('profileSite')}</a>
-					<a className="block underline underline-offset-2" href={path('/security')} target="_blank" rel="noopener noreferrer">{t('securitySite')}</a></> : <p>{t('addressRequired')}</p>}
-				<p className="text-slate-600">{t('scopeGuide')}</p>
+					<a className="block underline underline-offset-2" href={path('/security')} target="_blank" rel="noopener noreferrer">{t('securitySite')}</a></>}
+				{!legacy && <p className="text-slate-600">{t('scopeGuide')}</p>}
 				<p className="text-slate-600">{t('hint')}</p>
 			</div>
 			<div className="min-w-0 space-y-3">
+				<ManagementAddress url={url} open={open} state={state} inherited={inherited} address={address}
+					onChange={value => { setAddress(value); clear(); }} />
 				<label className="block">{t('token')}
-					<input ref={credential} type="password" autoComplete="new-password" className={input} value={token} aria-invalid={Boolean(token) && !patValid}
+					<input ref={credential} type="password" autoComplete="new-password" className={input} value={token} aria-required="true" aria-invalid={!patValid}
 						onChange={event => { setToken(event.target.value); invalidate(); }} />
 				</label>
-				{base && <p className="break-all text-xs text-slate-600">{t(replaceBase || (state.management_base && state.management_base !== inherited) ? 'overrideBase' : 'defaultBase')} · {base}</p>}
-				<button type="button" className={button} onClick={() => setAdvanced(!advanced)} aria-expanded={advanced || !base}>{supplier('advanced')}</button>
-				{(advanced || !base) && <div className="space-y-2">
-					<label className="block">{t('address')}
-						<input type="url" className={input} value={address} onChange={event => { setAddress(event.target.value); clear(); }} />
-					</label>
-					{(state.site_base || inherited) && address !== (state.site_base || inherited) && <button type="button" className={button} onClick={() => { setAddress(state.site_base || inherited); clear(); }}>{t('defaultBase')}</button>}
-					<label className="block">{t('userId')}
-					<input inputMode="numeric" pattern="[1-9][0-9]{0,15}" className={input} value={userId} aria-invalid={Boolean(userId) && !idValid}
-						placeholder={t('userIdOptional')} onChange={event => { setUserId(event.target.value); invalidate(); }} />
-					</label>
-				</div>}
+				{!patValid && <p aria-live="polite" className="text-amber-800">{t(token.trim() ? 'invalidPat' : 'patRequired')}</p>}
+				<label className="block">{t('userId')}
+					<input inputMode="numeric" className={input} value={userId} aria-invalid={!idValid} aria-required={legacy}
+						onChange={event => { setUserId(event.target.value); invalidate(); }} />
+				</label>
+				<p aria-live="polite" className={idValid ? 'text-slate-600' : 'text-amber-800'}>
+					{t(!idValid ? 'idRequired' : legacy ? 'legacyId' : 'userIdOptional')}
+				</p>
 				<div className="flex flex-wrap gap-2">
 					<button type="button" className="admin-primary min-h-11 rounded-md px-3 py-2 text-sm text-white disabled:opacity-50"
-						disabled={busy || state.running || !patValid || !idValid || !base} onClick={() => void verify()}>{busy ? common('loading') : t('verify')}</button>
-					{verified && <button type="button" className="admin-primary min-h-11 rounded-md px-3 py-2 text-sm text-white" onClick={confirmAndSync}>{t('confirmSync')}</button>}
+						disabled={blocked} onClick={() => void verify()}>{busy ? common('loading') : t('verify')}</button>
+					{verified && <button disabled={blocked} type="button" className="admin-primary min-h-11 rounded-md px-3 py-2 text-sm text-white" onClick={confirmAndSync}>{t('confirmSync')}</button>}
 				</div>
+				{error && <p role="alert" className="text-red-700">{error}</p>}
 				{verified && <p role="status">{t('confirmIdentity', { identity: identityLabel, account: accountName })}</p>}
-				<p className="text-xs text-slate-600">{version ?? common('unknown')} · {t('patOnly')} · {t('protected')}</p>
+				<p className="text-xs text-slate-600">{t('patOnly')} · {t('protected')}</p>
 			</div>
 		</div>
 	</details>

@@ -1,9 +1,9 @@
-import { isNewApiPat } from '@/lib/discovery-input';
+import { isLegacyNewApiToken, isNewApiPat, isUpstreamUserId } from '@/lib/discovery-input';
 import { sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
 import { discoveryClient, DiscoveryError, managementUrl, record, type DiscoverySnapshot } from './discovery-client';
 import { openCredentials, sealCredentials } from './discovery-credentials';
 import { discoverNewApi, verifyNewApi } from './new-api-discovery';
-import { discoverSub2Api, refreshSub2Api } from './sub2api-discovery';
+import { discoverSub2Api, isSub2Token, loginSub2Api, refreshSub2Api } from './sub2api-discovery';
 import { badRequest, conflict, notFound } from './errors';
 
 type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
@@ -86,17 +86,21 @@ export async function previewDiscovery(client: PgClient, target: Target, data: u
 
 function optionalUserId(value: unknown) {
 	if (value === undefined) return null;
-	if (typeof value !== 'string' || !/^[1-9]\d{0,15}$/.test(value) || !Number.isSafeInteger(Number(value))) {
-		throw badRequest('Invalid user ID');
-	}
+	if (!isUpstreamUserId(value)) throw badRequest('Invalid user ID');
 	return value;
+}
+
+function validateNewApiToken(token: unknown, userId: string | null): asserts token is string {
+	if (isNewApiPat(token)) return;
+	if (!isLegacyNewApiToken(token)) throw badRequest('Invalid personal access token');
+	if (!userId) throw badRequest('Upstream user ID required');
 }
 
 export async function verifyDiscovery(client: PgClient, target: Target, data: unknown) {
 	const { body } = parse(data, ['verify', 'base_url', 'management_token', 'user_id', 'version', 'replace_base']);
 	const base = managementUrl(body.base_url);
 	const userId = optionalUserId(body.user_id);
-	if (!isNewApiPat(body.management_token)) throw badRequest('Invalid personal access token');
+	validateNewApiToken(body.management_token, userId);
 	const [account] = await client.raw`SELECT a.xmin::text AS version, d.subject, COALESCE(d.management_base, s.base_url) AS base_url
 		FROM octafuse_gateway.moonlight_supplier_accounts a
 		LEFT JOIN octafuse_gateway.moonlight_discovery_accounts d ON d.account_id = a.id
@@ -132,21 +136,42 @@ function checkSubscriptions(previous: Plan[] | null | undefined, next: unknown) 
 	}
 }
 
+function parseLogin(body: Record<string, unknown>) {
+	const { email, password, challenge, totp_code } = body;
+	if (email === undefined && password === undefined && challenge === undefined && totp_code === undefined) return null;
+	if (body.management_token !== undefined || body.refresh_token !== undefined) throw badRequest('Mixed authorization modes');
+	if (challenge !== undefined || totp_code !== undefined) {
+		if (email !== undefined || password !== undefined || typeof challenge !== 'string' || challenge.length > 16384 ||
+			!challenge.startsWith('moonlight:v1:') || typeof totp_code !== 'string' || !/^\d{6}$/.test(totp_code)) throw badRequest('Invalid challenge');
+		return { challenge, totp_code };
+	}
+	if (typeof email !== 'string' || email.length > 320 || !/^[^\s@]+@[^\s@]+$/.test(email) ||
+		typeof password !== 'string' || !password || password.length > 4096) throw badRequest('Invalid login');
+	return { email, password };
+}
+
 export async function syncDiscovery(client: PgClient, target: Target, data: unknown) {
 	const { site, account } = target;
-	const { body, id } = parse(data, ['base_url', 'management_token', 'version', 'user_id', 'compat_user_id', 'refresh_token', 'replace_base']);
+	const { body, id } = parse(data, ['base_url', 'management_token', 'version', 'user_id', 'compat_user_id', 'refresh_token', 'replace_base',
+		'email', 'password', 'challenge', 'totp_code']);
+	const login = parseLogin(body);
 	const address = body.base_url === undefined ? null : managementUrl(body.base_url);
 	const secret = body.management_token;
 	const refresh = body.refresh_token;
 	const userId = optionalUserId(body.user_id);
 	const compatibilityUserId = optionalUserId(body.compat_user_id);
-	if (refresh !== undefined && (!secret || typeof refresh !== 'string' || !/^[!-~]{8,8192}$/.test(refresh))) throw badRequest('Invalid refresh token');
-	if (secret !== undefined && (typeof secret !== 'string' || !/^[!-~]{8,8192}$/.test(secret))) throw badRequest('Invalid management token');
+	if (refresh !== undefined && !isSub2Token(refresh)) throw badRequest('Invalid refresh token');
+	if (secret !== undefined && !isSub2Token(secret)) throw badRequest('Invalid management token');
 	if (typeof body.version !== 'string') throw badRequest('Missing account version');
-	const hash = await sha256Hex(stableStringify({ target, body, action: 'discovery.sync' }));
+	const replacing = Boolean(login || secret || refresh);
+	const exchange = secret ? undefined : refresh;
+	// Never persist a password, OTP or challenge, even as a request digest.
+	const receiptBody = login ? { base: address, version: body.version, mode: login.challenge ? '2fa' : 'login', replace: body.replace_base } : body;
+	const hash = await sha256Hex(stableStringify({ target, body: receiptBody, action: 'discovery.sync' }));
 	const claim = await client.raw.begin(async sql => {
 		const row = await lock(sql, target);
 		const replay = await receipt(sql, id, hash);
+		if (login && replay !== undefined) throw conflict('Start a new login');
 		if (replay) return { replay };
 		if (row.version !== body.version) throw conflict('Reload the account', 'SUPPLIER_VERSION_CONFLICT');
 		if (!['new_api', 'sub2api'].includes(row.account_kind)) throw badRequest('Unsupported account type');
@@ -155,20 +180,20 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 			FROM octafuse_gateway.moonlight_discovery_accounts WHERE account_id = ${account}`;
 		if (saved?.running && saved.fresh) throw conflict('Sync in progress');
 		const [pinned] = await sql`SELECT base_url FROM octafuse_gateway.moonlight_discovery_sites WHERE provider_id = ${site}`;
-		if (row.status === 'disabled' || (refresh && row.account_kind !== 'sub2api') || (userId && row.account_kind !== 'new_api')) {
+		if (row.status === 'disabled' || ((login || refresh) && row.account_kind !== 'sub2api') || (userId && row.account_kind !== 'new_api')) {
 			throw badRequest('Unsupported account configuration');
 		}
 		if (userId && saved?.subject && userId !== saved.subject) throw conflict('Account identity changed');
 		if (compatibilityUserId && row.account_kind !== 'new_api') throw badRequest('Unsupported account configuration');
 		if (compatibilityUserId && (saved?.subject ?? userId) && compatibilityUserId !== (saved?.subject ?? userId)) throw conflict('Account identity changed');
-		if (row.account_kind === 'new_api' && secret && !isNewApiPat(secret)) throw badRequest('Invalid personal access token');
-		if (secret && !address) throw badRequest('Confirm management URL');
+		if (row.account_kind === 'new_api' && secret) validateNewApiToken(secret, compatibilityUserId ?? userId);
+		if (replacing && !address) throw badRequest('Confirm management URL');
 		const previous = saved?.management_base ?? pinned?.base_url;
-		if (previous && address && address !== previous && !(secret && body.replace_base === true)) throw conflict('Management URL changed');
+		if (previous && address && address !== previous && !(replacing && body.replace_base === true)) throw conflict('Management URL changed');
 		const base = managementUrl(address ?? previous);
-		const pending = !secret && Boolean(saved?.pending_rotation);
-		const token: string = secret ?? saved?.pending_rotation ?? saved?.management_token;
-		if (!token) throw badRequest('Management token required');
+		const pending = !replacing && Boolean(saved?.pending_rotation);
+		const token: string = replacing ? secret ?? '' : saved?.pending_rotation ?? saved?.management_token;
+		if (!token && !login && !exchange) throw badRequest('Management token required');
 		if (replay === undefined) await audit(sql, target, id, hash, 'discovery.sync', null);
 		else if (saved?.attempt_id !== id) throw conflict('Sync superseded');
 		const [lease] = await sql`INSERT INTO octafuse_gateway.moonlight_discovery_accounts (account_id, attempt_id) VALUES (${account}, ${id})
@@ -180,7 +205,11 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 	if ('replay' in claim) return claim.replay;
 
 	const sensitive = [claim.token, claim.refresh];
-	let sealed = claim.token;
+	let expectedSubject = claim.subject;
+	let resumingOverride = false;
+	if (login?.password) sensitive.push(login.password);
+	if (login?.totp_code) sensitive.push(login.totp_code);
+	let sealed = replacing ? undefined : claim.token;
 	async function finish(snapshot: DiscoverySnapshot | null, failure: DiscoveryError | null) {
 		return client.raw.begin(async sql => {
 			const row = await lock(sql, target);
@@ -193,7 +222,7 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 				await sql`INSERT INTO octafuse_gateway.moonlight_discovery_sites (provider_id, base_url)
 					VALUES (${site}, ${claim.base!}) ON CONFLICT DO NOTHING`;
 				const [pinned] = await sql`SELECT base_url FROM octafuse_gateway.moonlight_discovery_sites WHERE provider_id = ${site}`;
-				if (pinned.base_url !== claim.base && !body.replace_base && !claim.subject) throw new DiscoveryError('site', 'drift');
+				if (pinned.base_url !== claim.base && !body.replace_base && !claim.subject && !resumingOverride) throw new DiscoveryError('site', 'drift');
 				if (snapshot.summary.channels === false && current.summary?.channels === true) {
 					throw new DiscoveryError('channels', 'unsupported');
 				}
@@ -203,15 +232,16 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 					management_base = ${claim.base!}, management_token = ${sealed!}, pending_rotation = NULL, renewable = ${Boolean(claim.refresh)},
 					summary = ${JSON.stringify(snapshot.summary)}::text::jsonb, snapshot_id = ${id}
 					WHERE account_id = ${account}`;
-			} else if (claim.pending && (failure?.code === 'identity' || failure?.code === 'revoked')) {
+			} else if (claim.pending && (failure?.code === 'identity' || failure?.code === 'revoked' || failure?.code === 'inactive')) {
 				await sql`UPDATE octafuse_gateway.moonlight_discovery_accounts SET pending_rotation = NULL WHERE account_id = ${account}`;
 			}
-			const reauthorize = failure?.code === 'revoked' || (claim.pending && failure?.code === 'identity');
+			const reauthorize = failure?.code === 'revoked' || (claim.pending && !exchange && failure?.code === 'identity');
+			const awaitingSecondFactor = !snapshot && !failure;
 			const problem = failure && { code: reauthorize ? 'access' : failure.code,
 				scope: sensitive.some(value => value && failure.scope.includes(value)) ? 'inventory' : failure.scope };
 			await sql`UPDATE octafuse_gateway.moonlight_discovery_accounts SET running = FALSE,
-				failure = ${problem && JSON.stringify(problem)}::text::jsonb WHERE account_id = ${account}`;
-			const [updated] = await sql`UPDATE octafuse_gateway.moonlight_supplier_accounts SET
+				failure = CASE WHEN ${awaitingSecondFactor} THEN failure ELSE ${problem && JSON.stringify(problem)}::text::jsonb END WHERE account_id = ${account}`;
+			const [updated] = awaitingSecondFactor ? [row] : await sql`UPDATE octafuse_gateway.moonlight_supplier_accounts SET
 				last_discovery_status = ${snapshot ? 'success' : 'failed'},
 				last_discovered_at = CASE WHEN ${Boolean(snapshot)} THEN NOW() ELSE last_discovered_at END
 				WHERE id = ${account} RETURNING xmin::text AS version`;
@@ -222,24 +252,42 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 		});
 	}
 	try {
-		let legacyUserId = compatibilityUserId ?? undefined;
-		if (!secret) {
+		let legacyUserId = compatibilityUserId ?? (isLegacyNewApiToken(secret) ? userId : null) ?? undefined;
+		if (login) {
+			const binding = JSON.stringify(['sub2api-2fa', site, account, target.actor, claim.base, body.version]);
+			let result;
+			if (login.challenge !== undefined) {
+				const challenge = await openCredentials(account, binding, login.challenge).catch(() => null);
+				if (!challenge?.expiresAt || challenge.expiresAt <= Date.now()) throw new DiscoveryError('login2fa', 'invalidCode');
+				sensitive.push(challenge.token);
+				result = await loginSub2Api(claim.base, { temp_token: challenge.token, totp_code: login.totp_code });
+			} else {
+				result = await loginSub2Api(claim.base, { email: login.email, password: login.password });
+			}
+			if (result.challenge !== undefined) {
+				const challenge = await sealCredentials(account, binding, result.challenge, null, { expiresAt: Date.now() + 300000 });
+				const completed = await finish(null, null);
+				return { ...completed, challenge };
+			}
+			if ([result.token, result.refresh].some(value => value && sensitive.includes(value))) throw new DiscoveryError('login');
+			if (claim.subject && result.subject !== claim.subject) throw new DiscoveryError('login', 'identity');
+			expectedSubject = result.subject;
+			claim.token = result.token;
+			claim.refresh = result.refresh ?? null;
+			sensitive.push(claim.token, claim.refresh);
+		} else if (!replacing) {
 			const credentials = await openCredentials(account, claim.base, claim.token);
-			if (claim.pending && credentials.candidateBase) claim.base = managementUrl(credentials.candidateBase);
+			if (claim.pending && credentials.candidateBase) {
+				claim.base = managementUrl(credentials.candidateBase);
+				resumingOverride = true;
+			}
 			claim.token = credentials.token;
 			claim.refresh = credentials.refresh;
 			legacyUserId ??= credentials.compatibilityUserId;
 			sensitive.push(claim.token, claim.refresh);
 		}
-		const discover = claim.kind === 'sub2api' ? discoverSub2Api : discoverNewApi;
-		let snapshot: DiscoverySnapshot;
-		try {
-			snapshot = claim.kind === 'new_api' ? await discoverNewApi(claim.base, claim.token, claim.subject, legacyUserId) : await discover(claim.base, claim.token, claim.subject);
-		} catch (error) {
-			if (!(error instanceof DiscoveryError) || error.code !== 'access' || !claim.refresh || claim.kind !== 'sub2api') throw error;
-			// Never exchange a token whose owner has not been verified.
-			if (claim.pending || !claim.subject) throw error;
-			const rotated = await refreshSub2Api(claim.base, claim.refresh);
+		const rotate = async (refreshToken: string) => {
+			const rotated = await refreshSub2Api(claim.base, refreshToken);
 			sensitive.push(rotated.token, rotated.refresh);
 			claim.token = rotated.token;
 			claim.refresh = rotated.refresh;
@@ -247,20 +295,30 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 			sealed = await sealCredentials(account, claim.activeBase, rotated.token, rotated.refresh,
 				{ candidateBase: claim.base === claim.activeBase ? undefined : claim.base });
 			const [lease] = await client.raw`UPDATE octafuse_gateway.moonlight_discovery_accounts SET
-				pending_rotation = ${sealed}, attempted_at = clock_timestamp()
-				WHERE account_id = ${account} AND subject = ${claim.subject} AND attempt_id = ${id}
+				pending_rotation = ${sealed}, management_base = COALESCE(management_base, ${claim.activeBase}), attempted_at = clock_timestamp()
+				WHERE account_id = ${account} AND subject IS NOT DISTINCT FROM ${claim.subject} AND attempt_id = ${id}
 				AND running AND xmin::text = ${claim.generation}
 				RETURNING xmin::text AS generation`;
 			if (!lease) throw conflict('Sync superseded');
 			claim.generation = lease.generation;
 			claim.pending = true;
-			snapshot = await discover(claim.base, claim.token, claim.subject);
+		};
+		if (exchange) await rotate(exchange);
+		let snapshot: DiscoverySnapshot;
+		try {
+			snapshot = claim.kind === 'new_api' ? await discoverNewApi(claim.base, claim.token, expectedSubject, legacyUserId)
+				: await discoverSub2Api(claim.base, claim.token, expectedSubject);
+		} catch (error) {
+			if (!(error instanceof DiscoveryError) || error.code !== 'access' || !claim.refresh || claim.kind !== 'sub2api') throw error;
+			if (claim.pending || login || !claim.subject) throw error;
+			await rotate(claim.refresh);
+			snapshot = await discoverSub2Api(claim.base, claim.token, expectedSubject);
 		}
-		if (sealed === claim.token || claim.base !== claim.activeBase) {
+		if (!sealed || sealed === claim.token || claim.base !== claim.activeBase) {
 			sealed = await sealCredentials(account, claim.base, claim.token, claim.refresh, { compatibilityUserId: legacyUserId });
 		}
 		const serialized = JSON.stringify(snapshot);
-		if (sensitive.some(value => value && serialized.includes(value))) throw new DiscoveryError('inventory');
+		if (sensitive.some(value => value && serialized.includes(value.length < 8 ? JSON.stringify(value) : JSON.stringify(value).slice(1, -1)))) throw new DiscoveryError('inventory');
 		return await finish(snapshot, null);
 	} catch (error) {
 		// Even a failed SQL statement rolls back the whole snapshot before recording the attempt.

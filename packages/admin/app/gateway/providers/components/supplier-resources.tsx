@@ -518,6 +518,8 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 					</div>}
 				</div>}
 			</div>
+			{account && account.account_kind !== 'custom' && (account.status === 'disabled' || !canWrite || draft) &&
+				<p className="text-xs text-amber-800">{account.status === 'disabled' ? discoveryText('disabledHelp') : draft ? discoveryText('finishEdit') : t('accessDenied')}</p>}
 			<fieldset disabled={account?.status === 'disabled'} className="min-w-0 space-y-4">
 			{!showResourceFirst && discovery}
 			<div ref={resourcesPanel} tabIndex={-1} className="min-w-0 space-y-4 outline-none">

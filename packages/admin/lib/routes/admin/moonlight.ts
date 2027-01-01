@@ -112,6 +112,7 @@ async function discoveryRequest(c: Context<AdminEnv>) {
 			return 'failure' in data ? c.json({ success: false, data }, 422) : c.json({ success: true, data });
 		}
 		if (body?.preview === true) return c.json({ success: true, data: await previewDiscovery(client, target, body) });
+		c.header('Cache-Control', 'no-store');
 		const data = await syncDiscovery(client, target, body);
 		return c.json({ success: !data.failure, data }, data.failure ? 422 : 200);
 	} catch (error) {
