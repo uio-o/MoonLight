@@ -4,6 +4,28 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## 供应商模型发现与映射（2027-01-01）
+
+候选分支 `kettu/moonlight-provider-config`，接续 `3c2dbecf`，基线为 PR #20 的 `65bc54838106`。通过主仓 `git worktree list --porcelain` 中的分支记录定位同一候选。回退可撤销本节对应的本地提交并重新构建 Admin。本节沿用迁移 0055，保留旧资源、授权、映射和路由引用。
+
+在供应商编辑的「模型映射」（Model mappings）选择一把已保存且启用的调用 Key，再选择模型列表端点并点击「获取上游模型」（Fetch upstream models）。每次只读取所选协议和资源，使用对应已保存调用端点。旧资源仍走 `credential_ref` 及原凭据回退。模型候选显示协议和具体列表来源。同名候选分别显示，确认后才保存到选中资源。已有上游分组只提供候选，映射可直接填写「上游模型名称」（Upstream model name）。
+
+- OpenAI 兼容端点用 `{base}/models` 和 Bearer。Anthropic 用 `{base}/v1/models`、`x-api-key`、`anthropic-version` 和 `after_id` 分页。Gemini Developer API 用 `…/v1beta/models` 形式的集合地址、端点配置的 query key 或 Bearer 和 `pageToken` 分页。参考 [OpenAI Models](https://developers.openai.com/api/reference/resources/models/methods/list)、[Anthropic Models](https://platform.claude.com/docs/en/api/models/list) 和 [Gemini Models](https://ai.google.dev/api/models)。
+- 仅单项操作覆盖、Gemini Vertex 发布商目录与服务账号 JSON、DashScope、MiniMax、火山方舟以及 ElevenLabs 的模型或音色目录均暂不自动读取。兼容站返回分页扩展或未实现模型接口时，在映射表单手动录入已核实的名称并选择现有支持的协议。清单不证明各调用操作可用。
+- 同来源分页去重，瞬时网络故障重试一次。未读完、失权或超时保留上次成功目录和时间。完整成功后显示新增、移除或无变化。更换 Key、端点配置或资源账号来源后重新读取。在途变更用版本和来源检查保护，发现写入与映射写入独立。
+- Node.js 24.24.0、隔离 PostgreSQL 16 应用 55 项迁移。定向账号授权、供应商、模型发现与端点用例 170 项通过。Admin 全量首轮 4 项分组路由失败，随后原隔离库与新空库全量均为 1,178 通过、零失败、零跳过。管理端类型检查、standalone 构建、定向 ESLint、两份浏览器脚本语法和差异检查通过。使用只读官网目录 `07a52b555dab` 后文档测试 4 项通过。
+- 复跑沿用下节的 Node、回环库及 standalone 准备步骤。设置 `MOONLIGHT_TEST_DATABASE_URL`、`NODE_PATH` 和 `CHROMIUM_PATH` 后执行 `node --import tsx packages/admin/scripts/verify-supplier-models.mjs`，再执行 `node --import tsx packages/admin/scripts/verify-account-access.mjs`。两个脚本顺序运行，均使用端口 18486 和回环上游。Kettu 浏览器在本 Bot 会话不可用。用 Playwright Chromium 在中文 1280/390 验证空账号首次添加 Key、同站三协议、两 Key 权限和同名来源、失败保留与重试、差异、候选和手动映射实际保存、刷新、旧默认 Key 和旧资源、映射 ID 及路由引用。账号授权脚本英日 1366、韩中 390、中文附加 320/1280 均通过。真实上游、目录模板界面的导入与桌面 Kettu 独立验收待后续复核。脱敏日志在候选 `node_modules/.cache/provider-repro/models-*.log`。
+
+## 供应商按调用 Key 获取模型与映射（2027-01-01）
+
+接续候选分支 `kettu/moonlight-provider-config` 的 `3c2dbecf`，基线为 PR #20 合并 `65bc54838106`。模型映射（Model mapping）选择资源和已保存模型列表端点后，点击获取上游模型（Fetch upstream models）。OpenAI 读取调用基址下的 `/models`，使用 Bearer。Anthropic 读取 `/v1/models`，使用 `x-api-key` 和版本头。Gemini Developer API 读取保存的 `/v1beta/models` 等模型列表地址，沿用端点的查询 Key 或 Bearer 配置。旧资源仍通过 `credential_ref` 找端点。参考 [OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list)、[Anthropic](https://platform.claude.com/docs/en/api/models/list)、[Gemini](https://ai.google.dev/api/models)。
+
+Anthropic 按 `after_id` 翻页，Gemini 按 `pageToken` 翻页。单次读取按协议去重，检测重复游标和不完整页，瞬时错误重试一次。失败保留该 Key 和端点来源上次成功清单及时间，成功后显示新增和移除。OpenAI 兼容接口私有分页扩展、仅逐操作覆盖、Vertex publisher 路径、Gemini 服务账号 JSON、DashScope、MiniMax、Volcengine、ElevenLabs 可在界面看到自动发现限制。兼容上游返回接口不可用时，映射表可直接手填模型名称并确认。分组资料和 Key 实测目录的来源各自可见。同名候选仍需确认。模型发现仅更新本地快照和审计，已有映射、分组与路由引用按原 ID 保存。
+
+复跑使用 Node.js 24.24.0，空的回环 PostgreSQL 16 应用 55 项迁移。按下文「供应商账号授权整改」的 standalone 启动准备和 Chromium 环境执行 `node --import tsx packages/admin/scripts/verify-supplier-models.mjs`，再执行 `node --import tsx packages/admin/scripts/verify-account-access.mjs`。两脚本均使用 18486，依次运行。中文 1280 与 390 验证两把无分组 Key、一站三协议、同名模型三来源、权限拒绝后保留快照、重试、差异、手填与确认、刷新后旧凭据、资源 ID、映射 ID 和路由引用。账号脚本回归英日中韩、New API 验证同步和 Sub2API 登录、二次验证与轮换。Kettu 内置浏览器在 Bot 会话不可用，桌面独立验收仍待执行。上游均使用合成回环夹具。
+
+定向测试 170 项通过。Admin 全量首轮有 4 项分组路由失败，串行复跑与另一空库复跑均为 1178 项通过，零跳过。管理端类型、standalone 构建、定向 ESLint 和差异检查通过。文档测试使用只读官网目录 `07a52b555dab`，4 项通过。脱敏日志保留在 `node_modules/.cache/provider-repro/`。本轮无新增迁移，回退可在同一候选撤销本环节提交并重建 Admin。
+
 ## 供应商多端点与唯一 Key 入口（2027-01-01）
 
 候选分支 `kettu/moonlight-provider-config`，接续账号授权提交。基本信息不再读取或提交旧站点默认密钥，保存端点时省略未改密钥字段。端点配置改为多协议勾选并逐协议展开，支持 OpenAI Chat/Responses、Anthropic Messages、Gemini 原生以及自定义基址和单项覆盖。编辑时显示已保存调用端点与管理地址分离的来源提示。

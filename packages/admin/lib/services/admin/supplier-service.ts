@@ -1,6 +1,6 @@
 import { fingerprintProviderApiKey, isPendingProviderImportApiKey, sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
 import { badRequest, conflict, notFound } from './errors';
-import { keySourceId } from './key-discovery';
+import { keySourceId, resourceDiscoveryEndpoints } from './key-discovery';
 
 type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
 type Collection = 'accounts' | 'groups' | 'resources';
@@ -34,6 +34,7 @@ export async function readSupplier(client: PgClient, site: string) {
 			WHERE a.provider_id = ${site} ORDER BY g.discovered_at, g.id`;
 		const rows = await sql`SELECT r.id, r.name, r.status, r.supplier_account_id, r.upstream_group_id,
 			p.id AS endpoint_provider_id, p.name AS endpoint_name, p.status AS endpoint_status,
+			p.xmin::text AS endpoint_version, p.endpoints AS discovery_endpoints,
 			r.resource_kind, r.cost_multiplier, r.xmin::text AS version,
 			CASE WHEN r.key_discovery->>'sourceId' = ${keySourceId(sql)} THEN r.key_discovery - 'sourceId' END AS key_discovery,
 			COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END) AS secret,
@@ -45,12 +46,12 @@ export async function readSupplier(client: PgClient, site: string) {
 			LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
 			LEFT JOIN octafuse_gateway.providers p ON p.id = COALESCE(r.credential_ref, a.provider_id)
 			WHERE a.provider_id = ${site} ORDER BY r.discovered_at, r.id`;
-		const resources = rows.map(({ secret, version, key_discovery, ...row }) => {
+		const resources = rows.map(({ secret, version, key_discovery, discovery_endpoints, ...row }) => {
 			const fingerprint = secret?.trim() && !isPendingProviderImportApiKey(secret.trim()) ? fingerprintProviderApiKey(secret) : null;
 			if (key_discovery?.allowance?.sourceKind === 'balance') {
 				key_discovery.allowance.subject = { type: 'key', value: fingerprint, ownerVerified: false };
 			}
-			return { ...row, version, key_discovery, fingerprint };
+			return { ...row, version, key_discovery, fingerprint, model_discovery: resourceDiscoveryEndpoints(discovery_endpoints) };
 		});
 		return { provider, accounts, groups, resources };
 	});

@@ -5,6 +5,7 @@ import { useFormatter, useNow, useTranslations } from 'next-intl';
 import { KeyIcon, UserCircleIcon } from '@heroicons/react/24/outline';
 import { useFeedback } from '@/components/feedback';
 import { readApiJson } from '@/lib/api-json';
+import { isMappingProtocol, type MappingProtocol } from '@/lib/moonlight-mapping-operations';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
 import { WalletDetails } from '@/app/gateway/analytics/wallet/wallet';
 import { DiscoveryGroups } from './discovery-groups';
@@ -16,6 +17,7 @@ import { SupplierMappingEditor } from './supplier-mapping-editor';
 
 type Candidate = { name: string; protocol: string };
 type ReadState = { at?: string; failure?: string };
+type Catalog = ReadState & { models?: string[]; difference?: { added: string[]; removed: string[] } };
 type Collection = 'accounts' | 'groups' | 'resources';
 type Item = {
 	id: string;
@@ -34,8 +36,9 @@ type Item = {
 	upstream_ratio?: string;
 	removed_at?: string;
 	key_discovery?: {
-		catalog: ReadState & { models?: string[] };
-		allowance: ReadState & { remaining?: number | null; unit?: string; unlimited?: boolean; name?: string; expires?: string;
+		catalog?: Catalog;
+		catalogs?: Partial<Record<MappingProtocol, Catalog>>;
+		allowance?: ReadState & { remaining?: number | null; unit?: string; unlimited?: boolean; name?: string; expires?: string;
 			subject?: { type: 'key'; value: string | null; ownerVerified: false };
 			sourceKind?: 'key' | 'balance' | 'plan' | 'unknown'; source?: string };
 	};
@@ -52,6 +55,8 @@ type Resource = Group & {
 	endpoint_provider_id: string;
 	endpoint_name: string;
 	endpoint_status: string;
+	endpoint_version: string | null;
+	model_discovery: { protocol: string; url: string | null; overrides: string[] }[];
 };
 type Site = { provider: { status: string }; accounts: Account[]; groups: Group[]; resources: Resource[] };
 type Draft = {
@@ -93,6 +98,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const [unused, setUnused] = useState<number>();
 	const [target, setTarget] = useState(initialResource);
 	const [mappingResource, setMappingResource] = useState(initialResource ?? '');
+	const [discoveryProtocol, setDiscoveryProtocol] = useState('');
 	const mappingHeading = useId();
 	const { confirm } = useFeedback();
 	const url = '/api/admin/moonlight/sites/' + encodeURIComponent(siteId);
@@ -110,6 +116,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const [draft, setDraft] = useState<Draft>();
 	const [pending, setPending] = useState<(Mutation & { requestId: string })>();
 	const [saving, setSaving] = useState(false);
+	const [readingModels, setReadingModels] = useState(false);
 	const [mappingWriting, setMappingWriting] = useState(false);
 	const [error, setError] = useState('');
 	const initialOwner = site?.resources.find(resource => resource.id === initialResource)?.supplier_account_id;
@@ -165,6 +172,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 
 	async function submit(change: Mutation, requestId: string = generateCustomProviderId()) {
 		const { collection, method, item, fields } = change;
+		setReadingModels(Boolean(change.discover));
 		setSaving(true);
 		setBusy(true);
 		setError('');
@@ -202,6 +210,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 			setPending({ ...change, requestId });
 			setError(t('unconfirmed'));
 		} finally {
+			setReadingModels(false);
 			setSaving(false);
 			setBusy(false);
 		}
@@ -259,6 +268,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	function row(resource: Resource) {
 		const Icon = resource.resource_kind === 'authorized_account' ? UserCircleIcon : KeyIcon;
 		const targeted = resource.id === target;
+		const openai = resource.model_discovery?.find(endpoint => endpoint.protocol === 'openai');
 		const catalog = resource.key_discovery?.catalog;
 		const allowance = resource.key_discovery?.allowance;
 		const value = allowance?.remaining == null ? common('unknown') : allowance.remaining + ' ' + allowance.unit;
@@ -284,14 +294,15 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 					</div>
 					{resource.endpoint_name && <p className="text-xs text-slate-600">{t('endpointSource')} · {resource.endpoint_name}</p>}
 					{resource.endpoint_status === 'disabled' && resource.endpoint_provider_id !== siteId && <p className="text-xs text-amber-800">{t('paused')}</p>}
-					{catalog && <p className="text-xs">{discoveryText('model')} · /v1/models · {catalog.models?.length ?? common('unknown')}
+					{catalog && <p className="text-xs">{discoveryText('model')} · {openai?.url} · {catalog.models?.length ?? common('unknown')}
 						{catalog.at && ' · ' + discoveryText('last') + ' ' + new Date(catalog.at).toLocaleString()}
 						{catalog.failure && <span role="alert"> · {discoveryText(catalog.failure)} · {t('manualHint')}</span>}</p>}
 				</div>
 			</div>
 			<div className="flex min-w-0 flex-wrap items-center gap-3">
-				{canWrite && resource.fingerprint && <button type="button" className={button} disabled={!canProbe(resource)}
-					onClick={() => void submit({ collection: 'resources', item: resource, method: 'POST', discover: true })}>{t('readKey')}</button>}
+				{canWrite && resource.fingerprint && openai?.url && account?.account_kind !== 'custom' && <button type="button" className={button} disabled={Boolean(probeBlock(resource))}
+					onClick={() => void submit({ collection: 'resources', item: resource, method: 'POST', discover: true,
+						fields: { endpoint_version: resource.endpoint_version ?? undefined } })}>{t('readKey')}</button>}
 				<button type="button" className={button} onClick={() => {
 					setMappingResource(resource.id);
 					onOpenMapping?.();
@@ -301,16 +312,27 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		</div>;
 	}
 
-	function canProbe(resource: Resource) {
+	function probeBlock(resource: Resource) {
 		const owner = site?.accounts.find(item => item.id === resource.supplier_account_id);
-		return Boolean(resource.fingerprint) && resource.status === 'active' && owner?.status === 'active' && resource.endpoint_status !== 'disabled';
+		if (!resource.fingerprint) return t('missing');
+		if (resource.status !== 'active') return t('catalogKeyDisabled');
+		if (owner?.status !== 'active') return discoveryText('disabledHelp');
+		if (resource.endpoint_status === 'disabled') return t('paused');
+		return '';
 	}
 
 	const resourceGroup = site?.groups.find(group => group.id === selectedResource?.upstream_group_id);
-	const catalog = selectedResource?.key_discovery?.catalog;
-	const candidates = [...(resourceGroup?.manual_models ?? []), ...(resourceGroup?.discovered_models ?? [])]
-		.map(candidate => ({ ...candidate, source: 'group' as const }));
-	const mappingCandidates = [...candidates, ...(catalog?.models ?? []).map(name => ({ name, protocol: 'openai', source: 'key' as const }))];
+	const savedDiscovery = selectedResource?.key_discovery;
+	const catalogs = { openai: savedDiscovery?.catalog, ...savedDiscovery?.catalogs };
+	const modelEndpoints = selectedResource?.model_discovery ?? [];
+	const supported = modelEndpoints.filter(endpoint => endpoint.url && isMappingProtocol(endpoint.protocol));
+	const protocolToRead = supported.find(endpoint => endpoint.protocol === discoveryProtocol)?.protocol ?? supported[0]?.protocol;
+	const groupCandidates = [
+		...(resourceGroup?.manual_models ?? []).map(candidate => ({ ...candidate, source: [resourceGroup?.name, t('custom')].join(' · ') })),
+		...(resourceGroup?.discovered_models ?? []).map(candidate => ({ ...candidate, source: [resourceGroup?.name, discoveryText('group')].join(' · ') })),
+	];
+	const mappingCandidates = [...groupCandidates, ...supported.flatMap(endpoint =>
+		(catalogs[endpoint.protocol as MappingProtocol]?.models ?? []).map(name => ({ name, protocol: endpoint.protocol, source: endpoint.url ?? undefined })))];
 	const discovery = account && account.account_kind !== 'custom' && <AccountDiscovery accountName={account.name}
 		onKeyMode={() => resourcesPanel.current?.focus()} key={account.id + account.account_kind} localGroups={groups} onGroup={keyManager ? (remote, local) => edit('groups', local, remote) : undefined} endpoints={endpoints} sub2={account.account_kind === 'sub2api'}
 		url={url + '/accounts/' + encodeURIComponent(account.id) + '/discovery'} canWrite={canWrite && account.status === 'active'}
@@ -443,14 +465,42 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 				</select>
 			</label> : <p role="status">{t('noMappingResources')}</p>}
 			{selectedResource && <>
-				<div className="flex flex-wrap items-center gap-2 text-xs">
-					{canWrite && <button className={button} type="button" disabled={!canProbe(selectedResource)}
-						onClick={() => void submit({ collection: 'resources', item: selectedResource, method: 'POST', discover: true })}>{t('readKey')}</button>}
-					{catalog && <p role="status">/v1/models · {catalog.models?.length ?? common('unknown')}
-						{catalog.at && ' · ' + discoveryText('last') + ' ' + format.dateTime(new Date(catalog.at), { dateStyle: 'short', timeStyle: 'medium' })}
-						{catalog.failure && ' · ' + discoveryText(catalog.failure) + ' · ' + t('manualHint')}
-						{catalog.failure && catalog.at && ' · ' + discoveryText('stale')}
-					</p>}
+				<div className="space-y-2 rounded-lg border bg-white p-3 text-xs">
+					{selectedResource.endpoint_name && <p>{t('endpointSource')} · {selectedResource.endpoint_name}</p>}
+					{readingModels && <p role="status">{common('loading')}</p>}
+					{canWrite && protocolToRead && <div className="flex flex-wrap items-end gap-2">
+						<label className="min-w-0">{t('catalogEndpoint')}
+							<select className={input} value={protocolToRead} onChange={event => setDiscoveryProtocol(event.target.value)}>
+								{supported.map(endpoint => <option key={endpoint.protocol} value={endpoint.protocol}>{endpoint.protocol}</option>)}
+							</select>
+						</label>
+						<button className={button} type="button" disabled={Boolean(probeBlock(selectedResource))}
+							onClick={() => void submit({ collection: 'resources', item: selectedResource, method: 'POST', discover: true,
+								fields: { protocol: protocolToRead, endpoint_version: selectedResource.endpoint_version ?? undefined } })}>{t('readModels')}</button>
+						{probeBlock(selectedResource) && <p role="status">{probeBlock(selectedResource)}</p>}
+					</div>}
+					{!modelEndpoints.length && <p role="status">{t('catalogNoEndpoints')}</p>}
+					<ul className="space-y-2" aria-live="polite">
+						{modelEndpoints.map(endpoint => {
+							const catalog = isMappingProtocol(endpoint.protocol) ? catalogs[endpoint.protocol] : undefined;
+							const difference = catalog?.difference;
+							return <li key={endpoint.protocol} className="min-w-0 [overflow-wrap:anywhere]">
+								<p><strong>{endpoint.protocol}</strong> · {endpoint.url ?? discoveryText('unsupported')}
+									{catalog?.models && ' · ' + t('catalogCount', { count: catalog.models.length })}
+									{endpoint.url && !catalog && ' · ' + t('catalogUnread')}
+									{catalog?.at && ' · ' + discoveryText('last') + ' ' + format.dateTime(new Date(catalog.at), { dateStyle: 'short', timeStyle: 'medium' })}
+								</p>
+								{catalog?.failure && <p role="alert" className="text-amber-800">{discoveryText(catalog.failure)}
+									{catalog.at && ' · ' + discoveryText('stale')}</p>}
+								{endpoint.overrides.length > 0 && <p>{t('catalogOverrides', { operations: endpoint.overrides.join(', ') })}</p>}
+								{difference && (difference.added.length || difference.removed.length ? <details>
+									<summary className="cursor-pointer">{t('catalogDifference', { added: difference.added.length, removed: difference.removed.length })}</summary>
+									{difference.added.length > 0 && <p>{t('catalogAdded')} · {difference.added.join(', ')}</p>}
+									{difference.removed.length > 0 && <p>{t('catalogRemoved')} · {difference.removed.join(', ')}</p>}
+								</details> : <p>{t('catalogUnchanged')}</p>)}
+							</li>;
+						})}
+					</ul>
 				</div>
 				<SupplierMappingEditor key={selectedResource.id} siteId={siteId} resourceId={selectedResource.id}
 					resourceLabel={resourceLabel(selectedResource)} initialModel={initialModel} candidates={mappingCandidates} reload={load}

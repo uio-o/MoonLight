@@ -98,7 +98,7 @@ export function sub2AuthError(scope: string, status: number, reason: unknown) {
 }
 
 // Only fixed adapter paths are appended. Limit decompressed bytes, including chunked responses.
-export function discoveryClient(base: string, token = '', newApi?: { userId?: string }) {
+export function discoveryClient(base: string, token = '', newApi?: { userId?: string }, headers?: Record<string, string>) {
 	const deadline = AbortSignal.timeout(45000);
 	let remaining = 24 * 1024 * 1024;
 	return async (path: string, scope: string, payload?: Record<string, string>) => {
@@ -113,6 +113,7 @@ export function discoveryClient(base: string, token = '', newApi?: { userId?: st
 						...(payload && { 'Content-Type': 'application/json' }),
 						...(token && { Authorization: 'Bearer ' + token }),
 						...(newApi?.userId && { 'New-Api-User': newApi.userId }),
+						...headers,
 					},
 				});
 				if ((!response.ok && !payload) || !response.body) {

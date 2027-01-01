@@ -106,6 +106,12 @@ PATCH 可带 `mode`。`allowlist` 和 `denylist` 可配 `model_ids`（网关模�
 
 新资源使用站点端点和各自的调用凭据。旧资源沿用 `credential_ref` 指向的供应商端点，归属后仍保留 `credential_ref`，替换密钥仅影响该资源。删除仍被资源 `credential_ref` 引用的供应商会返回 409，数据库外键使用 `RESTRICT`，不会静默删除资源。目前没有修改 `credential_ref` 的管理接口。管理员可先删除对应旧资源，或停用原供应商并保留历史。钱包历史关联也会使删除返回 409，建议停用供应商。账号接入类型用于标识后续发现方式。管理登录信息、模板占位密钥均不能用于 MoonLight 出站。实际调用还需资源加入网关组，并显式配置映射。映射 `upstream_protocol` 接受 `openai`、`anthropic` 或 `gemini`。列表结果含 `models`（可映射的启用网关模型）和 `mappings`，每条映射含 `groups` 及 `group_reference_count`，只统计同时引用该网关模型并启用此资源的网关分组。停用映射后，代理排除该映射。某模型在当前授权分组内没有任何可用映射时，`/v1/models` 不再列出该模型。对应路由仍保留，引用分组可在供应商映射列表查看。模型目录详情只读展示有效映射关联的供应商和资源摘要。
 
+### MoonLight 调用 Key 模型发现
+
+`POST /admin/moonlight/sites/:site/resources/:resource/discovery` 需要 `providers.write`。提交 UUID `request_id`、资源 `version`、回读的 `endpoint_version` 和 `protocol`。协议为 `openai`、`anthropic` 或 `gemini`。省略协议沿用旧版 OpenAI 探测，支持的 New API 或 Sub2API 账号还会读取 Key 限额。成功响应返回该资源的新版本。每次读取复用当前资源的调用凭据与已保存的调用端点，旧资源仍按 `credential_ref` 回退。管理授权和调用凭据分别维护。地址或密钥变化后先重新加载资源。
+
+站点回读的 `resources[].model_discovery` 列出协议、模型列表 URL 和逐操作覆盖的名称，暂不支持的协议或端点返回 `url: null`。结果按协议保存在 `key_discovery`。OpenAI 沿用 `catalog`，Anthropic 与 Gemini 使用 `catalogs[protocol]`。列表去重后以 `models` 和最近成功时间 `at` 回读，后续成功读取可附 `difference.added` 和 `difference.removed`。上游错误随 `failure` 回读，同来源的上次成功清单保留。发现操作只写本地发现快照和审计回执，映射须单独确认。
+
 ### MoonLight 上游账号发现
 
 在 PostgreSQL 16 应用迁移 `0047` 后可用。路径相对 `/admin/moonlight`。账号须属于所指定的站点；接入类型为 `new_api` 或 `sub2api`。

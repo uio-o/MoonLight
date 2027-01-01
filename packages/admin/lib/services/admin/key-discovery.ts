@@ -1,6 +1,8 @@
 import { isPendingProviderImportApiKey, sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
-import { parseProviderEndpoints } from '@octafuse/core/provider-endpoints';
-import { discoveryClient, DiscoveryError, label, managementUrl, numeric, record } from './discovery-client';
+import { parseProviderEndpoints, type ProviderEndpointsMap } from '@octafuse/core/provider-endpoints';
+import { normalizeManagementUrl } from '@/lib/discovery-input';
+import { isMappingProtocol, type MappingProtocol } from '@/lib/moonlight-mapping-operations';
+import { discoveryClient, DiscoveryError, label, numeric, record, type FailureCode } from './discovery-client';
 import { badRequest, conflict, notFound } from './errors';
 
 type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
@@ -14,12 +16,105 @@ export function keySourceId(sql: Transaction) {
 	)::text, 'UTF8')), 'hex')`;
 }
 
-async function readModels(base: string, key: string) {
-	const response = await discoveryClient(base, key)('/models', 'models');
-	if (!Array.isArray(response.data) || response.data.length > 5000 || response.has_more) throw new DiscoveryError('models');
-	const models = response.data.map(entry => label(record(entry, 'models').id, 'models'));
-	if (!models.length || models.some(name => name.includes(key) || name.length > 256)) throw new DiscoveryError('models');
-	return { models: [...new Set(models)].sort(), at: new Date().toISOString() };
+const maxModels = 5000;
+const maxPages = 50;
+
+type Catalog = { models: string[]; at: string; difference?: { added: string[]; removed: string[] } };
+type ReadResult<T> = Partial<T> & { failure?: FailureCode };
+type Snapshot = {
+	sourceId: string;
+	catalog?: ReadResult<Catalog>;
+	catalogs?: Partial<Record<'anthropic' | 'gemini', ReadResult<Catalog>>>;
+	allowance?: ReadResult<Awaited<ReturnType<typeof readAllowance>>>;
+};
+
+function catalogUrl(endpoints: ProviderEndpointsMap, protocol: MappingProtocol) {
+	const base = normalizeManagementUrl(endpoints[protocol]?.base);
+	if (!base) return null;
+	const { pathname, hostname } = new URL(base);
+	if (/[{}]|%7[BD]/i.test(pathname)) return null;
+	if (protocol === 'openai') return base + '/models';
+	if (protocol === 'anthropic') return base + '/v1/models';
+	// Vertex publisher and per-action paths use different contracts from the Developer API list.
+	return !hostname.endsWith('aiplatform.googleapis.com') && /\/v\d+(?:alpha\d*|beta\d*)?\/models$/.test(pathname) ? base : null;
+}
+
+export function resourceDiscoveryEndpoints(raw: ProviderEndpointsMap | string | null) {
+	const endpoints = parseProviderEndpoints({ endpoints: raw });
+	return Object.entries(endpoints).map(([protocol, config]) => ({
+		protocol, url: isMappingProtocol(protocol) ? catalogUrl(endpoints, protocol) : null,
+		overrides: Object.keys(config.endpoints ?? {}),
+	}));
+}
+
+async function readModels(url: string, key: string, protocol: MappingProtocol, geminiAuth?: 'query-key' | 'bearer') {
+	const geminiKey = protocol === 'gemini' && geminiAuth !== 'bearer';
+	const read = discoveryClient(url, protocol === 'anthropic' || geminiKey ? '' : key, undefined,
+		protocol === 'anthropic' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : undefined);
+	const query = new URLSearchParams();
+	if (geminiKey) query.set('key', key);
+	if (protocol === 'anthropic') query.set('limit', '100');
+	if (protocol === 'gemini') query.set('pageSize', '100');
+	const models = new Set<string>();
+	const seenCursors = new Set<string>();
+	let count = 0;
+	for (let page = 0; page < maxPages; page++) {
+		const response = await read(query.size ? '?' + query.toString() : '', 'models');
+		if (response.error || response.success === false) throw new DiscoveryError('models');
+		const entries = protocol === 'gemini' && response.models === undefined &&
+			Object.keys(response).every(key => key === 'nextPageToken') ? [] : protocol === 'gemini' ? response.models : response.data;
+		if (!Array.isArray(entries)) throw new DiscoveryError('models');
+		if (protocol === 'anthropic' && page > 0 && !entries.length) throw new DiscoveryError('models', 'drift');
+		count += entries.length;
+		if (count > maxModels) throw new DiscoveryError('models', 'limit');
+		let last: string | undefined;
+		for (const raw of entries) {
+			const entry = record(raw, 'models');
+			const id = label(protocol === 'gemini' ? entry.name : entry.id, 'models');
+			if (protocol === 'gemini' && !id.startsWith('models/')) throw new DiscoveryError('models');
+			const name = (protocol === 'gemini' ? id.slice(7) : id).trim();
+			if (!name || name.includes(key) || name.length > 256) throw new DiscoveryError('models');
+			models.add(name);
+			last = id;
+		}
+		let cursor: unknown;
+		if (protocol === 'gemini') {
+			// Protobuf JSON can omit the list and an empty next-page token.
+			cursor = response.nextPageToken === '' ? undefined : response.nextPageToken;
+		} else if (protocol === 'anthropic') {
+			if (typeof response.has_more !== 'boolean') throw new DiscoveryError('models');
+			if (response.has_more) {
+				if (!last || response.last_id !== last) throw new DiscoveryError('models', 'drift');
+				cursor = last;
+			}
+		} else if (response.has_more || response.nextPageToken) {
+			// OpenAI's Models API returns a single list. Compatible cursor extensions have no common contract.
+			throw new DiscoveryError('models', 'unsupported');
+		}
+		if (cursor === undefined) return [...models].sort();
+		const next = label(cursor, 'models');
+		if (next.includes(key) || seenCursors.has(next)) throw new DiscoveryError('models', 'drift');
+		seenCursors.add(next);
+		query.set(protocol === 'gemini' ? 'pageToken' : 'after_id', next);
+	}
+	throw new DiscoveryError('models', 'limit');
+}
+
+function modelSnapshot(models: string[], previous?: ReadResult<Catalog>): Catalog {
+	const at = new Date().toISOString();
+	if (!previous?.models) return { models, at };
+	const before = new Set(previous.models);
+	const after = new Set(models);
+	return { models, at, difference: {
+		added: models.filter(name => !before.has(name)), removed: previous.models.filter(name => !after.has(name)),
+	} };
+}
+
+async function retainOnFailure<T extends object>(read: () => Promise<T>, previous?: ReadResult<T>): Promise<ReadResult<T>> {
+	try { return await read(); }
+	catch (error) {
+		return Object.assign({}, previous, { failure: error instanceof DiscoveryError ? error.code : 'invalid' as const });
+	}
 }
 
 async function readAllowance(base: string, key: string, kind: string) {
@@ -60,15 +155,18 @@ async function readAllowance(base: string, key: string, kind: string) {
 }
 
 export async function discoverResource(client: PgClient, site: string, resource: string, actor: string, data: unknown) {
-	const body = data as { request_id?: string; version?: string };
+	const body = data as { request_id?: string; version?: string; protocol?: unknown; endpoint_version?: unknown };
 	const id = body?.request_id;
 	if (!id || typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) || typeof body.version !== 'string') throw badRequest('Invalid request');
+	const protocol = body.protocol === undefined ? 'openai' : body.protocol;
+	if (!isMappingProtocol(protocol)) throw badRequest('Unsupported model discovery protocol');
+	if (body.endpoint_version !== undefined && typeof body.endpoint_version !== 'string') throw badRequest('Invalid endpoint version');
 	const action = 'discovery.resource';
 	return client.raw.begin(async sql => {
 		// Serialize probes without blocking supplier edits during upstream I/O.
 		await sql`SELECT pg_advisory_xact_lock(hashtextextended(${resource}, 53))`;
 		const readSource = () => sql`SELECT r.xmin::text AS version, r.key_discovery, a.account_kind, p.endpoints,
-			p.id AS provider, a.id AS account, ${keySourceId(sql)} AS source_id,
+			p.id AS provider, p.xmin::text AS endpoint_version, a.id AS account, ${keySourceId(sql)} AS source_id,
 			COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END) AS credential,
 			r.status, a.status AS account_status, p.status AS endpoint_status
 			FROM octafuse_gateway.moonlight_resources r
@@ -84,25 +182,32 @@ export async function discoverResource(client: PgClient, site: string, resource:
 			if (saved.after_state.request_hash !== hash) throw conflict('Request ID already used');
 			return saved.after_state.result;
 		}
-		if (row.version !== body.version) throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
+		if (row.version !== body.version || (body.endpoint_version !== undefined && body.endpoint_version !== row.endpoint_version)) {
+			throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
+		}
 		const key = row.credential?.trim();
 		if (!key || isPendingProviderImportApiKey(key) || [row.status, row.account_status, row.endpoint_status].includes('disabled')) {
 			throw badRequest('Active key required');
 		}
-		const endpoint = parseProviderEndpoints({ endpoints: row.endpoints }).openai;
-		// Explicit operation overrides do not change the saved catalog base.
-		const base = endpoint?.base ? managementUrl(endpoint.base) : null;
-		const snapshot = row.key_discovery?.sourceId === row.source_id ? { ...row.key_discovery } : { sourceId: row.source_id };
-		async function capture(field: string, read: (value: string) => Promise<object>) {
-			try {
-				if (!base) throw new DiscoveryError(field, 'unsupported');
-				snapshot[field] = await read(base);
-			} catch (error) {
-				snapshot[field] = { ...snapshot[field], failure: error instanceof DiscoveryError ? error.code : 'invalid' };
-			}
+		const endpoints = parseProviderEndpoints({ endpoints: row.endpoints });
+		const url = catalogUrl(endpoints, protocol);
+		const snapshot: Snapshot = row.key_discovery?.sourceId === row.source_id ? { ...row.key_discovery } : { sourceId: row.source_id };
+		const previous = protocol === 'openai' ? snapshot.catalog : snapshot.catalogs?.[protocol];
+		const catalog = () => retainOnFailure(async () => {
+			if (!url || (protocol === 'gemini' && key.startsWith('{'))) throw new DiscoveryError('models', 'unsupported');
+			return modelSnapshot(await readModels(url, key, protocol, endpoints.gemini?.auth), previous);
+		}, previous);
+		// Keep the pre-existing OpenAI catalog and allowance fields readable by older consoles.
+		if (protocol === 'openai') {
+			const readAllowanceWithCatalog = body.protocol === undefined && (row.account_kind === 'new_api' || row.account_kind === 'sub2api');
+			if (readAllowanceWithCatalog) [snapshot.catalog, snapshot.allowance] = await Promise.all([catalog(), retainOnFailure(() => {
+				if (!url) throw new DiscoveryError('allowance', 'unsupported');
+				return readAllowance(url.slice(0, -'/models'.length), key, row.account_kind);
+			}, snapshot.allowance)]);
+			else snapshot.catalog = await catalog();
+		} else {
+			snapshot.catalogs = { ...snapshot.catalogs, [protocol]: await catalog() };
 		}
-		await Promise.all([capture('catalog', value => readModels(value, key)),
-			capture('allowance', value => readAllowance(value, key, row.account_kind))]);
 		// Lock in supplier write order, then take a fresh READ COMMITTED snapshot.
 		await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${row.provider} FOR SHARE`;
 		await sql`SELECT id FROM octafuse_gateway.moonlight_supplier_accounts WHERE id = ${row.account} FOR SHARE`;
