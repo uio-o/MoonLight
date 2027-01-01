@@ -3,6 +3,7 @@ import { useTranslations } from "next-intl";
 import {
 	addTarget,
 	availableTargets,
+	candidateKey,
 	emptyRoute,
 	inheritedStrategy,
 	type Endpoint,
@@ -10,6 +11,7 @@ import {
 	preview,
 	sorted,
 	type Catalog,
+	type CandidateCheck,
 	type Draft,
 	type ModelRoute,
 	type RouteTarget,
@@ -34,7 +36,9 @@ type Props = {
 	selectedModelId?: string;
 	setSelectedModelId: (id: string) => void;
 	setModelSearch: (v: string) => void;
-	setOperation: (v: string) => void;
+	setOperation: (v: string, model?: string, resource?: string) => void;
+	candidateChecks: ReadonlyMap<string, CandidateCheck>;
+	setCandidateOperation: (model: string, resource: string, operation: string) => void;
 	view: "model" | "resource";
 	setView: (v: "model" | "resource") => void;
 	resourceFilters?: ResourceFilters;
@@ -61,6 +65,8 @@ export function Topology({
 	setSelectedModelId,
 	setModelSearch,
 	setOperation,
+	candidateChecks,
+	setCandidateOperation,
 	onMap,
 	update,
 }: Props) {
@@ -103,6 +109,9 @@ export function Topology({
 	);
 	const currentResource =
 		visibleResources.find((r) => r.id === selectedResourceId) ?? visibleResources[0];
+	const resourceRoutes = view === "resource" && currentResource
+		? models.filter((route) => route.targets.some((target) => target.resource_id === currentResource.id))
+		: [];
 	function resourceInfo(resource: Resource) {
 		return (
 			t(resource.resource_kind === "api_key" ? "upstreamKey" : "independent") +
@@ -189,6 +198,8 @@ export function Topology({
 		const index = list.indexOf(target);
 		const resource = resources.get(target.resource_id);
 		const maps = mapped(route, target.resource_id);
+		const check = candidateChecks.get(candidateKey(route.gateway_model_id, target.resource_id));
+		const incompatible = check && !check.options.includes(check.candidate.operation);
 		const total = list
 			.filter((edge) => edge.enabled && edge.priority === target.priority)
 			.reduce((sum, edge) => sum + edge.weight, 0);
@@ -286,7 +297,22 @@ export function Topology({
 					{maps.some((mapping) => mapping.available) && !eligible && (
 						<small>{t(missingPrice ? "missingUpstreamPrice" : "notEligibleForOperation")}</small>
 					)}
-					{onMap && (!maps.length || !eligible) && (
+					{check && (
+						<label>
+							{t("candidateOperation")}
+							<select
+								aria-invalid={incompatible || undefined}
+								disabled={!check.options.length}
+								value={check.candidate.operation}
+								onChange={(event) => setCandidateOperation(route.gateway_model_id, target.resource_id, event.target.value)}
+							>
+								{incompatible && <option disabled>{check.candidate.operation}</option>}
+								{check.options.map((option) => <option key={option}>{option}</option>)}
+							</select>
+						</label>
+					)}
+					{incompatible && <small className="ml-error">{t("incompatibleCandidate")}</small>}
+					{onMap && (!maps.length || !eligible || incompatible) && (
 						<button
 							type="button"
 							onClick={(event) => completeMapping(event, route.gateway_model_id, resource?.id)}
@@ -707,7 +733,13 @@ export function Topology({
 				</label>
 				<label>
 					{t("operation")}
-					<select value={operation} onChange={(e) => setOperation(e.target.value)}>
+					<select value={operation} onChange={(e) => setOperation(
+						e.target.value,
+						view === "model"
+							? selectedModel?.gateway_model_id
+							: resourceRoutes.length === 1 ? resourceRoutes[0].gateway_model_id : undefined,
+						view === "resource" ? currentResource?.id : undefined
+					)}>
 						{[
 							"responses",
 							"chat",

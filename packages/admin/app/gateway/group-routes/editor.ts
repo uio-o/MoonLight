@@ -136,6 +136,39 @@ export type Draft = Omit<GroupRouteSave, "request_id"> & {
 };
 export type Receipt = { id: string; policy_version: number };
 export type Pending = { body: GroupRouteSave; receipt?: Receipt };
+export type CandidateOperation = NonNullable<GroupRouteSave["candidate_operations"]>[number];
+export type CandidateCheck = { candidate: CandidateOperation; options: string[] };
+export const candidateKey = (model: string, resource: string) => JSON.stringify([model, resource]);
+export function candidateOperationsForDraft(
+	models: ModelRoute[],
+	previousModels: ModelRoute[],
+	rememberedCandidates: CandidateOperation[] | undefined,
+	persistedTargets: ReadonlySet<string>,
+	operation: string
+) {
+	const previous = new Map(
+		previousModels.map((route) => [route.gateway_model_id, new Set(route.targets.map((target) => target.resource_id))])
+	);
+	const remembered = new Map(
+		rememberedCandidates?.map((entry) => [candidateKey(entry.model_id, entry.resource_id), entry.operation])
+	);
+	return models.flatMap((route) =>
+		route.targets.flatMap((target) => {
+			const model = route.gateway_model_id;
+			const resource = target.resource_id;
+			const key = candidateKey(model, resource);
+			if (persistedTargets.has(key)) return [];
+			const addedFor = remembered.get(key) ?? (previous.get(model)?.has(resource) ? undefined : operation);
+			return addedFor ? [{ model_id: model, resource_id: resource, operation: addedFor }] : [];
+		})
+	);
+}
+export function filterPersistedCandidates(
+	candidates: CandidateOperation[] | undefined,
+	persistedTargets: ReadonlySet<string>
+) {
+	return candidates?.filter((entry) => !persistedTargets.has(candidateKey(entry.model_id, entry.resource_id)));
+}
 export function blank(): Draft {
 	return {
 		id: null,
@@ -287,7 +320,6 @@ export function availableTargets(
 export function preview(group: Draft, route: ModelRoute, maps: Mapping[], operation: string) {
 	const conversion = route.allow_protocol_conversion ?? group.allow_protocol_conversion;
 	const prefer = route.prefer_request_protocol ?? group.prefer_request_protocol;
-	const requireCost = group.break_even_enabled || group.billing_mode === "upstream_cost";
 	const candidates: MoonlightResourceCandidate[] = [];
 	const attempts = new Map<
 		string,
@@ -303,43 +335,30 @@ export function preview(group: Draft, route: ModelRoute, maps: Mapping[], operat
 	>();
 	for (const target of sorted(route.targets)) {
 		if (!target.enabled || target.weight <= 0) continue;
-		const choices = maps
-			.filter(
-				(m) =>
-					m.enabled &&
-					m.available &&
-					m.resource_id === target.resource_id &&
-					m.gateway_model_id === route.gateway_model_id
-			)
-			.flatMap((m) =>
-				m.endpoints
-					.filter((e) => e.usable)
-					.flatMap((e) =>
-						(requireCost ? e.priced : e.entries)
-							.filter((entry) => entry.requestOperation === operation)
-							.map((entry) => ({
-								requestProtocol: entry.protocol,
-								resource: target.resource_id,
-								priority: target.priority,
-								weight: target.weight,
-								model: m.upstream_model_name,
-								operation: e.operation,
-								protocol: e.protocol,
-								direct: entry.adapter === "passthrough",
-							}))
-					)
-			);
-		const selected = choices.find((c) => c.direct) ?? (conversion ? choices[0] : undefined);
+		const choices = eligibleIngresses(group, route, target.resource_id, maps).filter(
+			({ entry }) => entry.requestOperation === operation
+		);
+		const selected = choices.find(({ entry }) => entry.adapter === "passthrough") ?? choices[0];
 		if (!selected) continue;
-		attempts.set(target.resource_id, selected);
+		const { entry, endpoint, mapping } = selected;
+		const direct = entry.adapter === "passthrough";
+		attempts.set(target.resource_id, {
+			resource: target.resource_id,
+			model: mapping.upstream_model_name,
+			operation: endpoint.operation,
+			protocol: endpoint.protocol,
+			direct,
+			priority: target.priority,
+			weight: target.weight,
+		});
 		candidates.push({
 			resourceId: target.resource_id,
 			priority: target.priority,
 			weight: target.weight,
 			enabled: true,
 			healthy: true,
-			requestProtocols: selected.direct ? [selected.requestProtocol] : [],
-			conversionProtocols: selected.direct ? [] : [selected.requestProtocol],
+			requestProtocols: direct ? [entry.protocol] : [],
+			conversionProtocols: direct ? [] : [entry.protocol],
 		});
 	}
 	const requestProtocol =
@@ -354,6 +373,76 @@ export function preview(group: Draft, route: ModelRoute, maps: Mapping[], operat
 		affinityKey: "",
 		preview: true,
 	}).map((candidate) => attempts.get(candidate.resourceId)!);
+}
+
+function eligibleIngresses(group: Draft, route: ModelRoute, resource: string, maps: Mapping[]) {
+	const conversion = route.allow_protocol_conversion ?? group.allow_protocol_conversion;
+	const requireCost = group.break_even_enabled || group.billing_mode === "upstream_cost";
+	return maps
+		.filter(
+			(mapping) =>
+				mapping.enabled &&
+				mapping.available &&
+				mapping.resource_id === resource &&
+				mapping.gateway_model_id === route.gateway_model_id
+		)
+		.flatMap((mapping) =>
+			mapping.endpoints
+				.filter((endpoint) => endpoint.usable)
+				.flatMap((endpoint) =>
+					(requireCost ? endpoint.priced : endpoint.entries)
+						.filter((entry) => conversion || entry.adapter === "passthrough")
+						.map((entry) => ({ mapping, endpoint, entry }))
+				)
+		);
+}
+
+export function checkCandidateOperations(
+	group: Draft,
+	maps: Mapping[],
+	candidates: CandidateOperation[] = []
+) {
+	const checks = new Map<string, CandidateCheck>();
+	if (!candidates.length) return checks;
+	const routes = new Map(group.models.map((route) => [route.gateway_model_id, route]));
+	const byPair = Map.groupBy(maps, (mapping) => candidateKey(mapping.gateway_model_id, mapping.resource_id));
+	for (const candidate of candidates) {
+		const { model_id, resource_id } = candidate;
+		const route = routes.get(model_id);
+		if (!route) continue;
+		const key = candidateKey(model_id, resource_id);
+		// Save validates new targets even when the target itself is disabled.
+		const options = eligibleIngresses(group, route, resource_id, byPair.get(key) ?? []);
+		checks.set(key, {
+			candidate,
+			options: [...new Set(options.map(({ entry }) => entry.requestOperation))],
+		});
+	}
+	return checks;
+}
+
+const textOperations = new Set(["chat", "responses", "messages"]);
+
+export function repairCandidateOperations(
+	candidates: CandidateOperation[] | undefined,
+	checks: ReadonlyMap<string, CandidateCheck>,
+	operation: string,
+	model?: string,
+	resource?: string
+) {
+	if (!model || !textOperations.has(operation)) return candidates;
+	return candidates?.map((candidate) => {
+		if (
+			candidate.model_id !== model ||
+			(resource && resource !== candidate.resource_id) ||
+			!textOperations.has(candidate.operation)
+		) return candidate;
+		const options = checks.get(candidateKey(model, candidate.resource_id))?.options;
+		// When several operations are eligible, let the operator choose on the target row.
+		return options?.length === 1 && options[0] === operation && candidate.operation !== operation
+			? { ...candidate, operation }
+			: candidate;
+	});
 }
 export { api, RequestError } from "@/lib/moonlight-api";
 export function detail(id: string) {

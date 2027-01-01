@@ -4,6 +4,16 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## M8.7 P04 分组候选操作返修与 E01 验收（2027-01-01）
+
+P04 候选从 `kettu/moonlight-m8-7-p04` 转入 `kettu/moonlight-m8-7-e01` 工作树完成返修与验收。共同基线为 PR #19 的合并提交 `3ff3a32d6c53f0287e3ca5b41c98c4f0d8ce72d2`。
+
+- 基线复现。在 Responses 预览下加入仅支持 Chat 的主备目标，关闭协议转换并切到 Chat，原草稿仍提交 Responses，服务端返回 HTTP 400。修复后，切换文本预览只自动修正范围内仅有该操作可用的新目标。多种操作可用时可在资源行选择。已保存目标按服务端详情中的模型和资源组合识别。
+- P04 在 1280×844 和 390×844 各通过 5 项，最终本机日志为 `/tmp/p04-browser-final-all.log`。先在 Responses 预览下删除并重新加入已保存的 Chat 目标，关闭转换、切到 Chat 后保存。再修改说明（Description），从浏览器草稿中移除 `persistedTargetKeys` 并重载。展开分组设置与计费（Group settings and billing），确认可以保存，再次删除并加回目标。两次 PUT 均返回 200，请求均省略 `candidate_operations`，回读均保留目标。另覆盖新目标校验、备用映射失效后修正、版本冲突及丢失响应后以原载荷重试。
+- E01 使用真实管理后台（Admin）与代理服务（Proxy）。桌面新装从空库执行 54 项迁移，在页面新建供应商和账号。390 像素升级从 0053 追加 0054，复用原供应商、账号和采购流水，保留旧密钥。两轮均新增上游分组和 A、B、C 三把密钥，只映射 A、B，再创建路由组、授权用户并签发单组下游密钥。每轮各发一笔正常请求和一笔主资源 503 转备用 200 的 Chat 请求。按请求 ID 核对尝试、结算、密钥用量、日志与钱包，四笔各实扣 0.80 美元，正常和切换请求的上游成本分别为 0.20 和 0.30 美元。上游为本机回环模拟服务，真实商业账号及付费调用留待人工验收。
+- 候选验收在隔离 PostgreSQL 16 应用 54 项迁移后执行 `npm run test:unit`，2,860 项通过，零失败、零跳过（deploy 15、docs 4、db-scripts 48、critical-writes 11、Core 714、tool-engines 17、Proxy 875、Admin 1,176）。编辑器定向测试 8/8，管理后台类型检查、浏览器脚本语法检查及 `git diff --check` 通过。独立复跑 `npm run test:docs` 按 CI 稀疏检出 `OctaFuse/octafuse-website` 的 `catalog`，4/4 通过。该次文档复验的提交缩写为 `07a52b555dab`。
+- 复跑见 [P04 浏览器脚本与基线对照](../scripts/smoke/README.md#moonlight-分组候选操作-p04) 和 [目录模板与单测](developers/local-development.md#8-目录模板与单测)。E01 本机验收材料保存在 Git 忽略的 `data/m87-acceptance/`，复验时可按上面的新装和升级步骤分别核对。回退时撤销本次修复并重新构建管理后台，或恢复更新前的管理后台构建。本次变更不涉及数据库迁移，保留原库与配置。
+
 ## M8.6 钱包、币种与成本核算（2026-12-31）
 
 候选工作树为 `/workspace/AI网关开发-worktrees/AI-kettu-moonlight-m8-6/moonlight`，分支 `kettu/moonlight-m8-6`，基线 `4e36e99f`（PR #18 合并提交）。按 [首期 PRD](PRD-PHASE1.md#7-请求追踪定价和钱包) 的 W1、P1 与整改 P02b、P06 开发。
