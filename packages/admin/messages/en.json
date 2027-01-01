@@ -838,7 +838,7 @@
 	"providers": {
 		"list": {
 			"provider": "Provider",
-			"routes": "Routes",
+			"routes": "Resources & routes",
 			"protocols": "Protocols",
 			"keyAndQuota": "API key & quota",
 			"status": "Status"
@@ -872,11 +872,11 @@
 			"keySet": "Key set",
 			"disabled": "Disabled",
 			"noEndpoint": "No endpoint configured",
-			"noRoutes": "No routes",
-			"routes": "{count} route",
-			"routesPlural": "{count} routes",
+			"noRoutes": "No legacy routes",
+			"routes": "Legacy route: {count}",
+			"routesPlural": "Legacy routes: {count}",
 			"activeRoutes": "{count} active",
-			"enabledRouteRatio": "{active} / {total} routes enabled",
+			"enabledRouteRatio": "Legacy routes enabled: {active}/{total}",
 			"routesTitle": "{routes}; {active}",
 			"placeholder": "placeholder",
 			"copyApiKey": "Copy API key",
@@ -909,8 +909,9 @@
 			"officialUpdateTitle": "The official template has changed. Click to review and sync",
 			"kindOrphaned": "Type needs migration",
 			"kindOrphanedTitle": "The official template was renamed or removed. Click to migrate to a new type",
-			"viewRoutes": "View routes for {name}",
-			"editEndpoints": "Configure endpoints for {name}"
+			"viewRoutes": "View resources and routes for {name}",
+			"editEndpoints": "Configure endpoints for {name}",
+			"resources": "Resources: {count}"
 		},
 		"import": {
 			"title": "Import from templates",
@@ -1101,7 +1102,8 @@
 			"throttled": "Rate limited. Retry later.",
 			"subForbidden": "Access denied. Check account permissions.",
 			"inactive": "Upstream account inactive. Check the site.",
-			"finishEdit": "Save or cancel the edit above before authorizing."
+			"finishEdit": "Save or cancel the edit above before authorizing.",
+			"groupModelsUnsupported": "This upstream version can no longer list models by group. Your previous authorization and last successful data were kept. Sync again with authorization that supports group model lists, or fetch models by key in Model mappings."
 		},
 		"supplier": {
 			"mappingTab": "Model mappings",
@@ -1259,7 +1261,7 @@
 			"note": "Note",
 			"notePlaceholder": "Optional note",
 			"deleteProvider": "Delete provider",
-			"confirmDelete": "Delete this provider? Delete any resources that still reference its endpoint first. Deletion returns a conflict while endpoint references or wallet history remain. Disable the provider to retain history.",
+			"confirmDelete": "Delete this provider, its accounts and resources? Groups will lose these resources but retain their model settings. Disable the provider to keep its resources.",
 			"apiKeyRequired": "API Key *",
 			"apiKeyHint": "Upstream credential. For project-scoped Vertex, use service account JSON.",
 			"legacyPerActionNotice": "This legacy configuration has separate generation and streaming endpoints. They are preserved on save.",
@@ -1280,15 +1282,15 @@
 			"modalTabs": "Provider settings",
 			"editHint": "Manage this account, protocol endpoints, and related routes.",
 			"newHint": "Set a name and request endpoints, then continue to accounts and keys.",
-			"routesBlocked": "Remove {count} related routes first",
+			"routesBlocked": "Remove or reassign the {count} legacy routes first.",
 			"relatedRoutes": {
-				"title": "Related routes",
-				"hint": "Route deletion takes effect immediately without saving. Remove all routes before deleting the provider. Select all applies to the current search results.",
+				"title": "Resources & routes",
+				"hint": "Actions apply to legacy model routes only. Deletions take effect immediately. Select all applies to current search results.",
 				"refresh": "Refresh",
 				"retry": "Retry",
 				"loadFailed": "Failed to load related routes",
-				"empty": "No related routes",
-				"emptyHint": "No routes reference this provider. You can delete the provider directly.",
+				"empty": "No legacy model routes",
+				"emptyHint": "Deletion also checks for endpoint references and wallet history.",
 				"search": "Search model, upstream, protocol, capability or group",
 				"deleteSelected": "Delete selected ({count})",
 				"summary": "{count} routes · {active} enabled",
@@ -1314,7 +1316,13 @@
 				"routeDetails": "Details for route {id}",
 				"matchedSummary": "Showing {matched} / {count}",
 				"autoCapability": "Auto match",
-				"autoCapabilityHint": "Selects the upstream endpoint for the matched request operation. The raw operation is *."
+				"autoCapabilityHint": "Selects the upstream endpoint for the matched request operation. The raw operation is *.",
+				"endpoint": "Uses this endpoint",
+				"legacy": "Legacy model routes",
+				"dynamic": "Dynamic inheritance (no models)",
+				"groupDisabled": "Group disabled",
+				"targetDisabled": "Target disabled",
+				"otherEndpoint": "Uses another provider’s endpoint"
 			},
 			"baseUrlHint": "Base URL + standard paths enables all capabilities.",
 			"endpointUrlPlaceholder": "Complete endpoint URL",

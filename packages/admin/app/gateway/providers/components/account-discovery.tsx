@@ -165,7 +165,7 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 			{canWrite && sub2 && <Sub2ApiAuthorization key={JSON.stringify([url, state.base_url, inherited])}
 				url={url} inherited={inherited} state={state} onKeyMode={onKeyMode}
 				sync={fields => submit({ body: { request_id: generateCustomProviderId(), version: state.version, ...fields } })} />}
-			{state.failure && <p role="alert" className="text-amber-800">{t('failed')} · {state.failure.scope} · {t.has(state.failure.code) ? t(state.failure.code) : common('requestFailed')}
+			{state.failure && <p role="alert" className="text-amber-800">{state.failure.code !== 'groupModelsUnsupported' && t('failed') + ' · ' + state.failure.scope + ' · '}{t.has(state.failure.code) ? t(state.failure.code) : common('requestFailed')}
 				{state.failure.code === 'identity' && ' · ' + t('switchAccount')}
 				{!sub2 && state.failure.code === 'unsupported' && ' · ' + t('checkSite')}</p>}
 			{state.rotation_pending && canWrite && <button type="button" className={button} disabled={state.running}

@@ -128,19 +128,82 @@ async function withResourceKeyStatus(repos: GatewayRepositories, rows: AdminProv
 	const resources = await sql`SELECT DISTINCT a.provider_id
 		FROM octafuse_gateway.moonlight_supplier_accounts a
 		JOIN octafuse_gateway.moonlight_resources r ON r.supplier_account_id = a.id
-		JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+		LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+		LEFT JOIN octafuse_gateway.providers endpoint ON endpoint.id = r.credential_ref
 		WHERE a.provider_id IN ${sql(rows.map(row => row.id))}
 			AND a.status = 'active' AND r.status = 'active'
-			AND btrim(c.api_key, ${' \t\n\r\f\v'}) NOT IN ('', ${PROVIDER_IMPORT_PENDING_API_KEY})`;
+			AND btrim(COALESCE(c.api_key, endpoint.api_key), ${' \t\n\r\f\v'}) NOT IN ('', ${PROVIDER_IMPORT_PENDING_API_KEY})`;
 	const keyed = new Set(resources.map(row => row.provider_id));
 	return rows.map(row => ({ ...row, has_resource_key: keyed.has(row.id) }));
 }
 
-export async function listProvidersService(repos: GatewayRepositories, env?: CatalogEnv): Promise<AdminProviderRow[]> {
+// Only the provider screens need usage. Other consumers of the provider list have separate permissions.
+async function withProviderUsage(repos: GatewayRepositories, rows: AdminProviderRow[], canReadRoutes: boolean | undefined, detail = false) {
+	const providers = await withResourceKeyStatus(repos, rows);
+	if (repos.client?.driver !== 'postgres' || canReadRoutes === undefined || !rows.length) return providers;
+	const sql = repos.client.raw;
+	// A resource may belong to one site and still reference another provider's endpoint.
+	// The OR matches it once when both IDs coincide. Only explicit credential_ref blocks DELETE.
+	// Count configured targets, even when the group or target is temporarily disabled.
+	const usage = await sql`WITH resources AS (
+		SELECT p.id AS provider_id, r.id AS resource_id, r.name AS resource, a.name AS account,
+			site.name AS site, COALESCE(r.credential_ref, a.provider_id) = p.id AS endpoint,
+			r.credential_ref = p.id AS explicit_endpoint
+		FROM octafuse_gateway.moonlight_resources r
+		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
+		JOIN octafuse_gateway.providers site ON site.id = a.provider_id
+		JOIN octafuse_gateway.providers p ON p.id = a.provider_id OR p.id = r.credential_ref
+		WHERE p.id IN ${sql(rows.map(row => row.id))}
+	), targets AS (
+		SELECT gr.resource_id, gr.gateway_group_id, gr.gateway_model_id, gr.enabled
+		FROM octafuse_gateway.moonlight_effective_group_model_resources gr
+		JOIN octafuse_gateway.moonlight_group_models gm USING (gateway_group_id, gateway_model_id)
+		WHERE ${canReadRoutes} AND gr.resource_id IN (SELECT resource_id FROM resources)
+	), refs AS (
+		SELECT gr.resource_id, g.id AS group_id, g.name AS group_name, g.enabled AS group_enabled, gr.enabled AS target_enabled,
+			m.id AS model_id, m.name AS model
+		FROM targets gr
+		JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = gr.gateway_group_id
+		JOIN octafuse_gateway.moonlight_gateway_models m ON m.id = gr.gateway_model_id
+		UNION ALL
+		-- A dynamic attachment can exist before its first model mapping.
+		SELECT gr.resource_id, g.id, g.name, g.enabled, gr.enabled, NULL, NULL
+		FROM octafuse_gateway.moonlight_gateway_group_resources gr
+		JOIN octafuse_gateway.moonlight_gateway_groups g ON g.id = gr.gateway_group_id AND NOT g.model_routing_enabled
+		WHERE ${canReadRoutes} AND gr.resource_id IN (SELECT resource_id FROM resources)
+			AND NOT EXISTS (SELECT 1 FROM targets t
+			WHERE t.gateway_group_id = gr.gateway_group_id AND t.resource_id = gr.resource_id)
+	)
+	SELECT r.provider_id, count(DISTINCT r.resource_id)::int AS resource_count,
+		count(DISTINCT r.resource_id) FILTER (WHERE r.explicit_endpoint)::int AS endpoint_ref_count,
+		count(DISTINCT refs.group_id)::int AS group_count,
+		${detail ? sql`jsonb_agg(to_jsonb(r) - 'provider_id' - 'explicit_endpoint' || jsonb_build_object(
+			'group_id', refs.group_id, 'group_name', refs.group_name, 'group_enabled', refs.group_enabled,
+			'target_enabled', refs.target_enabled, 'model_id', refs.model_id, 'model', refs.model)
+			ORDER BY r.site, r.account, r.resource, r.resource_id, refs.group_name, refs.model)` : sql`NULL`} AS details
+	FROM resources r LEFT JOIN refs USING (resource_id) GROUP BY r.provider_id`;
+	const wallets = await sql`SELECT DISTINCT a.provider_id FROM octafuse_gateway.moonlight_supplier_accounts a
+		JOIN octafuse_gateway.moonlight_supplier_wallets w ON w.account_id = a.id
+		WHERE a.provider_id IN ${sql(rows.map(row => row.id))}`;
+	const walletSites = new Set(wallets.map(row => row.provider_id));
+	const byProvider = new Map(usage.map(row => [row.provider_id, row]));
+	return providers.map(provider => {
+		const row = byProvider.get(provider.id);
+		return { ...provider, usage: {
+			resource_count: row?.resource_count ?? 0,
+			endpoint_ref_count: row?.endpoint_ref_count ?? 0,
+			has_wallet: walletSites.has(provider.id),
+			group_count: canReadRoutes ? row?.group_count ?? 0 : null,
+			references: detail ? row?.details ?? [] : undefined,
+		} };
+	});
+}
+
+export async function listProvidersService(repos: GatewayRepositories, env?: CatalogEnv, canReadRoutes?: boolean): Promise<AdminProviderRow[]> {
 	const providers = (await repos.providers.listProviders()) as AdminProviderRow[];
 	if (providers.length === 0) return [];
 	const catalog = await readProviderPresentationCatalog(env);
-	return withResourceKeyStatus(repos, providers.map(provider => enrichProviderRow(provider, catalog)));
+	return withProviderUsage(repos, providers.map(provider => enrichProviderRow(provider, catalog)), canReadRoutes);
 }
 
 export async function listProviderKindLabelsByKindService(env?: CatalogEnv): Promise<Record<string, ProviderKindLabels>> {
@@ -194,11 +257,11 @@ export async function createProviderService(
 }
 
 /** 单条供应商（脱敏）；不存在抛 `notFound`。 */
-export async function getProviderService(repos: GatewayRepositories, id: string, env?: CatalogEnv): Promise<AdminProviderRow> {
+export async function getProviderService(repos: GatewayRepositories, id: string, env?: CatalogEnv, canReadRoutes?: boolean): Promise<AdminProviderRow> {
 	const provider = await repos.providers.getProviderRowById(id);
 	if (!provider) throw notFound('Provider not found');
 	const row = enrichProviderRow(provider as AdminProviderRow, await readProviderPresentationCatalog(env));
-	const [result] = await withResourceKeyStatus(repos, [row]);
+	const [result] = await withProviderUsage(repos, [row], canReadRoutes, true);
 	return result;
 }
 

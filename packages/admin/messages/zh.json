@@ -838,7 +838,7 @@
 	"providers": {
 		"list": {
 			"provider": "供应商",
-			"routes": "关联路由",
+			"routes": "资源与路由",
 			"protocols": "协议",
 			"keyAndQuota": "密钥与额度",
 			"status": "启用状态"
@@ -872,11 +872,11 @@
 			"keySet": "已填密钥",
 			"disabled": "已禁用",
 			"noEndpoint": "未配置端点",
-			"noRoutes": "未关联路由",
-			"routes": "{count} 条路由",
-			"routesPlural": "{count} 条路由",
+			"noRoutes": "未关联旧路由",
+			"routes": "{count} 条旧路由",
+			"routesPlural": "{count} 条旧路由",
 			"activeRoutes": "{count} 条启用",
-			"enabledRouteRatio": "{active} / {total} 条路由已启用",
+			"enabledRouteRatio": "旧路由已启用 {active}/{total}",
 			"routesTitle": "{routes}；{active}",
 			"placeholder": "占位",
 			"copyApiKey": "复制 API Key",
@@ -909,8 +909,9 @@
 			"officialUpdateTitle": "官方模板有更新，点击查看并同步",
 			"kindOrphaned": "类型需迁移",
 			"kindOrphanedTitle": "官方模板已改名或下线，点击迁移到新类型",
-			"viewRoutes": "查看 {name} 的关联路由",
-			"editEndpoints": "配置 {name} 的协议端点"
+			"viewRoutes": "查看 {name} 的资源与路由",
+			"editEndpoints": "配置 {name} 的协议端点",
+			"resources": "{count} 个资源"
 		},
 		"import": {
 			"title": "从模板导入",
@@ -1101,7 +1102,8 @@
 			"throttled": "上游请求过于频繁，请稍后重试。",
 			"subForbidden": "上游拒绝访问，请核对账号权限。",
 			"inactive": "上游账号已停用，请在上游检查状态。",
-			"finishEdit": "请先保存或取消上方编辑，再进行账号授权。"
+			"finishEdit": "请先保存或取消上方编辑，再进行账号授权。",
+			"groupModelsUnsupported": "当前上游版本无法再按分组获取模型，已保留原授权和上次成功数据。请使用支持按分组获取模型的授权重新同步，或在模型映射中按调用 Key 获取模型。"
 		},
 		"supplier": {
 			"mappingTab": "模型映射",
@@ -1259,7 +1261,7 @@
 			"note": "备注",
 			"notePlaceholder": "可选备注",
 			"deleteProvider": "删除供应商",
-			"confirmDelete": "删除此供应商？若仍有资源引用其端点，请先删除对应资源。存在端点引用或钱包历史时删除会返回冲突。停用供应商可保留历史。",
+			"confirmDelete": "删除此供应商及其账号和资源？分组会移除这些资源，保留组内模型配置。若要保留资源，请停用供应商。",
 			"apiKeyRequired": "API Key *",
 			"apiKeyHint": "上游访问凭证；项目级 Vertex 请粘贴服务账号 JSON。",
 			"legacyPerActionNotice": "旧版配置包含独立的生成与流式端点，保存时会原样保留。",
@@ -1280,15 +1282,15 @@
 			"modalTabs": "供应商设置",
 			"editHint": "管理供应商账号、协议端点和关联路由。",
 			"newHint": "填写名称和调用端点，创建后进入账号与 Key。",
-			"routesBlocked": "请先移除 {count} 条关联路由",
+			"routesBlocked": "请先移除或改绑 {count} 条旧路由。",
 			"relatedRoutes": {
-				"title": "关联路由",
-				"hint": "删除路由立即生效，无需保存；移除全部路由后可删除供应商。全选仅选择当前搜索结果。",
+				"title": "资源与路由",
+				"hint": "仅操作旧版模型路由。删除立即生效，全选只包含当前搜索结果。",
 				"refresh": "刷新",
 				"retry": "重试",
 				"loadFailed": "关联路由加载失败",
-				"empty": "暂无关联路由",
-				"emptyHint": "该供应商没有路由引用，可以直接删除供应商。",
+				"empty": "暂无旧版模型路由",
+				"emptyHint": "删除供应商前还会检查端点引用和钱包历史。",
 				"search": "搜索模型、上游、协议、能力或分组",
 				"deleteSelected": "删除所选（{count}）",
 				"summary": "{count} 条路由 · {active} 条启用",
@@ -1314,7 +1316,13 @@
 				"routeDetails": "路由 {id} 的详情",
 				"matchedSummary": "显示 {matched} / {count} 条",
 				"autoCapability": "自动匹配",
-				"autoCapabilityHint": "根据匹配到的请求能力选择上游端点；原始能力标识为 *。"
+				"autoCapabilityHint": "根据匹配到的请求能力选择上游端点；原始能力标识为 *。",
+				"endpoint": "引用此端点",
+				"legacy": "旧版模型路由",
+				"dynamic": "动态继承（暂无模型）",
+				"groupDisabled": "分组已停用",
+				"targetDisabled": "目标已停用",
+				"otherEndpoint": "使用其他供应商端点"
 			},
 			"baseUrlHint": "Base URL + 标准路径，支持全部能力。",
 			"endpointUrlPlaceholder": "完整端点 URL",

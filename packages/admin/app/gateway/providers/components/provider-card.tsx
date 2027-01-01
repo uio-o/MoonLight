@@ -70,12 +70,6 @@ const STATUS_BADGE: Record<ProviderKeyStatusKind, string> = {
 export const PROVIDER_LIST_COLUMNS =
 	'xl:grid-cols-[minmax(0,1.25fr)_7rem_minmax(0,1.4fr)_minmax(0,0.85fr)_minmax(0,0.8fr)]';
 
-function routeUsageClass(routesCount: number, activeRoutesCount: number): string {
-	if (routesCount <= 0) return 'text-slate-500';
-	if (activeRoutesCount > 0) return 'text-emerald-700';
-	return 'text-amber-800';
-}
-
 export function ProviderCard(props: ProviderCardProps) {
 	const {
 		view = 'cards',
@@ -110,18 +104,12 @@ export function ProviderCard(props: ProviderCardProps) {
 	const apiKeyFeedbackId = `provider-api-key:${provider.id}`;
 	const routesCount = Number(provider.routes_count ?? 0);
 	const activeRoutesCount = Number(provider.active_routes_count ?? 0);
-	const routesLabel =
-		routesCount === 1
-			? t('routes', { count: routesCount })
-			: t('routesPlural', { count: routesCount });
-
-	const routeTitle =
-		routesCount <= 0
-			? t('noRoutes')
-			: t('routesTitle', {
-					routes: routesLabel,
-					active: t('activeRoutes', { count: activeRoutesCount }),
-				});
+	const usage = provider.usage;
+	const routeTitle = [
+		usage && t('resources', { count: usage.resource_count }),
+		permissions.includes('routes.read') && usage?.group_count != null && tSupplier('mappingReferences', { count: usage.group_count }),
+		routesCount > 0 && t('enabledRouteRatio', { active: activeRoutesCount, total: routesCount }),
+	].filter(Boolean).join(' · ') || t('noRoutes');
 
 	const kindLabel = providerKindDisplayLabel(provider, locale, tKind('custom'));
 	const showKind = Boolean(
@@ -224,22 +212,11 @@ export function ProviderCard(props: ProviderCardProps) {
 					type="button"
 					onClick={() => onViewRoutes(provider)}
 					title={routeTitle}
-					aria-label={t('viewRoutes', { name: provider.name })}
+					aria-label={t('viewRoutes', { name: provider.name }) + ' · ' + routeTitle}
 					className="group/route provider-route-link -mx-1.5 inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md px-1.5 py-1 text-left text-xs leading-5 text-gray-600 transition-colors hover:bg-gray-100/80 hover:text-gray-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-500"
 				>
 					<span className="provider-route-symbol" aria-hidden><ShareIcon className="h-3.5 w-3.5" /></span>
-					{routesCount <= 0 ? (
-						<span>{t('noRoutes')}</span>
-					) : isList ? (
-						<>
-							<span>{routesLabel}</span>
-							<span className={isActive ? routeUsageClass(routesCount, activeRoutesCount) : 'text-gray-500'}>{t('activeRoutes', { count: activeRoutesCount })}</span>
-						</>
-					) : (
-						<span className={`tabular-nums ${isActive ? routeUsageClass(routesCount, activeRoutesCount) : 'text-gray-500'}`}>
-							{t('enabledRouteRatio', { active: activeRoutesCount, total: routesCount })}
-						</span>
-					)}
+					<span className="tabular-nums">{routeTitle}</span>
 					<ArrowUpRightIcon
 						className="h-3 w-3 text-gray-400 opacity-0 transition-opacity group-hover/route:opacity-100"
 						aria-hidden

@@ -299,6 +299,7 @@ export type AdminModelsImportOutput = {
 
 /** ---------- 列表/详情行（与 D1 + JOIN 列对齐） ---------- */
 export type AdminProviderRow = {
+	usage?: import('@/lib/types').ProviderUsage;
 	version?: string;
 	id: string;
 	name: string;

@@ -3,6 +3,7 @@
  */
 import { Hono } from "hono";
 import type { AdminEnv } from "@/lib/admin-env";
+import { hasAdminPermission } from "@/lib/admin-principal";
 import { requireAdminPrincipal } from "@/lib/middleware/admin-auth";
 import { getProviderCatalog } from "@/lib/provider-catalog";
 import { loadProviderCatalog } from "@/lib/catalog/catalog-loader";
@@ -43,7 +44,7 @@ adminProvidersRoutes.get("/", async (c) => {
 	try {
 		const repos = c.get("repositories");
 		const [data, kind_labels_by_kind] = await Promise.all([
-			listProvidersService(repos, c.env),
+			listProvidersService(repos, c.env, hasAdminPermission(c.get("principal"), "routes.read")),
 			listProviderKindLabelsByKindService(c.env),
 		]);
 		return c.json(
@@ -228,7 +229,7 @@ adminProvidersRoutes.get("/:id", async (c) => {
 	const id = c.req.param("id");
 	try {
 		const repos = c.get("repositories");
-		const provider = await getProviderService(repos, id, c.env);
+		const provider = await getProviderService(repos, id, c.env, hasAdminPermission(c.get("principal"), "routes.read"));
 		return c.json(normalizeApiTimeFields({ success: true, data: provider }));
 	} catch (error) {
 		return handleAdminRouteError(c, error, "Failed to get provider");

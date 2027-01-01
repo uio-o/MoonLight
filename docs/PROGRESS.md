@@ -4,6 +4,14 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## 供应商引用与 New API 重新授权（2027-01-01）
+
+在候选 `kettu/moonlight-provider-config` 的 `8f78c6c58ff2` 上接续。供应商「资源与路由」（Resources & routes）按账号归属和实际端点查询，分组按 ID 去重。整组动态继承、逐模型配置和暂时停用的目标均保留引用，旧版 `model_routes` 单列。查看组名、模型与目标状态需要 `routes.read`。供应商有显式端点引用、旧路由或钱包历史时禁用删除。普通自有资源随站点删除，确认框说明对组内资源的影响。
+
+New API 首次旧版授权、同身份新版授权后，连续两次切回不支持按组读取模型的旧版本，验证返回 200、同步返回 422。仅丢失既有分区且适配器明确标记不支持时提示恢复路径。核对成功快照、最近成功时间、沿用已保存授权同步和新版重新授权恢复。空列表、模型响应错误及倍率缺失继续沿用原错误分类。
+
+Node.js 24.24.0、回环 PostgreSQL 16 临时空库、55 项迁移、本机合成上游。在管理包执行 `node --import tsx --test --test-concurrency=1 lib/routes/admin/{account-access,discovery,sub2api,supplier,supplier-models}.integration.test.ts lib/services/admin/providers-service.test.ts app/gateway/providers/provider-api.test.ts app/gateway/providers/components/{new-api-authorization,supplier-mutation-error}.test.ts`，80 项通过，零跳过。弹窗错误回显调整后复跑供应商接口和四语错误组件测试 29 项通过，临时 DOM 夹具验证 5 个删除与重试场景。四语各 5,197 个键。管理端类型检查、定向 ESLint 和临时副本 standalone 构建通过。新回环实例的供应商列表、Key 页和抽查的脚本与样式均返回 200。原验收库只读核对旧账号与旧资源指向一个分组，一条显式端点引用，零条旧路由。桌面浏览器交由主会话复验。回退可撤销本节对应提交并重建 Admin。
+
 ## 供应商端点与 Key 独立复核返修（2027-01-01）
 
 在候选分支 `kettu/moonlight-provider-config` 的 `60810c5133fa` 上接续。列表与详情使用同一调用 Key 判定。账号和资源须启用，凭据须非空白且非导入占位值。供应商是否启用独立显示，旧默认凭据继续参与原有状态判定。

@@ -14,7 +14,7 @@ export type DiscoverySnapshot = {
 	items: DiscoveryItem[];
 };
 export type DiscoveryRead = (path: string, scope: string) => Promise<unknown>;
-export type FailureCode = 'invalid' | 'forbidden' | 'access' | 'identity' | 'revoked' | 'timeout' | 'network' | 'limit' | 'drift' | 'storage' | 'unsupported'
+export type FailureCode = 'invalid' | 'groupModelsUnsupported' | 'forbidden' | 'access' | 'identity' | 'revoked' | 'timeout' | 'network' | 'limit' | 'drift' | 'storage' | 'unsupported'
 	| 'captcha' | 'invalidCode' | 'loginFailed' | 'refreshExpired' | 'throttled' | 'subForbidden' | 'inactive';
 export class DiscoveryError extends Error {
 	constructor(readonly scope: string, readonly code: FailureCode = 'invalid') {

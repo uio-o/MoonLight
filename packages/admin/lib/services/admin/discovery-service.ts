@@ -43,16 +43,19 @@ async function audit(sql: Transaction, { actor, account }: Target, id: string, h
 
 async function publish(sql: Transaction, account: string, id: string, snapshot: DiscoverySnapshot) {
 	// Sub2API filters channels by account access. Only groups still visible after both reads need their old model partitions.
-	const groups = new Map(snapshot.items.filter(i => i.kind === 'group').map(i => [i.external_id, new Set(i.metadata.modelScopes)]));
+	const groups = new Map(snapshot.items.filter(i => i.kind === 'group').map(i => [i.external_id, {
+		scopes: new Set(i.metadata.modelScopes), unsupported: i.metadata.modelState === 'unsupported',
+	}]));
 	// Keep explicit empty partitions too. Older snapshots only recorded scopes on model rows.
 	const previous = await sql`SELECT group_key, jsonb_array_elements_text(metadata->'modelScopes') AS scope
 		FROM octafuse_gateway.moonlight_discovery_items WHERE account_id = ${account} AND kind = 'group' AND removed_at IS NULL
 		UNION SELECT group_key, scope FROM octafuse_gateway.moonlight_discovery_items
 		WHERE account_id = ${account} AND kind = 'model' AND removed_at IS NULL`;
 	for (const prior of previous) {
-		const scopes = groups.get(prior.group_key);
-		if (scopes && !scopes.has(prior.scope)) {
-			throw new DiscoveryError('groups.' + prior.group_key + '.models');
+		const group = groups.get(prior.group_key);
+		if (group && !group.scopes.has(prior.scope)) {
+			const unsupported = snapshot.summary.adapter === 'new_api@0.x' && group.unsupported;
+			throw new DiscoveryError('groups.' + prior.group_key + '.models', unsupported ? 'groupModelsUnsupported' : 'invalid');
 		}
 	}
 	const items = JSON.stringify(snapshot.items);

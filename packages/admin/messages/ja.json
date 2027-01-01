@@ -838,7 +838,7 @@
 	"providers": {
 		"list": {
 			"provider": "プロバイダー",
-			"routes": "ルート",
+			"routes": "リソースとルート",
 			"protocols": "プロトコル",
 			"keyAndQuota": "API キーと利用枠",
 			"status": "状態"
@@ -872,11 +872,11 @@
 			"keySet": "キー設定済み",
 			"disabled": "無効",
 			"noEndpoint": "エンドポイント未設定",
-			"noRoutes": "Route なし",
-			"routes": "{count} Route",
-			"routesPlural": "{count} Routes",
+			"noRoutes": "旧ルートなし",
+			"routes": "旧ルート {count} 件",
+			"routesPlural": "旧ルート {count} 件",
 			"activeRoutes": "{count} 件有効",
-			"enabledRouteRatio": "{active} / {total} 件のルートが有効",
+			"enabledRouteRatio": "有効な旧ルート {active}/{total}",
 			"routesTitle": "{routes}；{active}",
 			"placeholder": "プレースホルダ",
 			"copyApiKey": "API キーをコピー",
@@ -909,8 +909,9 @@
 			"officialUpdateTitle": "公式テンプレートが変更されました。クリックして確認・同期",
 			"kindOrphaned": "タイプの移行が必要",
 			"kindOrphanedTitle": "公式テンプレートの名称変更または廃止。クリックして新しいタイプへ移行",
-			"viewRoutes": "{name} の関連ルートを表示",
-			"editEndpoints": "{name} のエンドポイントを設定"
+			"viewRoutes": "{name} のリソースとルートを表示",
+			"editEndpoints": "{name} のエンドポイントを設定",
+			"resources": "リソース {count} 件"
 		},
 		"import": {
 			"title": "テンプレートからインポート",
@@ -1101,7 +1102,8 @@
 			"throttled": "リクエストが多すぎます。後で再試行してください。",
 			"subForbidden": "上流に拒否されました。権限を確認してください。",
 			"inactive": "上流アカウントが無効です。状態を確認してください。",
-			"finishEdit": "上の編集を保存またはキャンセルしてから認証してください。"
+			"finishEdit": "上の編集を保存またはキャンセルしてから認証してください。",
+			"groupModelsUnsupported": "現在の上流バージョンではグループ別のモデルを取得できません。以前の認証情報と前回成功時のデータを保持しました。グループ別取得に対応した認証で再同期するか、モデルマッピングで呼び出しキーごとにモデルを取得してください。"
 		},
 		"supplier": {
 			"mappingTab": "モデルマッピング",
@@ -1259,7 +1261,7 @@
 			"note": "メモ",
 			"notePlaceholder": "任意のメモ",
 			"deleteProvider": "Provider を削除",
-			"confirmDelete": "このプロバイダーを削除しますか？エンドポイントを参照するリソースを先に削除してください。参照またはウォレット履歴がある場合、削除は競合になります。履歴を残すには無効にしてください。",
+			"confirmDelete": "このプロバイダーと配下のアカウント、リソースを削除しますか？ グループからリソースが外れ、モデル設定は残ります。リソースを残すにはプロバイダーを無効にしてください。",
 			"apiKeyRequired": "API Key *",
 			"apiKeyHint": "上流の認証情報。プロジェクト指定の Vertex はサービスアカウント JSON を使用します。",
 			"legacyPerActionNotice": "旧設定には生成とストリーミングの個別エンドポイントがあります。保存時にそのまま維持します。",
@@ -1280,15 +1282,15 @@
 			"modalTabs": "プロバイダー設定",
 			"editHint": "アカウント、プロトコルのエンドポイント、関連ルートを管理します。",
 			"newHint": "名前とエンドポイントを設定し、作成後にアカウントとキーに進みます。",
-			"routesBlocked": "先に関連ルート {count} 件を削除",
+			"routesBlocked": "先に旧ルート {count} 件を削除するか、割り当てを変更してください。",
 			"relatedRoutes": {
-				"title": "関連ルート",
-				"hint": "ルート削除は保存不要で即時に反映されます。すべてのルートを削除するとプロバイダーを削除できます。全選択は現在の検索結果のみが対象です。",
+				"title": "リソースとルート",
+				"hint": "操作対象は旧モデルルートのみです。削除は即時に反映されます。全選択は現在の検索結果が対象です。",
 				"refresh": "更新",
 				"retry": "再試行",
 				"loadFailed": "関連ルートの読み込みに失敗しました",
-				"empty": "関連ルートはありません",
-				"emptyHint": "このプロバイダーを参照するルートはありません。プロバイダーを削除できます。",
+				"empty": "旧モデルルートはありません",
+				"emptyHint": "削除時はエンドポイントの参照とウォレット履歴も確認します。",
 				"search": "モデル・上流・プロトコル・機能・グループを検索",
 				"deleteSelected": "選択項目を削除（{count}）",
 				"summary": "{count} ルート · {active} 有効",
@@ -1314,7 +1316,13 @@
 				"routeDetails": "ルート {id} の詳細",
 				"matchedSummary": "{matched} / {count} 件表示",
 				"autoCapability": "自動マッチ",
-				"autoCapabilityHint": "一致したリクエスト機能に応じて上流エンドポイントを選択します。元の識別子は * です。"
+				"autoCapabilityHint": "一致したリクエスト機能に応じて上流エンドポイントを選択します。元の識別子は * です。",
+				"endpoint": "このエンドポイントを参照",
+				"legacy": "旧モデルルート",
+				"dynamic": "動的継承（モデルなし）",
+				"groupDisabled": "グループ無効",
+				"targetDisabled": "ターゲット無効",
+				"otherEndpoint": "別のプロバイダーのエンドポイントを使用"
 			},
 			"baseUrlHint": "Base URL + 標準パスですべての機能を有効化。",
 			"endpointUrlPlaceholder": "完全なエンドポイント URL",

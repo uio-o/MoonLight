@@ -19,8 +19,8 @@ export function supplierMutationError(status: number, code: string | undefined, 
 	}
 }
 
-export async function loadSupplierData<T>(url: string): Promise<T> {
-	const response = await fetch(url, { cache: 'no-store' });
+export async function loadSupplierData<T>(url: string, signal?: AbortSignal): Promise<T> {
+	const response = await fetch(url, { cache: 'no-store', signal });
 	const result = await readApiJson<T>(response);
 	if (!response.ok || !result.success || !result.data) {
 		throw new RequestError('', response.status, result.code);

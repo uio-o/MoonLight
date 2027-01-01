@@ -142,7 +142,29 @@ export const API_KEY_BUDGET_AUDIT_SOURCE_CHANNELS = [
   'period_reset',
 ] as const;
 
+export type ProviderUsage = {
+  resource_count: number;
+  /** Only explicit credential_ref values prevent deletion. */
+  endpoint_ref_count: number;
+  has_wallet: boolean;
+  group_count: number | null;
+  references?: {
+    resource_id: string;
+    resource: string;
+    account: string;
+    site: string;
+    endpoint: boolean;
+    group_id: string | null;
+    group_name: string | null;
+    group_enabled: boolean | null;
+    target_enabled: boolean | null;
+    model_id: string | null;
+    model: string | null;
+  }[];
+};
+
 export interface GatewayProvider {
+  usage?: ProviderUsage;
   version?: string;
   id: string;
   name: string;

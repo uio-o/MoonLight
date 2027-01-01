@@ -612,32 +612,36 @@ export function ProviderModal(props: ProviderModalProps) {
 	const permissions = useAdminPagePermissions();
 	const canWrite = permissions.includes("providers.write");
 	const canReadRoutes = permissions.includes("routes.read");
+	const [activeTab, setActiveTab] = useState<
+		"basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings"
+	>("basic");
+	const managingResources = activeTab === "supplier" || activeTab === "mappings";
 	const routesState = useProviderRoutes(
-		open && canReadRoutes ? editingProvider?.id ?? null : null,
+		open && !managingResources ? editingProvider?.id ?? null : null,
+		canReadRoutes,
 		onRoutesChanged
 	);
 	const [supplierBusy, setSupplierBusy] = useState(false);
 	const tSupplier = useTranslations("providers.supplier");
 	const busy = supplierBusy || isSaving || isDeleting || routesState.isDeleting;
-	const relatedCount = canReadRoutes ? routesState.routes.length : Number(editingProvider?.routes_count ?? 0);
-	const deleteDisabled =
-		busy || (canReadRoutes && !routesState.ready) || relatedCount > 0;
-	const deleteDisabledReason = canReadRoutes && routesState.error
+	const usage = routesState.provider?.usage;
+	const legacyCount = Math.max(routesState.routes.length, routesState.provider?.routes_count ?? 0);
+	const deleteDisabledReason = routesState.error
 		? t("relatedRoutes.loadFailed")
-		: canReadRoutes && !routesState.ready
+		: !routesState.ready
 		? tCommon("loading")
-		: relatedCount > 0
-		? t("routesBlocked", { count: relatedCount })
+		: usage?.endpoint_ref_count
+		? tSupplier("providerEndpointInUse")
+		: usage?.has_wallet
+		? tSupplier("providerWalletHistoryRetained")
+		: legacyCount > 0
+		? t("routesBlocked", { count: legacyCount })
 		: isSaving
 		? tCommon("saving")
 		: isDeleting || routesState.isDeleting
 		? tCommon("deleting")
 		: undefined;
-
-	const [activeTab, setActiveTab] = useState<
-		"basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings"
-	>("basic");
-	const managingResources = activeTab === "supplier" || activeTab === "mappings";
+	const deleteDisabled = busy || Boolean(deleteDisabledReason);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const titleId = useId();
 	const tabsId = useId();
@@ -661,7 +665,7 @@ export function ProviderModal(props: ProviderModalProps) {
 			label: t("paramsSettings"),
 			Icon: Cog6ToothIcon,
 		},
-		...(editingProvider && canReadRoutes
+		...(editingProvider
 			? [
 					{
 						key: "routes" as const,
@@ -687,9 +691,9 @@ export function ProviderModal(props: ProviderModalProps) {
 	const catalogLinks = savedKind?.catalog_links ?? selectedKind?.links;
 
 	useEffect(() => {
-		setActiveTab(editingProvider?.id && (initialTab !== "routes" || canReadRoutes) ? initialTab : "basic");
+		setActiveTab(editingProvider?.id ? initialTab : "basic");
 		setShowEndpointsJson(false);
-	}, [open, editingProvider?.id, duplicateSourceId, initialTab, canReadRoutes]);
+	}, [open, editingProvider?.id, duplicateSourceId, initialTab]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -872,17 +876,6 @@ export function ProviderModal(props: ProviderModalProps) {
 							>
 								<Icon className="hidden h-4 w-4 sm:block" aria-hidden />
 								{label}
-								{key === "routes" && routesState.ready ? (
-									<span
-										className={`rounded-full px-2 py-0.5 text-xs ${
-											activeTab === key
-												? "bg-gray-50 text-gray-800"
-												: "bg-gray-100 text-gray-600"
-										}`}
-									>
-										{routesState.routes.length}
-									</span>
-								) : null}
 							</button>
 						))}
 					</div>
@@ -1195,10 +1188,13 @@ export function ProviderModal(props: ProviderModalProps) {
 									initialAccount={initialAccount}
 									initialResource={initialResource}
 									visible={managingResources} mapping={activeTab === "mappings"}
-									onOpenMapping={() => setActiveTab("mappings")} canWrite={canWrite} setBusy={setSupplierBusy} />
+									onOpenMapping={() => setActiveTab("mappings")} canWrite={canWrite} setBusy={busy => {
+										setSupplierBusy(busy);
+										if (!busy) void onRoutesChanged();
+									}} />
 							</section>
 						)}
-						{editingProvider && canReadRoutes ? (
+						{editingProvider ? (
 							<section
 								hidden={activeTab !== "routes"}
 								role="tabpanel"
@@ -1208,6 +1204,7 @@ export function ProviderModal(props: ProviderModalProps) {
 								<ProviderRelatedRoutes
 									key={editingProvider.id}
 									state={routesState}
+									canReadRoutes={canReadRoutes}
 									disabled={busy || !permissions.includes("routes.write")}
 								/>
 							</section>

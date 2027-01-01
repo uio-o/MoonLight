@@ -58,7 +58,7 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		assert.equal(res.status, 200);
 		const text = await res.text();
 		for (const token of [...tokens, legacyToken, discarded]) assert.ok(!text.includes(token));
-		return JSON.parse(text).data as Awaited<ReturnType<typeof readDiscovery>> & Record<string, unknown>;
+		return JSON.parse(text).data as Awaited<ReturnType<typeof readDiscovery>> & Record<string, unknown> & { failure: { code: string; scope: string } | null };
 	}
 	async function sync(status = 200, endpoint = path, fields = {}) {
 		const body = { version: (await read(endpoint)).version, request_id: crypto.randomUUID(), ...fields };
@@ -185,6 +185,7 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		assert.deepEqual(failed.items, good.items);
 		assert.deepEqual(failed.summary, good.summary);
 		assert.ok(failed.failure);
+		if (fault === 'models' || fault === 'empty' || fault === 'ratio') assert.equal(failed.failure.code, 'invalid');
 		if (fault === 'storage') assert.deepEqual(failed.failure, { scope: 'snapshot', code: 'storage' });
 	}
 	state.fault = '';
@@ -338,4 +339,21 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	assert.equal(bound.items.length, 2);
 	assert.ok(bound.items.every(item => item.metadata.modelState === 'unsupported'));
 	assert.equal((await sync(200, legacyPath)).subject, '1');
+	const modern = { base_url: base, management_token: tokens[0] };
+	const current = await sync(200, legacyPath, modern);
+	const downgrade = { base_url: base, management_token: legacyToken, user_id: '1' };
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const verified = await request(legacyPath, 'POST', { ...downgrade, verify: true,
+			request_id: crypto.randomUUID(), version: (await read(legacyPath)).version });
+		assert.equal(verified.status, 200);
+		const rejected = await sync(422, legacyPath, downgrade);
+		assert.equal(rejected.failure?.code, 'groupModelsUnsupported');
+		assert.equal(rejected.snapshot_id, current.snapshot_id);
+		assert.equal(rejected.last_discovered_at, current.last_discovered_at);
+		assert.deepEqual(rejected.summary, current.summary);
+		assert.deepEqual(rejected.items, current.items);
+	}
+	// Sync without supplying a token must still use the successful modern authorization.
+	assert.deepEqual((await sync(200, legacyPath)).summary, current.summary);
+	assert.equal((await sync(200, legacyPath, modern)).failure, null);
 });

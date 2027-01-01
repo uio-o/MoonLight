@@ -838,7 +838,7 @@
 	"providers": {
 		"list": {
 			"provider": "공급자",
-			"routes": "라우트",
+			"routes": "리소스 및 경로",
 			"protocols": "프로토콜",
 			"keyAndQuota": "API 키 및 할당량",
 			"status": "상태"
@@ -872,11 +872,11 @@
 			"keySet": "키 설정됨",
 			"disabled": "비활성",
 			"noEndpoint": "엔드포인트 없음",
-			"noRoutes": "Route 없음",
-			"routes": "Route {count}개",
-			"routesPlural": "Route {count}개",
+			"noRoutes": "기존 경로 없음",
+			"routes": "기존 경로 {count}개",
+			"routesPlural": "기존 경로 {count}개",
 			"activeRoutes": "활성 {count}개",
-			"enabledRouteRatio": "라우트 {total}개 중 {active}개 활성화",
+			"enabledRouteRatio": "활성 기존 경로 {active}/{total}",
 			"routesTitle": "{routes}; {active}",
 			"placeholder": "플레이스홀더",
 			"copyApiKey": "API 키 복사",
@@ -909,8 +909,9 @@
 			"officialUpdateTitle": "공식 템플릿이 변경되었습니다. 클릭하여 확인하고 동기화",
 			"kindOrphaned": "유형 이전 필요",
 			"kindOrphanedTitle": "공식 템플릿 이름이 바뀌었거나 삭제되었습니다. 클릭하여 새 유형으로 이전",
-			"viewRoutes": "{name}의 연결 라우트 보기",
-			"editEndpoints": "{name}의 엔드포인트 설정"
+			"viewRoutes": "{name}의 리소스 및 경로 보기",
+			"editEndpoints": "{name}의 엔드포인트 설정",
+			"resources": "리소스 {count}개"
 		},
 		"import": {
 			"title": "템플릿에서 가져오기",
@@ -1101,7 +1102,8 @@
 			"throttled": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
 			"subForbidden": "접근이 거부되었습니다. 계정 권한을 확인하세요.",
 			"inactive": "업스트림 계정이 비활성화되었습니다. 상태를 확인하세요.",
-			"finishEdit": "위 편집을 저장하거나 취소한 후 인증하세요."
+			"finishEdit": "위 편집을 저장하거나 취소한 후 인증하세요.",
+			"groupModelsUnsupported": "현재 업스트림 버전에서는 그룹별 모델을 가져올 수 없습니다. 기존 인증 정보와 마지막으로 동기화된 데이터를 유지했습니다. 그룹별 모델 조회를 지원하는 인증 정보로 다시 동기화하거나 모델 매핑에서 호출 키별로 모델을 가져오세요."
 		},
 		"supplier": {
 			"mappingTab": "모델 매핑",
@@ -1259,7 +1261,7 @@
 			"note": "메모",
 			"notePlaceholder": "선택적 메모",
 			"deleteProvider": "Provider 삭제",
-			"confirmDelete": "이 공급자를 삭제할까요? 엔드포인트를 참조하는 리소스가 있으면 먼저 해당 리소스를 삭제하세요. 참조 또는 지갑 기록이 있으면 삭제 요청은 충돌을 반환합니다. 기록을 보존하려면 공급자를 비활성화하세요.",
+			"confirmDelete": "이 공급자와 소속 계정 및 리소스를 삭제할까요? 그룹에서 해당 리소스가 제거되며 모델 설정은 유지됩니다. 리소스를 유지하려면 공급자를 비활성화하세요.",
 			"apiKeyRequired": "API Key *",
 			"apiKeyHint": "업스트림 인증 정보. 프로젝트 범위 Vertex는 서비스 계정 JSON을 사용하세요.",
 			"legacyPerActionNotice": "이전 설정에는 생성과 스트리밍용 개별 엔드포인트가 있습니다. 저장 시 그대로 유지됩니다.",
@@ -1280,15 +1282,15 @@
 			"modalTabs": "공급자 설정",
 			"editHint": "계정, 프로토콜 엔드포인트 및 연결된 라우트를 관리합니다.",
 			"newHint": "이름과 호출 엔드포인트를 설정하고 생성 후 계정 및 키로 이동합니다.",
-			"routesBlocked": "연결된 라우트 {count}개를 먼저 삭제하세요",
+			"routesBlocked": "기존 경로 {count}개를 먼저 제거하거나 재할당하세요.",
 			"relatedRoutes": {
-				"title": "연결된 라우트",
-				"hint": "라우트 삭제는 저장 없이 즉시 적용됩니다. 공급자를 삭제하려면 모든 라우트를 먼저 제거하세요. 전체 선택은 현재 검색 결과에만 적용됩니다.",
+				"title": "리소스 및 경로",
+				"hint": "기존 모델 경로에만 적용됩니다. 삭제는 즉시 반영되며 전체 선택은 현재 검색 결과에만 적용됩니다.",
 				"refresh": "새로 고침",
 				"retry": "다시 시도",
 				"loadFailed": "연결된 라우트를 불러오지 못했습니다",
-				"empty": "연결된 라우트 없음",
-				"emptyHint": "이 공급자를 참조하는 라우트가 없습니다. 공급자를 바로 삭제할 수 있습니다.",
+				"empty": "기존 모델 경로가 없습니다",
+				"emptyHint": "삭제할 때 엔드포인트 참조와 지갑 기록도 확인합니다.",
 				"search": "모델·업스트림·프로토콜·기능·그룹 검색",
 				"deleteSelected": "선택 삭제 ({count})",
 				"summary": "라우트 {count}개 · 활성 {active}개",
@@ -1314,7 +1316,13 @@
 				"routeDetails": "라우트 {id} 상세 정보",
 				"matchedSummary": "{count}개 중 {matched}개 표시",
 				"autoCapability": "자동 매칭",
-				"autoCapabilityHint": "일치한 요청 기능에 따라 업스트림 엔드포인트를 선택합니다. 원본 식별자는 *입니다."
+				"autoCapabilityHint": "일치한 요청 기능에 따라 업스트림 엔드포인트를 선택합니다. 원본 식별자는 *입니다.",
+				"endpoint": "이 엔드포인트 참조",
+				"legacy": "기존 모델 경로",
+				"dynamic": "동적 상속(모델 없음)",
+				"groupDisabled": "그룹 비활성화",
+				"targetDisabled": "대상 비활성화",
+				"otherEndpoint": "다른 공급자의 엔드포인트 사용"
 			},
 			"baseUrlHint": "Base URL + 표준 경로로 전체 기능을 활성화합니다.",
 			"endpointUrlPlaceholder": "전체 엔드포인트 URL",
