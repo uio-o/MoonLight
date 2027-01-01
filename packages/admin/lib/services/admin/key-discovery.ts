@@ -90,7 +90,8 @@ export async function discoverResource(client: PgClient, site: string, resource:
 			throw badRequest('Active key required');
 		}
 		const endpoint = parseProviderEndpoints({ endpoints: row.endpoints }).openai;
-		const base = endpoint?.base && !endpoint.endpoints ? managementUrl(endpoint.base) : null;
+		// Explicit operation overrides do not change the saved catalog base.
+		const base = endpoint?.base ? managementUrl(endpoint.base) : null;
 		const snapshot = row.key_discovery?.sourceId === row.source_id ? { ...row.key_discovery } : { sourceId: row.source_id };
 		async function capture(field: string, read: (value: string) => Promise<object>) {
 			try {

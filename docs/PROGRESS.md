@@ -4,6 +4,14 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## 供应商多端点与唯一 Key 入口（2027-01-01）
+
+候选分支 `kettu/moonlight-provider-config`，接续账号授权提交。基本信息不再读取或提交旧站点默认密钥，保存端点时省略未改密钥字段。端点配置改为多协议勾选并逐协议展开，支持 OpenAI Chat/Responses、Anthropic Messages、Gemini 原生以及自定义基址和单项覆盖。编辑时显示已保存调用端点与管理地址分离的来源提示。
+
+调用密钥集中在供应商 Key 管理页，支持多把调用 Key、命名、轮换与旧站点默认 Key 的兼容回退。首次仅调用 Key 可自动创建本地账号，Key 可暂不分组。同步发现后只在明确绑定时创建或带出上游分组及倍率。新增 PostgreSQL 迁移 `0055_moonlight_optional_key_group.sql`，保留旧资源、映射和路由引用。
+
+验证使用 Node.js 24.24.0、隔离 PostgreSQL 16。组件、端点和管理路由定向用例 167 项通过，带数据库的账号授权、发现、Sub2API、供应商与迁移用例 27 项通过，类型检查和 Admin standalone 构建通过。Playwright 脚本的旧账号选择器已按新 Key 入口调整，但独立脚本仍未完成页面通过，定位到空账号 Key 管理状态下等待条件与实际入口不一致。Kettu browser 在 Bot 会话不可用。`npm run test:docs` 的两个文档测试通过，图片模型目录测试因缺少上一级 `octafuse-website` 模板未通过。
+
 ## 供应商账号授权整改（2027-01-01）
 
 本地候选沿用 PR #20 合并基线 `65bc54838106`。按 `git worktree list --porcelain` 中 `refs/heads/kettu/moonlight-provider-config` 定位工作树。

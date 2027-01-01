@@ -156,6 +156,49 @@ for (const kind of ['new_api', 'sub2api']) {
 	});
 }
 
+test('standalone keys share one account and take the synchronized group only on explicit binding', { skip: !db }, async context => {
+	const { client } = await createPostgresStorageContext(db!);
+	assert.equal(client.driver, 'postgres');
+	const sql = client.raw;
+	const fixture = await sub2ApiFixture();
+	const site = randomUUID();
+	context.after(async () => {
+		fixture.close();
+		try {
+			await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`;
+			await sql`DELETE FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${site}`;
+		} finally { await sql.end(); }
+	});
+	await sql`INSERT INTO octafuse_gateway.providers (id, name, api_key) VALUES (${site}, ${site}, '')`;
+	const fields = { first_account: 'Local', resource_kind: 'api_key', name: 'A', api_key: randomUUID(), request_id: randomUUID() };
+	const create = (body: object) => mutateSupplier(client, site, site, 'resources', 'POST', undefined, body);
+	const [first, retry] = await Promise.all([create(fields), create(fields)]);
+	assert.equal(first.id, retry.id);
+	await assert.rejects(create({ ...fields, request_id: randomUUID() }), { status: 409 });
+	const initial = await readSupplier(client, site);
+	assert.equal(initial.accounts.length, 1);
+	assert.equal(initial.groups.length, 0);
+	const account = initial.accounts[0].id;
+	const next = { supplier_account_id: account, resource_kind: 'api_key', name: 'B', api_key: fields.api_key };
+	await assert.rejects(create(next), { status: 409, code: 'SUPPLIER_DUPLICATE_CREDENTIAL' });
+	const second = await create({ ...next, api_key: randomUUID() });
+	const owner = await mutateSupplier(client, site, site, 'accounts', 'PATCH', account, { account_kind: 'sub2api' });
+	const target = { site, account, actor: site };
+	await syncDiscovery(client, target, { request_id: randomUUID(), version: owner.version, base_url: fixture.base, management_token: fixture.tokens[0] });
+	const keys = await sql`SELECT id, xmin::text AS version FROM octafuse_gateway.moonlight_discovery_items
+		WHERE account_id = ${account} AND kind = 'key' AND group_key = '1' ORDER BY external_id`;
+	for (const [i, resource] of [first, second].entries()) {
+		await updateDiscovery(client, target, keys[i].id, { request_id: randomUUID(), version: keys[i].version, resource_id: (resource as { id: string }).id });
+	}
+	const linked = await readSupplier(client, site);
+	assert.equal(linked.groups.length, 1);
+	assert.equal(linked.groups[0].name, 'Team 01');
+	assert.equal(linked.groups[0].upstream_ratio, '0');
+	assert.equal(linked.groups[0].manual_ratio, null);
+	assert.deepEqual(linked.resources.map(r => (r as unknown as { id: string }).id).sort(), [(first as { id: string }).id, (second as { id: string }).id].sort());
+	assert.ok(linked.resources.every(r => (r as unknown as { upstream_group_id: string }).upstream_group_id === linked.groups[0].id));
+});
+
 test('M8.3 concurrent group creation and key binding share one remote group', { skip: !db }, async context => {
 	const storage = await createPostgresStorageContext(db!);
 	assert.equal(storage.client.driver, 'postgres');

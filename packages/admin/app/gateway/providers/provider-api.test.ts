@@ -45,6 +45,7 @@ describe('provider write confirmation', () => {
 					writes++;
 					assert.equal(init.method, method);
 					assert.equal(JSON.parse(String(init.body)).version, input.originalVersion);
+					assert.equal(Object.hasOwn(JSON.parse(String(init.body)), 'api_key'), false);
 					return json({ success: true, data: { version: '11' } });
 				}
 				const next = reads.shift();

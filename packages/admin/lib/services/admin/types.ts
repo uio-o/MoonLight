@@ -341,6 +341,7 @@ export type AdminProviderRow = {
 		ko?: string;
 	};
 	created_at: string;
+	has_resource_key?: boolean;
 	has_pending_key?: boolean;
 	/** `model_routes` 引用该 provider 的总数 */
 	routes_count?: number;

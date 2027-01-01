@@ -21,6 +21,7 @@ import type { CatalogView } from '../../components/catalog-view-toggle';
 import type { GatewayProvider, ProviderKeyStatusKind } from '../types';
 import {
 	getProviderKeyStatus,
+	providerHasApiKey,
 	getProviderProtocolSummaries,
 	providerHasOfficialUpdate,
 } from '../provider-utils';
@@ -105,7 +106,7 @@ export function ProviderCard(props: ProviderCardProps) {
 	const hasOfficialUpdate = providerHasOfficialUpdate(provider);
 	const keyStatus = getProviderKeyStatus(provider);
 	const shellStatus: ProviderKeyStatusKind = isActive ? keyStatus : 'disabled';
-	const canCopyKey = keyStatus === 'key_set' && permissions.includes('providers.secrets.read');
+	const canCopyKey = providerHasApiKey(provider) && permissions.includes('providers.secrets.read');
 	const apiKeyFeedbackId = `provider-api-key:${provider.id}`;
 	const routesCount = Number(provider.routes_count ?? 0);
 	const activeRoutesCount = Number(provider.active_routes_count ?? 0);
@@ -297,7 +298,7 @@ export function ProviderCard(props: ProviderCardProps) {
 								)}
 							</button>
 						) : null}
-						{provider.quota_supported && !provider.has_pending_key ? (
+						{provider.quota_supported && providerHasApiKey(provider) ? (
 							<ProviderQuotaButton providerId={provider.id} />
 						) : null}
 					</div>

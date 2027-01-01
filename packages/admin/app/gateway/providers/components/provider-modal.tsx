@@ -5,11 +5,8 @@ import { useAdminPagePermissions } from "@/lib/admin-page-permissions";
 
 import {
 	ArrowPathIcon,
-	ClipboardDocumentIcon,
 	CodeBracketIcon,
 	DocumentDuplicateIcon,
-	EyeIcon,
-	EyeSlashIcon,
 	TrashIcon,
 	XMarkIcon,
 	InformationCircleIcon,
@@ -21,7 +18,6 @@ import {
 	ServerStackIcon,
 	ChatBubbleLeftEllipsisIcon,
 } from "@heroicons/react/24/outline";
-import { CheckIcon } from "@heroicons/react/24/solid";
 import { useTranslations, useLocale } from "next-intl";
 import { providerImportCatalogCopy } from "@/lib/provider-catalog-pure";
 import {
@@ -33,7 +29,8 @@ import {
 	type KeyboardEvent,
 } from "react";
 import {
-	providerApiKeyPreview,
+	endpointForms,
+	formDataToEndpointsMap,
 	getProtocolEndpointMode,
 	getSelectedProtocolCapabilities,
 	toggleProtocolCapability,
@@ -79,7 +76,6 @@ type ProviderModalProps = {
 	formData: ProviderFormData;
 	saveError: string;
 	isSaving: boolean;
-	isApiKeyLoading: boolean;
 	isDeleting: boolean;
 	onClose: () => void;
 	onFormChange: (form: ProviderFormData) => void;
@@ -233,16 +229,16 @@ function ProtocolFields({
 	onChange: (next: ProtocolEndpointForm) => void;
 }) {
 	const t = useTranslations("providers.modal");
-	const mode = getProtocolEndpointMode(protocol, form);
 	const hasMixedConfig =
 		!form.mode &&
 		Boolean(form.base.trim()) &&
 		protocolFormHasOverrides(protocol, form);
+	const mode = hasMixedConfig ? "mixed" : getProtocolEndpointMode(protocol, form);
 	const selectedCapabilities = getSelectedProtocolCapabilities(protocol, form);
 	const updatePartial = (next: ProtocolEndpointForm) =>
 		onChange({
 			...next,
-			mode: "partial",
+			mode,
 			selectedCapabilities,
 		});
 	const panelId = useId();
@@ -258,10 +254,10 @@ function ProtocolFields({
 	return (
 		<div className="provider-endpoint-fields overflow-hidden rounded-xl border border-gray-200 bg-white">
 			<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-gray-200 bg-gray-50/70 px-4 py-3">
-				<fieldset className="shrink-0">
+				<fieldset className="min-w-0">
 					<legend className="sr-only">{t("endpointMode")}</legend>
-					<div className="inline-flex gap-1 rounded-lg bg-gray-100 p-1">
-						{(["all", "partial"] as const).map((value) => (
+					<div className="inline-flex flex-wrap gap-1 rounded-lg bg-gray-100 p-1">
+						{(["all", "mixed", "partial"] as const).map((value) => (
 							<label
 								key={value}
 								className={`relative cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
@@ -285,7 +281,7 @@ function ProtocolFields({
 									className="absolute inset-0 rounded-md peer-focus-visible:ring-2 peer-focus-visible:ring-gray-500"
 									aria-hidden
 								/>
-								{t(value === "all" ? "allCapabilities" : "partialCapabilities")}
+								{t(value === "all" ? "allCapabilities" : value === "mixed" ? "overrideUrls" : "partialCapabilities")}
 							</label>
 						))}
 					</div>
@@ -294,15 +290,10 @@ function ProtocolFields({
 					id={`${panelId}-mode-hint`}
 					className="text-xs leading-5 text-gray-500"
 				>
-					{t(mode === "all" ? "baseUrlHint" : "partialCapabilitiesHint")}
+					{t(mode === "all" ? "baseUrlHint" : mode === "mixed" ? "mixedEndpointConfigHint" : "partialCapabilitiesHint")}
 				</p>
 			</div>
-			{hasMixedConfig ? (
-				<p className="border-b border-amber-100 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">
-					{t("mixedEndpointConfigHint")}
-				</p>
-			) : null}
-			{mode === "all" ? (
+			{mode !== "partial" && (
 				<div className="px-4 py-5">
 					<label
 						htmlFor={`${panelId}-base`}
@@ -326,7 +317,8 @@ function ProtocolFields({
 						<p className="mt-2 text-xs leading-5 text-gray-500">{baseNote}</p>
 					) : null}
 				</div>
-			) : (
+			)}
+			{mode !== "all" && (
 				<div>
 					<fieldset className="border-b border-gray-100 px-4 py-4">
 						<legend className="sr-only">{t("selectCapabilities")}</legend>
@@ -349,12 +341,12 @@ function ProtocolFields({
 												checked={checked}
 												onChange={(event) =>
 													onChange(
-														toggleProtocolCapability(
+														{ ...toggleProtocolCapability(
 															protocol,
 															form,
 															capability,
 															event.target.checked
-														)
+														), mode }
 													)
 												}
 												className="h-3.5 w-3.5 rounded border-gray-300 accent-gray-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500"
@@ -604,7 +596,6 @@ export function ProviderModal(props: ProviderModalProps) {
 		formData,
 		saveError,
 		isSaving,
-		isApiKeyLoading,
 		isDeleting,
 		onClose,
 		onFormChange,
@@ -621,7 +612,6 @@ export function ProviderModal(props: ProviderModalProps) {
 	const permissions = useAdminPagePermissions();
 	const canWrite = permissions.includes("providers.write");
 	const canReadRoutes = permissions.includes("routes.read");
-	const canReadSecret = permissions.includes("providers.secrets.read");
 	const routesState = useProviderRoutes(
 		open && canReadRoutes ? editingProvider?.id ?? null : null,
 		onRoutesChanged
@@ -651,26 +641,21 @@ export function ProviderModal(props: ProviderModalProps) {
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const titleId = useId();
 	const tabsId = useId();
-	const [endpointTab, setEndpointTab] = useState<UpstreamProtocol>("openai");
+	const [endpointDraft, setEndpointDraft] = useState(false);
 	const [paramsTab, setParamsTab] = useState<UpstreamProtocol>("openai");
 	const [showEndpointsJson, setShowEndpointsJson] = useState(false);
-	const [showApiKey, setShowApiKey] = useState(false);
-	const [apiKeyFocused, setApiKeyFocused] = useState(false);
-	const previewApiKey =
-		Boolean(editingProvider) && !showApiKey && !apiKeyFocused;
-	const [apiKeyCopied, setApiKeyCopied] = useState(false);
 	const mainTabs: Array<{
 		key: "basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings";
 		label: string;
 		Icon: typeof InformationCircleIcon;
 	}> = [
 		{ key: "basic", label: t("basicInfo"), Icon: InformationCircleIcon },
-		...(editingProvider ? [{ key: "supplier" as const, label: tSupplier("title"), Icon: KeyIcon }, { key: "mappings" as const, label: tSupplier("mappingTab"), Icon: AdjustmentsHorizontalIcon }] : []),
 		{
 			key: "endpoints",
 			label: t("endpointSettings"),
 			Icon: AdjustmentsHorizontalIcon,
 		},
+		...(editingProvider ? [{ key: "supplier" as const, label: tSupplier("title"), Icon: KeyIcon }, { key: "mappings" as const, label: tSupplier("mappingTab"), Icon: AdjustmentsHorizontalIcon }] : []),
 		{
 			key: "params",
 			label: t("paramsSettings"),
@@ -704,17 +689,11 @@ export function ProviderModal(props: ProviderModalProps) {
 	useEffect(() => {
 		setActiveTab(editingProvider?.id && (initialTab !== "routes" || canReadRoutes) ? initialTab : "basic");
 		setShowEndpointsJson(false);
-		setShowApiKey(false);
-		setApiKeyFocused(false);
-		setApiKeyCopied(false);
 	}, [open, editingProvider?.id, duplicateSourceId, initialTab, canReadRoutes]);
 
 	useEffect(() => {
 		if (!open) return;
-		const firstConfigured = PROTOCOL_TABS.find(({ key }) =>
-			protocolFormIsConfigured(key, formData[key])
-		);
-		setEndpointTab(firstConfigured?.key ?? "openai");
+		setEndpointDraft(false);
 		const firstConfiguredParams = PROTOCOL_TABS.find(({ key }) => {
 			const entry = formData.customParams[key];
 			return Boolean(entry && (entry.headers.length > 0 || entry.bodyText.trim()));
@@ -747,6 +726,29 @@ export function ProviderModal(props: ProviderModalProps) {
 	}, [open, busy]);
 
 	if (!open) return null;
+
+	function enabled(key: UpstreamProtocol) {
+		return formData[key].enabled ?? protocolFormIsConfigured(key, formData[key]);
+	}
+	function changeEndpoint(key: UpstreamProtocol, next: ProtocolEndpointForm) {
+		setEndpointDraft(true);
+		onFormChange({ ...formData, [key]: next });
+	}
+	function incomplete(key: UpstreamProtocol) {
+		const form = formData[key];
+		if (!enabled(key)) return false;
+		if (!protocolFormIsConfigured(key, form)) return true;
+		if (form.mode === "mixed" && !form.base.trim()) return true;
+		if (form.mode === "all") return false;
+		return PROVIDER_ENDPOINT_FIELDS[key].some(({ field, capability }) =>
+			form.selectedCapabilities?.includes(capability) && !form[field].trim() &&
+			!(field === "modelsGenerate" && (form.legacyPerAction?.generateContent.trim() || form.legacyPerAction?.streamGenerateContent.trim()))
+		);
+	}
+	const invalidEndpoint = PROTOCOL_TABS.some(({ key }) => incomplete(key));
+	const unsavedEndpoints = editingProvider && JSON.stringify(formDataToEndpointsMap(formData)) !==
+		JSON.stringify(formDataToEndpointsMap({ ...formData, ...endpointForms(editingProvider.endpoints) }));
+	const needsEndpoint = !editingProvider && !Object.keys(formDataToEndpointsMap(formData)).length;
 
 	const deleteButton = editingProvider ? (
 		<button
@@ -915,7 +917,6 @@ export function ProviderModal(props: ProviderModalProps) {
 						>
 							<div className="grid items-start gap-6 md:grid-cols-[1fr_0.9fr]">
 								<div className="provider-credentials min-w-0 space-y-5">
-									<h3 className="provider-section-title"><KeyIcon className="h-4 w-4" aria-hidden />{t("credentialsTitle")}</h3>
 									<div>
 										<label
 											htmlFor={`${tabsId}-kind`}
@@ -929,12 +930,15 @@ export function ProviderModal(props: ProviderModalProps) {
 												value={formData.kind}
 												onChange={(e) => {
 													const nextKind = e.target.value;
-													if (editingProvider) {
+													const template = kindChoices.find(choice => choice.name === nextKind);
+													if (editingProvider || duplicateSourceId || endpointDraft) {
 														onFormChange({ ...formData, kind: nextKind });
 														return;
 													}
 													onFormChange({
 														...formData,
+														...endpointForms(template?.endpoints),
+														name: formData.name && formData.name !== selectedKind?.label ? formData.name : template?.label ?? "",
 														kind: nextKind,
 														id:
 															nextKind === CUSTOM_PROVIDER_KIND
@@ -1027,116 +1031,12 @@ export function ProviderModal(props: ProviderModalProps) {
 											required
 										/>
 									</div>
-									<div>
-										<div className="mb-1 flex items-center justify-between gap-2">
-											<label
-												htmlFor={`${tabsId}-api-key`}
-												className="block text-sm font-medium text-gray-700"
-											>
-												{t("apiKeyOptional")}
-											</label>
-											<ProviderCatalogOutboundLink
-												links={catalogLinks}
-												className="inline-flex items-center gap-1 text-xs font-medium text-gray-800 hover:text-gray-900"
-											/>
-										</div>
-										<div className="relative">
-											<input
-												id={`${tabsId}-api-key`}
-											disabled={!canWrite || isApiKeyLoading}
-												aria-busy={isApiKeyLoading}
-												type={
-												previewApiKey || (editingProvider && canReadSecret && showApiKey)
-														? "text"
-														: "password"
-												}
-												value={
-													previewApiKey
-														? providerApiKeyPreview(formData.api_key)
-												: formData.api_key
-												}
-												onFocus={() => setApiKeyFocused(true)}
-												onBlur={() => setApiKeyFocused(false)}
-												spellCheck={false}
-												autoCapitalize="none"
-												onChange={(e) =>
-													onFormChange({ ...formData, api_key: e.target.value })
-												}
-												className={`${inputClass} font-mono ${
-													editingProvider && formData.api_key ? "pr-16" : ""
-												}`}
-												placeholder={
-													isApiKeyLoading
-														? tCommon("loading")
-														: editingProvider
-														? t("apiKeyEditPlaceholder")
-														: t("apiKeyPlaceholder")
-												}
-												autoComplete="new-password"
-											/>
-											{editingProvider && canReadSecret && formData.api_key ? (
-												<div className="absolute inset-y-0 right-1 flex items-center">
-													<button
-														type="button"
-														onClick={() => setShowApiKey((current) => !current)}
-														className="inline-flex h-7 w-7 items-center justify-center rounded-md text-gray-400 hover:bg-slate-100 hover:text-gray-700"
-														aria-pressed={showApiKey}
-														aria-label={
-															showApiKey ? tCommon("hide") : tCommon("show")
-														}
-														title={
-															showApiKey ? tCommon("hide") : tCommon("show")
-														}
-													>
-														{showApiKey ? (
-															<EyeSlashIcon className="h-4 w-4" aria-hidden />
-														) : (
-															<EyeIcon className="h-4 w-4" aria-hidden />
-														)}
-													</button>
-													<button
-														type="button"
-														onClick={() => {
-															const value = formData.api_key.trim();
-															if (!value || !navigator.clipboard?.writeText)
-																return;
-															void navigator.clipboard
-																.writeText(value)
-																.then(() => {
-																	setApiKeyCopied(true);
-																	window.setTimeout(
-																		() => setApiKeyCopied(false),
-																		2000
-																	);
-																});
-														}}
-														className="inline-flex h-7 w-7 items-center justify-center rounded-md text-gray-400 hover:bg-slate-100 hover:text-gray-700"
-														aria-label={
-															apiKeyCopied ? tCommon("copied") : tCommon("copy")
-														}
-														title={
-															apiKeyCopied ? tCommon("copied") : tCommon("copy")
-														}
-													>
-														{apiKeyCopied ? (
-															<CheckIcon
-																className="h-4 w-4 text-emerald-600"
-																aria-hidden
-															/>
-														) : (
-															<ClipboardDocumentIcon
-																className="h-4 w-4"
-																aria-hidden
-															/>
-														)}
-													</button>
-												</div>
-											) : null}
-										</div>
-										<p className="mt-1 text-xs text-gray-500">
-											{editingProvider ? t("apiKeyEditHint") : tSupplier("siteKey")}
-										</p>
-									</div>
+									<label className="flex items-center gap-2 text-sm">
+										<input type="checkbox" checked={formData.status === "active"}
+											onChange={event => onFormChange({ ...formData, status: event.target.checked ? "active" : "disabled" })} />
+										{t("enableSite")}
+									</label>
+									<ProviderCatalogOutboundLink links={catalogLinks} className="inline-flex items-center gap-1 text-xs text-blue-700" />
 								</div>
 								<div className="flex min-w-0 flex-col gap-5">
 									{catalogIntro ? (
@@ -1185,66 +1085,29 @@ export function ProviderModal(props: ProviderModalProps) {
 							{showEndpointsJson ? (
 								<ProviderEndpointsJsonPreview form={formData} />
 							) : (
-								<div className="grid items-start gap-5 md:grid-cols-[160px_minmax(0,1fr)]">
-									<div
-										className="provider-endpoint-tabs flex flex-wrap gap-1 rounded-xl bg-gray-50 p-2 md:flex-col"
-										role="tablist"
-										aria-label={t("endpointsTabsAria")}
-									>
-										{PROTOCOL_TABS.map(({ key, labelKey }) => {
-											const selected = endpointTab === key;
-											const configured = protocolFormIsConfigured(
-												key,
-												formData[key]
-											);
-											return (
-												<button
-													key={key}
-													type="button"
-													role="tab"
-													id={`provider-endpoint-tab-${key}`}
-													aria-selected={selected}
-													aria-controls={`provider-endpoint-panel-${key}`}
-													aria-label={t(labelKey)}
-													onClick={() => setEndpointTab(key)}
-													onKeyDown={navigateTabs}
-													tabIndex={selected ? 0 : -1}
-													className={`inline-flex items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 ${
-														selected
-															? "bg-white text-gray-900 shadow-sm ring-1 ring-gray-200"
-															: "text-gray-600 hover:bg-white/70 hover:text-gray-900"
-													}`}
-												>
-													<span className="h-4 w-4 shrink-0" aria-hidden>
-														<ProviderProtocolIcon protocol={key} />
-													</span>
-													{t(labelKey)}
-													{configured ? (
-														<span
-															className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
-															title={t("configured")}
-															aria-label={t("configured")}
-														/>
-													) : null}
-												</button>
-											);
-										})}
-									</div>
-									<div
-										key={endpointTab}
-										className="min-w-0"
-										role="tabpanel"
-										id={`provider-endpoint-panel-${endpointTab}`}
-										aria-labelledby={`provider-endpoint-tab-${endpointTab}`}
-									>
-										<ProtocolFields
-											protocol={endpointTab}
-											form={formData[endpointTab]}
-											onChange={(next) =>
-												onFormChange({ ...formData, [endpointTab]: next })
-											}
-										/>
-									</div>
+								<div className="space-y-4 pb-5">
+									<p className="text-sm text-gray-600">{t("callEndpoints")}</p>
+									{needsEndpoint && !invalidEndpoint && <p role="status" className="text-sm text-amber-800">{tSupplier("address")}</p>}
+									<fieldset className="flex min-w-0 flex-wrap gap-2">
+										<legend className="sr-only">{t("endpointsTabsAria")}</legend>
+										{PROTOCOL_TABS.map(({ key, labelKey }) => (
+											<label key={key} className="inline-flex cursor-pointer items-center gap-2 rounded-lg border bg-white px-3 py-2 text-sm has-checked:border-slate-500">
+												<input type="checkbox" checked={enabled(key)} disabled={!canWrite || busy}
+													onChange={event => changeEndpoint(key, { ...formData[key], enabled: event.target.checked })} />
+												{t(labelKey)}
+											</label>
+										))}
+									</fieldset>
+									{PROTOCOL_TABS.filter(({ key }) => enabled(key)).map(({ key, labelKey }) => (
+										<fieldset key={key} className="min-w-0" disabled={!canWrite || busy}>
+											<legend className="mb-2 inline-flex items-center gap-2 text-sm font-medium">
+												<span className="h-4 w-4" aria-hidden><ProviderProtocolIcon protocol={key} /></span>
+												{t(labelKey)}
+											</legend>
+											<ProtocolFields protocol={key} form={formData[key]} onChange={next => changeEndpoint(key, next)} />
+											{incomplete(key) && <p role="status" className="mt-1 text-xs text-amber-800">{tSupplier("address")}</p>}
+										</fieldset>
+									))}
 								</div>
 							)}
 						</section>
@@ -1327,6 +1190,7 @@ export function ProviderModal(props: ProviderModalProps) {
 						{editingProvider && (
 							<section hidden={!managingResources} role="tabpanel"
 								id={`${tabsId}-supplier-panel`} aria-labelledby={`${tabsId}-${activeTab === "mappings" ? "mappings" : "supplier"}`}>
+								{unsavedEndpoints && <p role="status" className="mb-3 text-sm text-amber-800">{tSupplier("unsavedEndpoints")}</p>}
 								<SupplierResources canReadRoutes={canReadRoutes} key={editingProvider.id} siteId={editingProvider.id} endpoints={editingProvider.endpoints}
 									initialAccount={initialAccount}
 									initialResource={initialResource}
@@ -1393,12 +1257,19 @@ export function ProviderModal(props: ProviderModalProps) {
 						)}
 						{!managingResources && canWrite && <button
 							type="button"
-							onClick={() => void onSave()}
-							disabled={busy}
+							onClick={() => {
+								if (needsEndpoint || invalidEndpoint) {
+									setActiveTab("endpoints");
+									setShowEndpointsJson(false);
+								} else void onSave();
+							}}
+							disabled={busy || (activeTab === "endpoints" && (invalidEndpoint || needsEndpoint))}
 							className="rounded-md admin-primary px-4 py-2 text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
 						>
 							{isSaving
 								? tCommon("saving")
+								: (needsEndpoint || invalidEndpoint) && activeTab !== "endpoints"
+								? t("endpointSettings")
 								: editingProvider
 								? tCommon("save")
 								: tCommon("create")}

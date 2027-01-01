@@ -54,16 +54,14 @@ try {
 	await api('admin/providers', { id: site, name, kind: '__custom__', resource_only: true, endpoints: { openai: { base: base + '/v1' } } });
 	const account = await api(url + '/accounts', { name: 'Demo', account_kind: 'sub2api' }, 201);
 	const path = url + '/accounts/' + account.id + '/discovery';
-	const panel = page.locator('[role=tabpanel][id$="-supplier-panel"]');
+	const panel = page.locator('section[aria-label]').first();
 	const open = async (lang, width, providerName = name) => {
 		const messages = JSON.parse(readFileSync(new URL('../messages/' + lang + '.json', import.meta.url), 'utf8'));
 		const { supplier, discovery } = messages.providers;
 		await context.addCookies([{ name: 'NEXT_LOCALE', value: lang, url: origin }]);
 		await page.setViewportSize({ width, height: 880 });
-		await page.goto('/gateway/providers');
-		await page.getByRole('button', { name: messages.providers.card.editProvider.replace('{name}', providerName) }).press('Enter');
-		await page.getByRole('tab', { name: supplier.title }).click();
-		await panel.getByLabel(supplier.accounts).first().waitFor();
+		await page.goto('/gateway/providers/' + (providerName === name ? site : newSite) + '/keys');
+		await Promise.race([panel.getByLabel(supplier.accounts).first().waitFor(), panel.getByText(supplier.addKey, { exact: true }).waitFor()]);
 		return { supplier, discovery, common: messages.common };
 	};
 	const check = async (...terms) => {
@@ -74,15 +72,16 @@ try {
 	const form = panel.locator('form.provider-credentials');
 	for (const [lang, width] of languages) {
 		const { supplier, common } = await open(lang, width);
-		await panel.getByText(supplier.addDirect, { exact: true }).click();
-		const input = form.getByLabel(supplier.directSecret, { exact: true });
+		await panel.getByText(supplier.addKey, { exact: true }).click();
+		await form.getByLabel(supplier.resourceKind).selectOption('authorized_account');
+		const input = form.getByLabel(supplier.secret, { exact: true });
 		assert.ok(await input.evaluate(element => element.required && !element.value));
 		await form.locator('input').first().fill('Solo');
 		const save = form.getByRole('button', { name: common.save, exact: true });
 		assert.ok(await save.isDisabled());
 		await input.fill(tokens[0]);
 		assert.ok(await save.isEnabled());
-		await check(supplier.directSecret);
+		await check(supplier.secret);
 		if (lang === 'zh') {
 			await save.click();
 			await form.waitFor({ state: 'hidden' });

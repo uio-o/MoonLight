@@ -52,7 +52,7 @@ type LocalGroup = { id: string; name: string; version: string; status: string; d
 export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWrite, choices, onBusy, refresh, sub2, onGroup, localGroups }: {
 	accountName: string; onKeyMode: () => void;
 	localGroups: LocalGroup[];
-	onGroup: (remote: { id: string; name: string }, local?: LocalGroup) => void;
+	onGroup?: (remote: { id: string; name: string }, local?: LocalGroup) => void;
 	sub2: boolean;
 	endpoints?: string | null;
 	url: string; canWrite: boolean; choices: { id: string; label: string }[];
@@ -103,7 +103,7 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 			}
 			if (result.success && result.data.challenge) return result.data.challenge;
 			const latest = await load();
-			if (!change.item) await refresh();
+			await refresh();
 			const saved = change.item ? latest.items.find(i => i.id === change.item) : latest;
 			if (saved?.version !== result.data.version) setError(supplier('versionConflict'));
 			setPending(undefined);
@@ -210,7 +210,7 @@ export function AccountDiscovery({ accountName, onKeyMode, url, endpoints, canWr
 						{state.unmatched_model_ids?.includes(item.id) && <p className="text-amber-800">{t('unmatchedModel')}</p>}
 						{item.ignored && <p>{t('ignored')}</p>}
 					</div>
-					{canWrite && kind === 'group' && !item.removed_at && <button type="button" className={button} onClick={() =>
+					{canWrite && onGroup && kind === 'group' && !item.removed_at && <button type="button" className={button} onClick={() =>
 						onGroup({ id: item.id, name: item.metadata.name }, localGroups.find(group => group.discovery_group_id === item.id))}>{supplier('manualHint')}</button>}
 					{canWrite && kind === 'group' && <button type="button" className={button} onClick={() => update(item, { ignored: !item.ignored })}>
 						{t(item.ignored ? 'restore' : 'ignore')}

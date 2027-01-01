@@ -125,7 +125,16 @@ export async function listProvidersService(repos: GatewayRepositories, env?: Cat
 	const providers = (await repos.providers.listProviders()) as AdminProviderRow[];
 	if (providers.length === 0) return [];
 	const catalog = await readProviderPresentationCatalog(env);
-	return providers.map((provider) => enrichProviderRow(provider, catalog));
+	const rows = providers.map(provider => enrichProviderRow(provider, catalog));
+	if (repos.client?.driver === 'postgres') {
+		const resources = await repos.client.raw`SELECT DISTINCT a.provider_id
+			FROM octafuse_gateway.moonlight_supplier_accounts a
+			JOIN octafuse_gateway.moonlight_resources r ON r.supplier_account_id = a.id
+			JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id`;
+		const keyed = new Set(resources.map(row => row.provider_id));
+		for (const row of rows) row.has_resource_key = keyed.has(row.id);
+	}
+	return rows;
 }
 
 export async function listProviderKindLabelsByKindService(env?: CatalogEnv): Promise<Record<string, ProviderKindLabels>> {

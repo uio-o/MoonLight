@@ -188,15 +188,22 @@ export function providerCustomParamsToFormData(
 	return result;
 }
 
-/** Provider 行 → 弹窗表单；真实密钥由编辑器单独加载。 */
+/** Provider 行 → 弹窗表单；站点编辑只使用脱敏列表。 */
 export function providerToFormData(
 	provider: GatewayProvider
 ): Omit<ProviderFormData, "id" | "name" | "note"> {
-	const map = parseProviderEndpoints(provider);
 	return {
 		api_key: "",
 		kind: provider.kind?.trim() || "",
 		status: provider.status === "disabled" ? "disabled" : "active",
+		...endpointForms(provider.endpoints),
+		customParams: providerCustomParamsToFormData(provider),
+	};
+}
+
+export function endpointForms(endpoints: GatewayProvider["endpoints"]) {
+	const map = parseProviderEndpoints({ endpoints });
+	return {
 		openai: protocolFormFromConfig(map.openai),
 		anthropic: protocolFormFromConfig(map.anthropic),
 		gemini: protocolFormFromConfig(map.gemini),
@@ -204,7 +211,6 @@ export function providerToFormData(
 		minimax: protocolFormFromConfig(map.minimax),
 		volcengine: protocolFormFromConfig(map.volcengine),
 		elevenlabs: protocolFormFromConfig(map.elevenlabs),
-		customParams: providerCustomParamsToFormData(provider),
 	};
 }
 
@@ -212,6 +218,7 @@ function configFromProtocolForm(
 	protocol: UpstreamProtocol,
 	form: ProtocolEndpointForm
 ): ProtocolEndpointsConfig | undefined {
+	if (form.enabled === false) return undefined;
 	const base = form.mode === "partial" ? "" : form.base.trim();
 	const endpoints: NonNullable<ProtocolEndpointsConfig["endpoints"]> = {};
 	if (form.mode !== "all") {
@@ -419,6 +426,7 @@ export function providerHasApiKey(provider: GatewayProvider): boolean {
 export function getProviderKeyStatus(
 	provider: GatewayProvider
 ): Exclude<ProviderKeyStatusKind, "disabled"> {
+	if (provider.has_resource_key) return "key_set";
 	if (provider.has_pending_key) return "pending";
 	if (!providerHasApiKey(provider)) return "no_key";
 	return "key_set";
@@ -469,9 +477,9 @@ export function providerMatchesListFilter(
 	if (filter === "all") return true;
 	if (filter === "active") return provider.status !== "disabled";
 	if (filter === "disabled") return provider.status === "disabled";
-	if (filter === "pending") return Boolean(provider.has_pending_key);
+	if (filter === "pending") return getProviderKeyStatus(provider) === "pending";
 	if (filter === "no_key") {
-		return !providerHasApiKey(provider) && !provider.has_pending_key;
+		return getProviderKeyStatus(provider) === "no_key";
 	}
 	if (filter === "outdated") return providerHasOfficialUpdate(provider);
 	return getProviderProtocolSummaries(provider).some(
@@ -495,7 +503,7 @@ export function protocolFormHasOverrides(
 export function getProtocolEndpointMode(
 	protocol: UpstreamProtocol,
 	form: ProtocolEndpointForm
-): "all" | "partial" {
+): "all" | "partial" | "mixed" {
 	return (
 		form.mode ?? (protocolFormHasOverrides(protocol, form) ? "partial" : "all")
 	);
@@ -575,7 +583,7 @@ export function toggleProtocolCapability(
 export function switchProtocolEndpointMode(
 	protocol: UpstreamProtocol,
 	form: ProtocolEndpointForm,
-	mode: "all" | "partial"
+	mode: "all" | "partial" | "mixed"
 ): ProtocolEndpointForm {
 	return {
 		...form,

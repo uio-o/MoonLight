@@ -369,11 +369,40 @@ export async function readDiscovery(client: PgClient, target: Target, query: Rec
 	});
 }
 
+type RemoteGroup = { id: string; local_group_id: string | null; external_id: string; name: string };
+
+// Only an explicit metadata link may assign an ungrouped key. Never match on aliases.
+async function groupDiscoveredKey(sql: Transaction, account: string, resource: string, remote: RemoteGroup) {
+	const [key] = await sql`SELECT r.upstream_group_id, c.api_key FROM octafuse_gateway.moonlight_resources r
+		JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+		WHERE r.id = ${resource} AND r.supplier_account_id = ${account} AND r.resource_kind = 'api_key' FOR UPDATE OF r`;
+	if (!key || key.upstream_group_id) return;
+	let group = remote.local_group_id;
+	if (!group) {
+		const [bound] = await sql`SELECT r.upstream_group_id FROM octafuse_gateway.moonlight_discovery_items k
+			JOIN octafuse_gateway.moonlight_resources r ON r.id = k.resource_id
+			WHERE k.account_id = ${account} AND k.linked_group_key = ${remote.external_id} LIMIT 1`;
+		group = bound?.upstream_group_id;
+	}
+	if (!group) {
+		group = crypto.randomUUID();
+		await sql`INSERT INTO octafuse_gateway.moonlight_upstream_groups (id, supplier_account_id, external_id, name)
+			VALUES (${group}, ${account}, ${group}, ${remote.name.slice(0, 160)})`;
+		await sql`UPDATE octafuse_gateway.moonlight_discovery_items SET local_group_id = ${group} WHERE id = ${remote.id}`;
+	}
+	const [duplicate] = await sql`SELECT 1 FROM octafuse_gateway.moonlight_resources r
+		JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+		WHERE r.upstream_group_id = ${group} AND r.resource_kind = 'api_key' AND btrim(c.api_key) = btrim(${key.api_key}) LIMIT 1`;
+	if (duplicate) throw conflict('Key already in group', 'SUPPLIER_DUPLICATE_CREDENTIAL');
+	await sql`UPDATE octafuse_gateway.moonlight_resources SET upstream_group_id = ${group} WHERE id = ${resource}`;
+}
+
 export async function updateDiscovery(client: PgClient, target: Target, item: string, data: unknown) {
 	const { account } = target;
 	const { body, id } = parse(data, ['ignored', 'resource_id', 'version']);
 	const hash = await sha256Hex(stableStringify({ target, item, body, action: 'discovery.update' }));
 	return client.raw.begin(async sql => {
+		if (body.resource_id) await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${target.site} FOR UPDATE`;
 		await lock(sql, target);
 		const replay = await receipt(sql, id, hash);
 		if (replay) return replay;
@@ -387,10 +416,11 @@ export async function updateDiscovery(client: PgClient, target: Target, item: st
 			const resource = body.resource_id;
 			if (resource !== null) {
 				// Use the same lock order as group creation. Recheck associations in a fresh statement after waiting.
-				const [remote] = await sql`SELECT id, local_group_id FROM octafuse_gateway.moonlight_discovery_items
+				const [remote] = await sql<RemoteGroup[]>`SELECT id, local_group_id, external_id, coalesce(metadata->>'name', external_id) AS name FROM octafuse_gateway.moonlight_discovery_items
 					WHERE account_id = ${account} AND kind = 'group' AND external_id = ${row.group_key}
 					AND removed_at IS NULL FOR UPDATE`;
 				if (!remote || row.removed_at) throw badRequest('Invalid resource or group');
+				await groupDiscoveredKey(sql, account, resource, remote);
 				const [local] = await sql`SELECT r.upstream_group_id FROM octafuse_gateway.moonlight_resources r
 					JOIN octafuse_gateway.moonlight_upstream_groups local ON local.id = r.upstream_group_id
 					WHERE r.id = ${resource} AND r.supplier_account_id = ${account} AND r.resource_kind = 'api_key'

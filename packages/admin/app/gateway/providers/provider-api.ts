@@ -4,7 +4,7 @@ import { sortProvidersByKindThenName } from '@/lib/provider-kind';
 import type { GatewayProvider } from '@/lib/types';
 import type { RouteListRow } from '../routes/types';
 import { deleteRoute } from '../routes/route-api';
-import { findInvalidCustomParamsBodyProtocol, formDataToCustomParamsMap, formDataToEndpointsMap } from './provider-utils';
+import { findInvalidCustomParamsBodyProtocol, formDataToCustomParamsMap, formDataToEndpointsMap, providerToFormData } from './provider-utils';
 import type {
 	ProviderSyncApplyBody,
 	ProviderSyncApplyOutput,
@@ -24,7 +24,7 @@ export async function fetchProvidersList(): Promise<GatewayProvider[]> {
 export async function saveProvider(
 	formData: ProviderFormData,
 	editingProviderId: string | null,
-	{ updateApiKey = true, version }: { updateApiKey?: boolean; version?: string } = {}
+	{ updateApiKey = true, version, original }: { updateApiKey?: boolean; version?: string; original?: GatewayProvider } = {}
 ): Promise<{ success: true; version?: string } | { success: false; message: string; conflict?: boolean }> {
 	const invalidCustomParamsProtocol = findInvalidCustomParamsBodyProtocol(formData);
 	if (invalidCustomParamsProtocol) {
@@ -43,7 +43,7 @@ export async function saveProvider(
 		status: formData.status === 'disabled' ? 'disabled' : 'active',
 	};
 
-	const apiKey = formData.api_key.trim();
+	const apiKey = updateApiKey ? formData.api_key.trim() : '';
 	if (updateApiKey) {
 		payload.api_key = apiKey;
 	}
@@ -51,6 +51,13 @@ export async function saveProvider(
 	let response: Response;
 	if (editingProviderId) {
 		if (version) payload.version = version;
+		// A basic edit must also work when the original catalog entry is offline.
+		if (original) {
+			const previous = { ...providerToFormData(original), id: original.id, name: original.name, note: original.note ?? '' };
+			if (previous.kind === formData.kind) delete payload.kind;
+			if (JSON.stringify(payload.endpoints) === JSON.stringify(formDataToEndpointsMap(previous))) delete payload.endpoints;
+			if (JSON.stringify(payload.custom_params) === JSON.stringify(formDataToCustomParamsMap(previous))) delete payload.custom_params;
+		}
 		response = await fetch(`/api/admin/providers/${encodeURIComponent(editingProviderId)}`, {
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
@@ -65,7 +72,6 @@ export async function saveProvider(
 		if (customId) {
 			payload.id = customId;
 		}
-		payload.api_key = apiKey;
 		response = await fetch('/api/admin/providers', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -84,6 +90,7 @@ export type ProviderSaveAttempt = {
 	form: ProviderFormData;
 	editingId: string | null;
 	originalVersion?: string;
+	original?: GatewayProvider;
 	updateApiKey: boolean;
 	// undefined before sending, null when the server may have committed without a receipt.
 	writtenVersion?: string | null;
@@ -94,7 +101,7 @@ export async function confirmProviderSave(attempt: ProviderSaveAttempt) {
 	if (attempt.writtenVersion === undefined) {
 		attempt.writtenVersion = null;
 		const saved = await saveProvider({ ...attempt.form, id: attempt.id }, attempt.editingId, {
-			updateApiKey: attempt.updateApiKey, version: attempt.originalVersion,
+			updateApiKey: attempt.updateApiKey, version: attempt.originalVersion, original: attempt.original,
 		});
 		if (!saved.success) return { state: 'rejected' as const, ...saved };
 		attempt.writtenVersion = saved.version ?? null;

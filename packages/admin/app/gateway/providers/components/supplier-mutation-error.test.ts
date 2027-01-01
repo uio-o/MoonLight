@@ -80,7 +80,7 @@ for (const locale of ['zh', 'ja', 'ko', 'en']) {
 			function ResourceWorkspace() {
 				const [mapping, setMapping] = useState(false);
 				return h('div', null, h('button', { onClick: () => setMapping(false) }, 'Return'), h(SupplierResources,
-					{ siteId: 'demo', mapping, onOpenMapping: () => setMapping(true), canWrite: true, visible: true, setBusy: () => {} }));
+					{ siteId: 'demo', keyManager: true, mapping, onOpenMapping: () => setMapping(true), canWrite: true, visible: true, setBusy: () => {} }));
 			}
 			const resources = h(ResourceWorkspace);
 			await act(async () => root.render(h(NextIntlClientProvider, { locale, messages, timeZone: 'UTC',
