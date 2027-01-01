@@ -1,5 +1,5 @@
 "use client";
-import { Suspense, useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
+import { Suspense, useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { legacySelection } from "./legacy";
 import { useTranslations } from "next-intl";
@@ -11,10 +11,17 @@ import {
 	api,
 	availableTargets,
 	blank,
+	candidateKey,
+	checkCandidateOperations,
+	candidateOperationsForDraft,
 	detail,
+	filterPersistedCandidates,
 	matches,
 	payload,
+	repairCandidateOperations,
 	RequestError,
+	type CandidateCheck,
+	type CandidateOperation,
 	type Group,
 	type Draft,
 	type Catalog,
@@ -41,8 +48,14 @@ type Session = {
 	listSearch?: string;
 	listScroll?: number;
 	mapping?: MappingContext;
-	candidateOperations?: NonNullable<Pending["body"]["candidate_operations"]>;
+	candidateOperations?: CandidateOperation[];
+	persistedTargetKeys?: string[];
 };
+function targetKeys(draft: Draft) {
+	return draft.models.flatMap((route) =>
+		route.targets.map((target) => candidateKey(route.gateway_model_id, target.resource_id))
+	);
+}
 function start(draft: Draft, selectedModelId?: string): Session {
 	return {
 		draft,
@@ -50,6 +63,7 @@ function start(draft: Draft, selectedModelId?: string): Session {
 		filter: "",
 		view: "model",
 		dirty: !draft.id,
+		persistedTargetKeys: draft.id ? targetKeys(draft) : [],
 	};
 }
 function persist(key: string, session: Session | null) {
@@ -95,6 +109,17 @@ function GroupWorkspace({ query }: { query: string }) {
 		async () => {}
 	);
 	const draft = session?.draft;
+	const candidates = session?.candidateOperations;
+	const candidateChecks = useMemo(
+		() =>
+			draft && catalog
+				? checkCandidateOperations(draft, catalog.mappings, candidates)
+				: new Map<string, CandidateCheck>(),
+		[draft, catalog, candidates]
+	);
+	const incompatible = Array.from(candidateChecks.values()).filter(
+		({ candidate, options }) => !options.includes(candidate.operation)
+	);
 	const canEdit =
 		writable &&
 		(!draft?.migrated ||
@@ -134,7 +159,7 @@ function GroupWorkspace({ query }: { query: string }) {
 			mappingReturn.current = null;
 			return;
 		}
-		if (editing && !busy && focusResource.current) {
+		if (editing && !mapping && !busy && focusResource.current) {
 			const target = Array.from(
 				page.current?.querySelectorAll<HTMLElement>("[data-route-resource]") ?? []
 			).find((item) => item.dataset.routeResource === focusResource.current);
@@ -157,7 +182,7 @@ function GroupWorkspace({ query }: { query: string }) {
 		target?.focus({ preventScroll: true });
 		const scroll = workspace();
 		if (scroll) scroll.scrollTop = editing ? editorScroll.current : listScroll.current;
-	}, [editing, mapping, busy]);
+	}, [editing, mapping, busy, session]);
 	useLayoutEffect(() => {
 		if (current) currentHeading.current?.focus();
 	}, [current]);
@@ -184,23 +209,45 @@ function GroupWorkspace({ query }: { query: string }) {
 		if (!access) return;
 		let active = true;
 		refresh()
-			.then(() => {
+			.then(async () => {
 				if (!active) return;
-				setReady(true);
-				if (!writable) return;
+				let restored: Session | undefined;
 				try {
-					const raw = sessionStorage.getItem(key);
-					if (raw) {
-						const restored = JSON.parse(raw) as Session;
-						setSession(restored);
-						setSearch(restored.listSearch ?? "");
-						listScroll.current = restored.listScroll ?? 0;
-					}
+					const raw = writable && sessionStorage.getItem(key);
+					if (raw) restored = JSON.parse(raw) as Session;
 				} catch {
 					/* Session storage may be unavailable. */
 				}
+				if (restored) {
+					// An uncertain write can only replay its original payload or verify its receipt.
+					if (!restored.pending) {
+						const latest = restored.draft.id ? await api<Draft>(detail(restored.draft.id)) : null;
+						if (!active) return;
+						if (latest && (restored.versionConflict || latest.policy_version !== restored.draft.policy_version)) {
+							restored = {
+								...restored,
+								dirty: true,
+								mapping: undefined,
+								versionConflict: true,
+								persistedTargetKeys: undefined,
+							};
+							setCurrent(latest);
+						} else {
+							const persistedTargetKeys = latest ? targetKeys(latest) : [];
+							restored = {
+								...restored,
+								persistedTargetKeys,
+								candidateOperations: filterPersistedCandidates(restored.candidateOperations, new Set(persistedTargetKeys)),
+							};
+						}
+					}
+					setSession(restored);
+					setSearch(restored.listSearch ?? "");
+					listScroll.current = restored.listScroll ?? 0;
+				}
 			})
-			.catch((e) => setError(e.message));
+			.catch((e) => { if (active) setError(e.message); })
+			.finally(() => { if (active) setReady(true); });
 		return () => {
 			active = false;
 		};
@@ -252,7 +299,13 @@ function GroupWorkspace({ query }: { query: string }) {
 					})
 				);
 			if (latest && latest.policy_version !== draft.policy_version) {
-				change({ ...session, dirty: true, mapping: undefined, versionConflict: true });
+				change({
+					...session,
+					dirty: true,
+					mapping: undefined,
+					versionConflict: true,
+					persistedTargetKeys: undefined,
+				});
 				setCurrent(latest);
 			}
 		} catch {
@@ -284,31 +337,15 @@ function GroupWorkspace({ query }: { query: string }) {
 		return () => window.removeEventListener("popstate", back);
 	}, [mapping, canMap, key]);
 	function patch(values: Partial<Draft>, selectedModelId = session?.selectedModelId) {
-		if (!session || !canEdit || session.pending) return;
-		const previous = new Map(
-			session.draft.models.map((route) => [
-				route.gateway_model_id,
-				new Set(route.targets.map((target) => target.resource_id)),
-			])
-		);
-		const remembered = new Map(
-			session.candidateOperations?.map((entry) => [
-				JSON.stringify([entry.model_id, entry.resource_id]),
-				entry.operation,
-			])
-		);
+		if (!session?.persistedTargetKeys || locked) return;
 		const operation = session.operation ?? "responses";
-		const candidateOperations =
-			values.models?.flatMap((route) =>
-				route.targets.flatMap((target) => {
-					const model_id = route.gateway_model_id;
-					const resource_id = target.resource_id;
-					const addedFor =
-						remembered.get(JSON.stringify([model_id, resource_id])) ??
-						(previous.get(model_id)?.has(resource_id) ? undefined : operation);
-					return addedFor ? [{ model_id, resource_id, operation: addedFor }] : [];
-				})
-			) ?? session.candidateOperations;
+		const candidateOperations = candidateOperationsForDraft(
+			values.models ?? session.draft.models,
+			session.draft.models,
+			session.candidateOperations,
+			new Set(session.persistedTargetKeys),
+			operation
+		);
 		change({
 			...session,
 			selectedModelId,
@@ -317,12 +354,35 @@ function GroupWorkspace({ query }: { query: string }) {
 			draft: { ...session.draft, ...values },
 		});
 	}
+	function changePreview(operation: string, model?: string, resource?: string) {
+		if (!session) return;
+		const candidateOperations = locked
+			? session.candidateOperations
+			: repairCandidateOperations(
+					session.candidateOperations, candidateChecks, operation, model, resource
+				);
+		change({ ...session, operation, candidateOperations });
+	}
+	function changeCandidate(model: string, resource: string, operation: string) {
+		if (
+			!session || locked ||
+			!candidateChecks.get(candidateKey(model, resource))?.options.includes(operation)
+		)
+			return;
+		change({
+			...session,
+			candidateOperations: session.candidateOperations?.map((entry) =>
+				entry.model_id === model && entry.resource_id === resource ? { ...entry, operation } : entry
+			),
+		});
+	}
 	async function open(
 		id?: string,
 		trigger?: HTMLElement,
 		selectedModelId?: string,
 		resourceId?: string
 	) {
+		if (!ready) return;
 		if (session?.pending) {
 			if (closed && trigger) captureList(trigger);
 			setClosed(false);
@@ -366,6 +426,7 @@ function GroupWorkspace({ query }: { query: string }) {
 	}, [catalog, groups, query, ready]);
 	async function save() {
 		if (!session || !draft || busy || !canEdit || session.versionConflict) return;
+		if (!session.pending && (!session.persistedTargetKeys || incompatible.length)) return;
 		const clear =
 			draft.id &&
 			!draft.models.length &&
@@ -378,7 +439,7 @@ function GroupWorkspace({ query }: { query: string }) {
 			body: {
 				...payload(draft, crypto.randomUUID()),
 				...(clear && { clear_models: true }),
-				candidate_operations: session.candidateOperations,
+				candidate_operations: session.candidateOperations?.length ? session.candidateOperations : undefined,
 			},
 		};
 		change({ ...session, dirty: true, pending });
@@ -400,6 +461,7 @@ function GroupWorkspace({ query }: { query: string }) {
 				draft: actual,
 				pending: undefined,
 				candidateOperations: undefined,
+				persistedTargetKeys: targetKeys(actual),
 				dirty: false,
 			});
 			setSaved(true);
@@ -407,13 +469,19 @@ function GroupWorkspace({ query }: { query: string }) {
 			if (!pending.receipt && e instanceof RequestError) {
 				const rejection = e.confirmedRejection(pending.body.request_id);
 				if (rejection) {
+					const versionConflict = rejection === "version" || (!!draft.id && !session.persistedTargetKeys);
 					change({
 						...session,
 						pending: undefined,
 						dirty: true,
-						versionConflict: rejection === "version",
+						versionConflict,
+						persistedTargetKeys: versionConflict ? undefined : session.persistedTargetKeys ?? [],
 					});
 					setCurrent(undefined);
+					if (rejection === "rejected" && candidates?.length) {
+						const latest = await api<Catalog>("group-route-catalog").catch(() => undefined);
+						if (latest) setCatalog(latest);
+					}
 				}
 			}
 			setError((e instanceof Error ? e.message : String(e)) + " · " + t("retained"));
@@ -441,7 +509,7 @@ function GroupWorkspace({ query }: { query: string }) {
 		closeEditor();
 		void refresh().catch((e) => setError(e.message));
 	}
-	const locked = !canEdit || busy || !!session?.pending;
+	const locked = !canEdit || busy || !!session?.pending || !!session?.versionConflict || !session?.persistedTargetKeys;
 	return (
 		<div className="ml-page" ref={page}>
 			<header className="ml-title" hidden={!!mapping && !!canMap}>
@@ -459,7 +527,7 @@ function GroupWorkspace({ query }: { query: string }) {
 					{writable && (
 						<button
 							className="ml-primary"
-							disabled={busy || !catalog}
+							disabled={busy || !ready || !catalog}
 							onClick={(e) => void open(undefined, e.currentTarget)}
 						>
 							＋ {t("new")}
@@ -529,7 +597,7 @@ function GroupWorkspace({ query }: { query: string }) {
 							.filter((g) => g.name.toLowerCase().includes(search.toLowerCase()))
 							.map((g) => (
 								<button
-									disabled={busy}
+									disabled={busy || !ready}
 									className="ml-group"
 									key={g.id}
 									onClick={(e) => void open(g.id, e.currentTarget)}
@@ -728,9 +796,18 @@ function GroupWorkspace({ query }: { query: string }) {
 							busy={busy}
 							onKeepDraft={() => {
 								if (!window.confirm(t("confirmUseVersion"))) return;
+								const persistedTargetKeys = targetKeys(current);
 								change({
 									...session,
 									versionConflict: false,
+									persistedTargetKeys,
+									candidateOperations: candidateOperationsForDraft(
+										draft.models,
+										current.models,
+										session.candidateOperations,
+										new Set(persistedTargetKeys),
+										session.operation ?? "responses"
+									),
 									draft: {
 										...current,
 										name: draft.name,
@@ -769,7 +846,9 @@ function GroupWorkspace({ query }: { query: string }) {
 						selectedModelId={session.selectedModelId}
 						setSelectedModelId={(selectedModelId) => change({ ...session, selectedModelId })}
 						setModelSearch={(modelSearch) => change({ ...session, modelSearch })}
-						setOperation={(operation) => change({ ...session, operation })}
+						setOperation={changePreview}
+						candidateChecks={candidateChecks}
+						setCandidateOperation={changeCandidate}
 						setView={(view) => change({ ...session, view })}
 						resourceFilters={session.resourceFilters}
 						selectedResourceId={session.selectedResourceId}
@@ -778,6 +857,24 @@ function GroupWorkspace({ query }: { query: string }) {
 						onMap={canMap ? openMapping : undefined}
 						update={(models, selected) => patch({ models }, selected)}
 					/>
+					{!locked && incompatible.length > 0 && (
+						<section className="ml-error" role="status">
+							<strong>{t("incompatibleCandidates")}</strong>
+							<ul>
+								{incompatible.map(({ candidate: { model_id, resource_id, operation } }) => (
+									<li key={candidateKey(model_id, resource_id)}>
+										<button type="button" onClick={() => {
+											focusResource.current = resource_id;
+											change({ ...session, view: "model", selectedModelId: model_id, modelSearch: "" });
+										}}>
+											{catalog.models.find((model) => model.id === model_id)?.name ?? model_id} ·{" "}
+											{catalog.resources.find((resource) => resource.id === resource_id)?.name ?? resource_id} · {operation}
+										</button>
+									</li>
+								))}
+							</ul>
+						</section>
+					)}
 					<footer className="ml-savebar">
 						<div role="status">
 							{busy
@@ -830,7 +927,8 @@ function GroupWorkspace({ query }: { query: string }) {
 								<button
 									className="ml-primary"
 									disabled={
-										busy || !session.dirty || !draft.name.trim() || !!session.versionConflict
+										busy || !session.dirty || !draft.name.trim() || !!session.versionConflict ||
+										(!session.pending && (!session.persistedTargetKeys || incompatible.length > 0))
 									}
 									type="submit"
 								>

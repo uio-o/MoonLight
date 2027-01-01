@@ -68,6 +68,26 @@ CI 还执行生产依赖审计（`scripts/ci/audit-prod.mjs`，仅对上游无�
 
 可在管理后台配好路由后，用「不传某字段 / 显式覆盖」做回归。
 
+### MoonLight 分组候选操作 P04
+
+使用专用回环 PostgreSQL 16，测试角色需可建库。将 `MOONLIGHT_TEST_DATABASE_URL` 指向该实例的初始库，`CHROMIUM_PATH` 指向可运行的 Chromium。安装仓库锁定依赖后，在根目录执行以下命令。已有可解析的 `playwright-core` 时跳过准备浏览器依赖的三行。
+
+```bash
+p04_browser_deps=$(mktemp -d)
+npm install --prefix "$p04_browser_deps" --ignore-scripts playwright-core@1.58.2
+ln -s "$p04_browser_deps/node_modules/playwright-core" node_modules/playwright-core
+npm run build -w @octafuse/core
+npm run build -w @octafuse/proxy
+npm run build:docker -w @octafuse/admin
+cp -a packages/admin/.next/static packages/admin/.next/standalone/packages/admin/.next/
+cp -a packages/admin/public packages/admin/.next/standalone/packages/admin/
+node --import tsx scripts/smoke/test-moonlight-p04-browser.mjs
+```
+
+脚本新建随机数据库，迁移并写入合成映射，通过一次性管理员登录生产构建。桌面和 390 像素均在分组（Groups）里以 Responses 加入主备、关闭允许协议转换（Allow protocol conversion）、切换 Chat，检查汇总定位、载荷、版本、回读及重载。另测资源视角、映射失效、响应丢失重试、无效请求拦截与实际代理的 503 切换和单次结算。回环上游只接受本地合成请求，结束时关闭进程并删除随机库。若按上述命令安装了浏览器依赖，验收完成后可删除 `node_modules/playwright-core` 符号链接和 `p04_browser_deps` 所指的临时目录。
+
+复现修复前表现时，把同一脚本放入 `3ff3a32d` 的独立副本，在该副本完成构建和静态文件复制，再运行 `P04_BASELINE=1 node --import tsx scripts/smoke/test-moonlight-p04-browser.mjs`。此模式断言旧载荷、400、未建组及手工删除重加后的 201。
+
 ### DashScope 实时 ASR（需真实上游）
 
 `test-dashscope-realtime-asr.ts` **不进 CI**。未设置 `GATEWAY_API_KEY` 或 `GATEWAY_REALTIME_PCM` 时跳过。需要已启动的代理服务、已配置的流式 ASR 路由，以及 16 kHz / 16 bit / 单声道裸 PCM：

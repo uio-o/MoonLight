@@ -4,13 +4,81 @@ import { legacySelection } from "./legacy";
 import assert from "node:assert/strict";
 import {
 	blank,
+	candidateKey,
+	candidateOperationsForDraft,
+	checkCandidateOperations,
 	emptyRoute,
+	filterPersistedCandidates,
 	preview,
+	repairCandidateOperations,
 	resolveLegacyGroups,
 	type Catalog,
 	type Group,
 	type Mapping,
 } from "./editor";
+
+test("repairs only incompatible text operations in the selected preview scope", () => {
+	const group = blank();
+	group.allow_protocol_conversion = false;
+	const chat = emptyRoute("chat-model");
+	const other = emptyRoute("other-model");
+	group.models = [chat, other];
+	const candidate = (model_id: string, resource_id: string, operation: string) => ({ model_id, resource_id, operation });
+	const candidates = [
+		candidate(chat.gateway_model_id, "primary", "responses"),
+		candidate(chat.gateway_model_id, "backup", "responses"),
+		candidate(chat.gateway_model_id, "mixed", "responses"),
+		candidate(chat.gateway_model_id, "image", "images.generations"),
+		candidate(chat.gateway_model_id, "mixed-media", "responses"),
+		candidate(chat.gateway_model_id, "mixed-text", "responses"),
+		candidate(other.gateway_model_id, "primary", "responses"),
+	];
+	const protocols = {
+		chat: "openai-chat",
+		responses: "openai-responses",
+		messages: "anthropic-messages",
+		"images.generations": "openai-images",
+	} as const;
+	const maps = candidates.map(({ model_id, resource_id }): Mapping => {
+		const nativeByResource: Partial<Record<string, (keyof typeof protocols)[]>> = {
+			image: ["images.generations"],
+			"mixed-media": ["images.generations", "chat"],
+			"mixed-text": ["messages", "chat"],
+			mixed: ["chat", "responses"],
+		};
+		const native = nativeByResource[resource_id] ?? ["chat"];
+		return {
+			gateway_model_id: model_id, resource_id, upstream_model_name: resource_id,
+			enabled: true, available: true,
+			endpoints: [{
+				protocol: "openai", operation: "chat", usable: true, source: "mapping_endpoints",
+				entries: [
+					...native.map(requestOperation => ({ protocol: protocols[requestOperation], requestOperation, adapter: "passthrough" })),
+					{ protocol: "openai-responses", requestOperation: "responses", adapter: "bridge" },
+				],
+				priced: [],
+			}],
+		};
+	});
+	for (const route of group.models) {
+		route.targets = candidates.filter(item => item.model_id === route.gateway_model_id).map(({ resource_id }, index) => ({
+			resource_id, priority: 10 - index, weight: index + 1, enabled: index === 0,
+		}));
+	}
+	const checks = checkCandidateOperations(group, maps, candidates);
+	const repaired = repairCandidateOperations(candidates, checks, "chat", chat.gateway_model_id)!;
+	assert.deepEqual(repaired.map(item => item.operation), ["chat", "chat", ...candidates.slice(2).map(item => item.operation)]);
+	assert.equal(candidates[0].operation, "responses");
+	assert.equal(candidates[1].operation, "responses");
+	assert.deepEqual(repairCandidateOperations(candidates, checks, "chat", chat.gateway_model_id, "backup")?.map(item => item.operation),
+		["responses", "chat", ...candidates.slice(2).map(item => item.operation)]);
+	assert.deepEqual(repairCandidateOperations(repaired, checkCandidateOperations(group, maps, repaired), "responses", chat.gateway_model_id), repaired);
+	assert.deepEqual(repairCandidateOperations(candidates, checks, "images.generations", chat.gateway_model_id), candidates);
+	assert.deepEqual(checkCandidateOperations({ ...group, break_even_enabled: true }, maps, candidates).get(candidateKey(chat.gateway_model_id, "primary"))?.options, []);
+	chat.allow_protocol_conversion = true;
+	const override = checkCandidateOperations(group, maps, candidates);
+	assert.deepEqual(repairCandidateOperations(candidates, override, "chat", chat.gateway_model_id), candidates);
+});
 
 test("legacy route links resolve only exact group, model, and resource references", () => {
 	const groups: Group[] = [
@@ -281,4 +349,80 @@ test("group route preview preserves an empty route and filters unpriced targets 
 		},
 	];
 	assert.deepEqual(preview(group, route, [mapping], "chat"), []);
+});
+
+test("persisted target remove+re-add is not classified as new candidate", () => {
+	const route = emptyRoute("model");
+	route.targets = [{ resource_id: "primary", priority: 10, weight: 1, enabled: true }];
+	const persistedTargets = new Set([candidateKey("model", "primary")]);
+	const removed = candidateOperationsForDraft([], [route], undefined, persistedTargets, "responses");
+	assert.deepEqual(removed, []);
+	assert.deepEqual(candidateOperationsForDraft([route], [], removed, persistedTargets, "responses"), []);
+
+	// The same resource under a different model is still a new target.
+	const otherModel = { ...route, gateway_model_id: "other-model" };
+	const newCandidates = candidateOperationsForDraft(
+		[route, otherModel],
+		[],
+		removed,
+		persistedTargets,
+		"responses"
+	);
+	assert.deepEqual(newCandidates, [{ model_id: "other-model", resource_id: "primary", operation: "responses" }]);
+	const legacyCandidates = [
+		{ model_id: "model", resource_id: "primary", operation: "responses" },
+		...newCandidates,
+	];
+	assert.deepEqual(filterPersistedCandidates(legacyCandidates, persistedTargets), newCandidates);
+});
+
+test("a new target stays incompatible when the selected preview cannot repair its operation", () => {
+	const group = blank();
+	const route = emptyRoute("model");
+	route.targets = [{ resource_id: "new-res", priority: 10, weight: 1, enabled: true }];
+	group.models = [route];
+
+	// Map with only "responses" available for new-res
+	const maps: Mapping[] = [{
+		resource_id: "new-res",
+		gateway_model_id: "model",
+		upstream_model_name: "new-res",
+		enabled: true,
+		available: true,
+		endpoints: [{
+			protocol: "openai",
+			operation: "chat",
+			source: "protocol_default",
+			usable: true,
+			entries: [{
+				protocol: "openai-responses",
+				requestOperation: "responses",
+				adapter: "passthrough",
+			}],
+			priced: [],
+		}],
+	}];
+
+	// A mapping change leaves the original Chat operation unavailable.
+	const persistedTargets = new Set<string>();
+	const candidates = candidateOperationsForDraft(
+		group.models,
+		[],
+		undefined,
+		persistedTargets,
+		"chat"
+	);
+	assert.deepEqual(candidates, [{ model_id: "model", resource_id: "new-res", operation: "chat" }]);
+
+	const checks = checkCandidateOperations(group, maps, candidates);
+	assert.equal(checks.size, 1);
+	const check = checks.get(candidateKey("model", "new-res"))!;
+	assert.deepEqual(check.candidate, candidates[0]);
+	assert.deepEqual(check.options, ["responses"]);
+
+	assert.equal(check.options.includes(check.candidate.operation), false);
+	assert.deepEqual(repairCandidateOperations(candidates, checks, "messages", "model", "new-res"), candidates);
+	assert.deepEqual(repairCandidateOperations(candidates, checks, "responses", "model", "new-res"), [
+		{ model_id: "model", resource_id: "new-res", operation: "responses" },
+	]);
 });
