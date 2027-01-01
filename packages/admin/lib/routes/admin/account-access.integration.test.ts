@@ -281,9 +281,10 @@ test('M8.3 concurrent group creation and key binding share one remote group', { 
 	assert.equal(unlinked.local_group_id, null);
 });
 
-for (const scenario of ['key', 'endpoint', 'in-flight', 'same source']) {
+for (const scenario of ['key', 'endpoint', 'in-flight', 'in-flight endpoint version', 'same source']) {
 	test('M8.3 inherited discovery: ' + scenario, { skip: !db, timeout: 30000 }, async context => {
-		const storage = await createPostgresStorageContext(db!);
+		const applicationName = 'supplier-probe-' + scenario;
+		const storage = await createPostgresStorageContext(db!, { connection: { application_name: applicationName } });
 		assert.equal(storage.client.driver, 'postgres');
 		const client = storage.client;
 		const sql = client.raw;
@@ -317,18 +318,25 @@ for (const scenario of ['key', 'endpoint', 'in-flight', 'same source']) {
 		assert.equal(before.key_discovery.allowance.remaining, 0);
 		assert.deepEqual(before.key_discovery.catalog.models, ['visible']);
 		const changeKey = () => sql`UPDATE octafuse_gateway.providers SET api_key = ${fixture.tokens[1]} WHERE id = ${provider}`;
-		if (scenario === 'in-flight') {
+		if (scenario.startsWith('in-flight')) {
 			const hold = Promise.withResolvers<void>();
 			fixture.state.hold = hold.promise;
-			const running = probe(before.version);
+			const [endpoint] = await sql`SELECT xmin::text AS version FROM octafuse_gateway.providers WHERE id = ${provider}`;
+			const running = discoverResource(client, site, resource, site, {
+				version: before.version, endpoint_version: endpoint.version, request_id: randomUUID(),
+			});
 			try {
 				await fixture.waiting;
-				await changeKey();
+				const [activity] = await sql`SELECT count(*)::int AS open_transactions FROM pg_stat_activity
+					WHERE application_name = ${applicationName} AND xact_start IS NOT NULL AND pid <> pg_backend_pid()`;
+				assert.equal(activity.open_transactions, 0);
+				if (scenario === 'in-flight') await changeKey();
+				else await sql`UPDATE octafuse_gateway.providers SET note = 'edited during probe' WHERE id = ${provider}`;
 			} finally { hold.resolve(); }
 			await assert.rejects(running, /Reload resource/);
 			const after = await read();
 			assert.equal(after.version, before.version);
-			assert.ok(after.key_discovery === null);
+			assert.deepEqual(after.key_discovery, scenario === 'in-flight' ? null : before.key_discovery);
 			return;
 		}
 		if (scenario === 'key') await changeKey();

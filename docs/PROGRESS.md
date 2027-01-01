@@ -4,6 +4,18 @@
 
 用户确认的最终首期 PRD 中 M1–M7 已完成，LAX 隔离部署验收已完成。仓库 [PRD 1.2](PRD-PHASE1.md) 保留 A01–A36 扩展验收细节，不能把之后的模块替换或独立建库当作首期验收条件。当前待用户人工试验，之后依次开展真实上游验证、生产可靠性、性能专项、选择性吸收 OctaFuse 更新，最后才评估独立建库。详细复验记录见 [M7 候选终验](#m7-候选终验2026-12-28)。
 
+## 供应商端点与 Key 独立复核返修（2027-01-01）
+
+在候选分支 `kettu/moonlight-provider-config` 的 `60810c5133fa` 上接续。列表与详情使用同一调用 Key 判定。账号和资源须启用，凭据须非空白且非导入占位值。供应商是否启用独立显示，旧默认凭据继续参与原有状态判定。
+
+Key 行仅有一个支持的目录时可直接读取，自定义账号使用已保存调用端点。有多个目录时先定位该 Key 的映射面板，再选协议。New API 和 Sub2API 仍可使用 OpenAI 兼容端点读取模型与限额。四语翻译键已对齐。
+
+模型和限额 HTTP 读取期间不占用数据库事务或咨询锁。发布在短事务内核对凭据、来源、状态和提交的版本。进程内相同请求共享在途结果，跨进程发布仍按请求 ID 校验回执。慢上游期间修改凭据或已提交版本的端点会返回 409，保留原状态。无新增迁移。回退可撤销本节对应的本地提交并重建 Admin。
+
+Node.js 24.24.0 与专用回环 PostgreSQL 16 空库应用 55 项迁移。管理包运行 `node --import tsx --test lib/routes/admin/{account-access,discovery,sub2api,supplier,supplier-models}.integration.test.ts app/gateway/providers/components/{new-api-authorization,supplier-mutation-error}.test.ts`，41 项通过，零跳过。暂停上游响应时查询 `pg_stat_activity`，确认未残留探测事务。检查更换 Key、端点版本冲突、重复回执、空白凭据和列表详情一致性。管理端类型、standalone 构建、定向 ESLint、四语各 5,189 个键、文档 4 项和 `git diff --check` 均通过。文档使用本地官网目录 `07a52b5`。
+
+按下文 standalone 准备顺序执行 `verify-supplier-models.mjs` 和 `verify-account-access.mjs`。Playwright Chromium 中文 1280/390 实测两把无组 Key、Key 行多协议入口、仅 Anthropic 或 Gemini 时直读并回显、三协议模型与映射、旧凭据和引用刷新回读。账号授权脚本四语复跑通过。Kettu 浏览器在 Bot 会话不可用，待桌面独立复验。模板导入界面沿用此前进度。脱敏日志在候选 `node_modules/.cache/provider-repro/round2-*.log`。
+
 ## 供应商模型发现与映射（2027-01-01）
 
 候选分支 `kettu/moonlight-provider-config`，接续 `3c2dbecf`，基线为 PR #20 的 `65bc54838106`。通过主仓 `git worktree list --porcelain` 中的分支记录定位同一候选。回退可撤销本节对应的本地提交并重新构建 Admin。本节沿用迁移 0055，保留旧资源、授权、映射和路由引用。

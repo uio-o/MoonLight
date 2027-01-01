@@ -7,9 +7,10 @@ import { badRequest, conflict, notFound } from './errors';
 
 type PgClient = Extract<GatewayRepositories['client'], { driver: 'postgres' }>;
 type Transaction = Parameters<Parameters<PgClient['raw']['begin']>[1]>[0];
+type Query = PgClient['raw'] | Transaction;
 
 // A local key overrides the legacy provider's key, but still uses its endpoint.
-export function keySourceId(sql: Transaction) {
+export function keySourceId(sql: Query) {
 	return sql`encode(sha256(convert_to(jsonb_build_array(
 		'key-discovery-v2', r.id, a.id, a.account_kind, p.id, p.endpoints,
 		COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END)
@@ -154,6 +155,28 @@ async function readAllowance(base: string, key: string, kind: string) {
 	return { remaining: numeric(quota.total_available, 'usage'), unit: 'quota', sourceKind: 'key', source: '/api/usage/token/ · total_available', at };
 }
 
+type ProbeReceipt = { id: string; version: string };
+const activeProbes = new WeakMap<PgClient['raw'], Map<string, Promise<ProbeReceipt>>>();
+
+function readSource(sql: Query, site: string, resource: string) {
+	return sql`SELECT r.xmin::text AS version, r.key_discovery, a.account_kind, p.endpoints,
+		p.id AS provider, p.xmin::text AS endpoint_version, a.id AS account, ${keySourceId(sql)} AS source_id,
+		COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END) AS credential,
+		r.status, a.status AS account_status, p.status AS endpoint_status
+		FROM octafuse_gateway.moonlight_resources r
+		JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
+		JOIN octafuse_gateway.providers p ON p.id = COALESCE(r.credential_ref, a.provider_id)
+		LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+		WHERE a.provider_id = ${site} AND r.id = ${resource}`;
+}
+
+async function readReceipt(sql: Query, id: string, hash: string): Promise<ProbeReceipt | undefined> {
+	const [saved] = await sql`SELECT after_state FROM octafuse_gateway.moonlight_admin_audit_logs WHERE id = ${id}`;
+	if (!saved) return;
+	if (saved.after_state.request_hash !== hash) throw conflict('Request ID already used');
+	return saved.after_state.result;
+}
+
 export async function discoverResource(client: PgClient, site: string, resource: string, actor: string, data: unknown) {
 	const body = data as { request_id?: string; version?: string; protocol?: unknown; endpoint_version?: unknown };
 	const id = body?.request_id;
@@ -162,26 +185,24 @@ export async function discoverResource(client: PgClient, site: string, resource:
 	if (!isMappingProtocol(protocol)) throw badRequest('Unsupported model discovery protocol');
 	if (body.endpoint_version !== undefined && typeof body.endpoint_version !== 'string') throw badRequest('Invalid endpoint version');
 	const action = 'discovery.resource';
-	return client.raw.begin(async sql => {
-		// Serialize probes without blocking supplier edits during upstream I/O.
-		await sql`SELECT pg_advisory_xact_lock(hashtextextended(${resource}, 53))`;
-		const readSource = () => sql`SELECT r.xmin::text AS version, r.key_discovery, a.account_kind, p.endpoints,
-			p.id AS provider, p.xmin::text AS endpoint_version, a.id AS account, ${keySourceId(sql)} AS source_id,
-			COALESCE(c.api_key, CASE WHEN r.credential_ref IS NOT NULL THEN p.api_key END) AS credential,
-			r.status, a.status AS account_status, p.status AS endpoint_status
-			FROM octafuse_gateway.moonlight_resources r
-			JOIN octafuse_gateway.moonlight_supplier_accounts a ON a.id = r.supplier_account_id
-			JOIN octafuse_gateway.providers p ON p.id = COALESCE(r.credential_ref, a.provider_id)
-			LEFT JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
-			WHERE a.provider_id = ${site} AND r.id = ${resource}`;
-		const [row] = await readSource();
+	const identity = { site, resource, actor, action, body };
+	const probeId = stableStringify(identity);
+	const sql = client.raw;
+	let pending = activeProbes.get(sql);
+	if (!pending) activeProbes.set(sql, pending = new Map());
+	const existing = pending.get(probeId);
+	if (existing) return existing;
+	const probe = runProbe(id, protocol);
+	pending.set(probeId, probe);
+	try { return await probe; }
+	finally { pending.delete(probeId); }
+
+	async function runProbe(requestId: string, protocol: MappingProtocol): Promise<ProbeReceipt> {
+		const [row] = await readSource(sql, site, resource);
 		if (!row) throw notFound('Unknown resource');
-		const hash = await sha256Hex(stableStringify({ site, resource, actor, action, body, source_id: row.source_id }));
-		const [saved] = await sql`SELECT after_state FROM octafuse_gateway.moonlight_admin_audit_logs WHERE id = ${id}`;
-		if (saved) {
-			if (saved.after_state.request_hash !== hash) throw conflict('Request ID already used');
-			return saved.after_state.result;
-		}
+		const hash = await sha256Hex(stableStringify({ ...identity, source_id: row.source_id }));
+		const receipt = await readReceipt(sql, requestId, hash);
+		if (receipt) return receipt;
 		if (row.version !== body.version || (body.endpoint_version !== undefined && body.endpoint_version !== row.endpoint_version)) {
 			throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
 		}
@@ -189,6 +210,7 @@ export async function discoverResource(client: PgClient, site: string, resource:
 		if (!key || isPendingProviderImportApiKey(key) || [row.status, row.account_status, row.endpoint_status].includes('disabled')) {
 			throw badRequest('Active key required');
 		}
+		// Both upstream requests run after the source query returns its connection.
 		const endpoints = parseProviderEndpoints({ endpoints: row.endpoints });
 		const url = catalogUrl(endpoints, protocol);
 		const snapshot: Snapshot = row.key_discovery?.sourceId === row.source_id ? { ...row.key_discovery } : { sourceId: row.source_id };
@@ -208,20 +230,33 @@ export async function discoverResource(client: PgClient, site: string, resource:
 		} else {
 			snapshot.catalogs = { ...snapshot.catalogs, [protocol]: await catalog() };
 		}
-		// Lock in supplier write order, then take a fresh READ COMMITTED snapshot.
-		await sql`SELECT id FROM octafuse_gateway.providers WHERE id = ${row.provider} FOR SHARE`;
-		await sql`SELECT id FROM octafuse_gateway.moonlight_supplier_accounts WHERE id = ${row.account} FOR SHARE`;
-		await sql`SELECT id FROM octafuse_gateway.moonlight_resources WHERE id = ${resource} FOR UPDATE`;
-		await sql`SELECT resource_id FROM octafuse_gateway.moonlight_resource_credentials WHERE resource_id = ${resource} FOR SHARE`;
-		const [current] = await readSource();
-		if (current?.version !== body.version || current.source_id !== row.source_id ||
-			current.account_status !== row.account_status || current.endpoint_status !== row.endpoint_status) {
-			throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
-		}
-		const [result] = await sql`UPDATE octafuse_gateway.moonlight_resources SET key_discovery = ${JSON.stringify(snapshot)}::text::jsonb
-			WHERE id = ${resource} RETURNING id, xmin::text AS version`;
-		await sql`INSERT INTO octafuse_gateway.moonlight_admin_audit_logs (id, actor_id, action, subject_type, subject_id, after_state)
-			VALUES (${id}, ${actor}, ${action}, 'resources', ${resource}, ${JSON.stringify({ request_hash: hash, result })}::text::jsonb)`;
-		return result;
-	});
+
+		return sql.begin(async tx => {
+			// Serialize receipt publication across workers for the same request ID.
+			await tx`SELECT pg_advisory_xact_lock(hashtextextended(${requestId}, 53))`;
+			// Lock in supplier write order, then read the current source.
+			await tx`SELECT id FROM octafuse_gateway.providers WHERE id = ${row.provider} FOR SHARE`;
+			await tx`SELECT id FROM octafuse_gateway.moonlight_supplier_accounts WHERE id = ${row.account} FOR SHARE`;
+			await tx`SELECT id FROM octafuse_gateway.moonlight_resources WHERE id = ${resource} FOR UPDATE`;
+			await tx`SELECT resource_id FROM octafuse_gateway.moonlight_resource_credentials WHERE resource_id = ${resource} FOR SHARE`;
+			const [current] = await readSource(tx, site, resource);
+			if (!current || current.source_id !== row.source_id) {
+				throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
+			}
+			const replay = await readReceipt(tx, requestId, hash);
+			if (replay) return replay;
+			if (current.version !== body.version ||
+				(body.endpoint_version !== undefined && current.endpoint_version !== body.endpoint_version) ||
+				current.account_status !== row.account_status || current.endpoint_status !== row.endpoint_status) {
+				throw conflict('Reload resource', 'SUPPLIER_VERSION_CONFLICT');
+			}
+			const [result] = await tx<ProbeReceipt[]>`UPDATE octafuse_gateway.moonlight_resources
+				SET key_discovery = ${JSON.stringify(snapshot)}::text::jsonb WHERE id = ${resource} RETURNING id, xmin::text AS version`;
+			const [audit] = await tx`INSERT INTO octafuse_gateway.moonlight_admin_audit_logs (id, actor_id, action, subject_type, subject_id, after_state)
+				VALUES (${requestId}, ${actor}, ${action}, 'resources', ${resource}, ${JSON.stringify({ request_hash: hash, result })}::text::jsonb)
+				ON CONFLICT (id) DO NOTHING RETURNING id`;
+			if (!audit) throw conflict('Request ID already used');
+			return result;
+		});
+	}
 }

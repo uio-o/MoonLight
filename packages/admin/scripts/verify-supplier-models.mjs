@@ -91,6 +91,30 @@ try {
 	assert.ok(supplier.resources.every(resource => resource.upstream_group_id === null));
 	console.log('zh 1280: created two calling keys without a pre-existing account or group');
 
+	const openKeys = () => page.goto('/gateway/providers/' + site + '/keys');
+	const readFromRow = keyPanel.getByRole('button', { name: labels.readModels, exact: true }).first();
+	await readFromRow.click();
+	const keyPagePicker = keyPanel.getByRole('combobox', { name: labels.resourceMappings, exact: true });
+	await keyPagePicker.waitFor();
+	assert.equal(await keyPagePicker.inputValue(), keyA.id);
+	assert.deepEqual(await keyPanel.getByRole('combobox', { name: labels.catalogEndpoint, exact: true }).locator('option').allTextContents(),
+		['openai', 'anthropic', 'gemini']);
+	assert.equal(calls.length, 0);
+	for (const protocol of ['anthropic', 'gemini']) {
+		await sql`UPDATE octafuse_gateway.providers SET endpoints = ${JSON.stringify({ [protocol]: endpoints[protocol] })} WHERE id = ${site}`;
+		await openKeys();
+		const submitted = page.waitForResponse(response => response.url().endsWith(root + site + '/resources/' + keyA.id + '/discovery') &&
+			response.request().method() === 'POST');
+		await readFromRow.click();
+		const response = await submitted;
+		assert.equal(response.status(), 200);
+		assert.equal(response.request().postDataJSON().protocol, protocol);
+		await keyPanel.getByText(new RegExp(' · ' + protocol + ' · .* · 3')).waitFor();
+		assert.deepEqual(calls.splice(0), [false, true].map(next => ({ protocol, key: 0, next })));
+	}
+	await sql`UPDATE octafuse_gateway.providers SET endpoints = ${JSON.stringify(endpoints)} WHERE id = ${site}`;
+	console.log('zh 1280: custom key rows open the multi-protocol picker and directly read single Anthropic and Gemini catalogs');
+
 	const openMappings = async providerName => {
 		await page.goto('/gateway/providers');
 		const card = page.locator('article.provider-account').filter({ hasText: providerName });

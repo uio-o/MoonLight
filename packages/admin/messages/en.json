@@ -873,8 +873,6 @@
 			"disabled": "Disabled",
 			"noEndpoint": "No endpoint configured",
 			"noRoutes": "No routes",
-			"supplierResources": "{suppliers} suppliers · {resources} resources",
-			"noMappedResources": "No mapped resources",
 			"routes": "{count} route",
 			"routesPlural": "{count} routes",
 			"activeRoutes": "{count} active",

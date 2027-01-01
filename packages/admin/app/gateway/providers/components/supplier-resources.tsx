@@ -77,6 +77,11 @@ type Mutation = { collection: Collection; method: 'POST' | 'PATCH' | 'DELETE'; i
 const button = 'rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50';
 const input = 'mt-1 block w-full rounded-md border bg-white px-3 py-2 text-sm';
 
+function supportedModelEndpoints(resource?: Resource) {
+	return (resource?.model_discovery ?? []).filter((endpoint): endpoint is typeof endpoint & { protocol: MappingProtocol; url: string } =>
+		Boolean(endpoint.url) && isMappingProtocol(endpoint.protocol));
+}
+
 export function SupplierResources({ siteId, endpoints, visible, canWrite, setBusy, initialAccount, initialResource, initialModel, mapping = false, keyManager = false, onOpenKeys, onOpenMapping, canReadRoutes = false }: {
 	canReadRoutes?: boolean;
 	initialAccount?: string;
@@ -268,8 +273,12 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	function row(resource: Resource) {
 		const Icon = resource.resource_kind === 'authorized_account' ? UserCircleIcon : KeyIcon;
 		const targeted = resource.id === target;
-		const openai = resource.model_discovery?.find(endpoint => endpoint.protocol === 'openai');
-		const catalog = resource.key_discovery?.catalog;
+		const endpoints = supportedModelEndpoints(resource);
+		const [firstEndpoint] = endpoints;
+		const readQuota = endpoints.some(endpoint => endpoint.protocol === 'openai') &&
+			(account?.account_kind === 'new_api' || account?.account_kind === 'sub2api');
+		const canReadModels = canWrite && Boolean(resource.fingerprint);
+		const catalogs = { openai: resource.key_discovery?.catalog, ...resource.key_discovery?.catalogs };
 		const allowance = resource.key_discovery?.allowance;
 		const value = allowance?.remaining == null ? common('unknown') : allowance.remaining + ' ' + allowance.unit;
 		return <div key={resource.id} ref={targeted ? focused : undefined} tabIndex={targeted ? -1 : undefined}
@@ -294,19 +303,26 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 					</div>
 					{resource.endpoint_name && <p className="text-xs text-slate-600">{t('endpointSource')} · {resource.endpoint_name}</p>}
 					{resource.endpoint_status === 'disabled' && resource.endpoint_provider_id !== siteId && <p className="text-xs text-amber-800">{t('paused')}</p>}
-					{catalog && <p className="text-xs">{discoveryText('model')} · {openai?.url} · {catalog.models?.length ?? common('unknown')}
-						{catalog.at && ' · ' + discoveryText('last') + ' ' + new Date(catalog.at).toLocaleString()}
-						{catalog.failure && <span role="alert"> · {discoveryText(catalog.failure)} · {t('manualHint')}</span>}</p>}
+					{endpoints.map(endpoint => {
+						const catalog = catalogs[endpoint.protocol];
+						return catalog && <p key={endpoint.protocol} className="text-xs">
+							{discoveryText('model')} · {endpoint.protocol} · {endpoint.url} · {catalog.models?.length ?? common('unknown')}
+							{catalog.at && ' · ' + discoveryText('last') + ' ' + format.dateTime(new Date(catalog.at), { dateStyle: 'short', timeStyle: 'medium' })}
+							{catalog.failure && <span role="alert"> · {discoveryText(catalog.failure)} · {t('manualHint')}</span>}</p>;
+					})}
 				</div>
 			</div>
 			<div className="flex min-w-0 flex-wrap items-center gap-3">
-				{canWrite && resource.fingerprint && openai?.url && account?.account_kind !== 'custom' && <button type="button" className={button} disabled={Boolean(probeBlock(resource))}
+				{canReadModels && firstEndpoint && (readQuota || endpoints.length === 1) && <button type="button" className={button} disabled={Boolean(probeBlock(resource))}
 					onClick={() => void submit({ collection: 'resources', item: resource, method: 'POST', discover: true,
-						fields: { endpoint_version: resource.endpoint_version ?? undefined } })}>{t('readKey')}</button>}
+						fields: { protocol: readQuota ? undefined : firstEndpoint.protocol, endpoint_version: resource.endpoint_version ?? undefined } })}>
+					{t(readQuota ? 'readKey' : 'readModels')}
+				</button>}
 				<button type="button" className={button} onClick={() => {
 					setMappingResource(resource.id);
+					setDiscoveryProtocol('');
 					onOpenMapping?.();
-				}}>{t(canWrite ? 'configureMappings' : 'viewMappings')}</button>
+				}}>{t(canReadModels && endpoints.length > 1 ? 'readModels' : canWrite ? 'configureMappings' : 'viewMappings')}</button>
 				{actions('resources', resource)}
 			</div>
 		</div>;
@@ -325,7 +341,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const savedDiscovery = selectedResource?.key_discovery;
 	const catalogs = { openai: savedDiscovery?.catalog, ...savedDiscovery?.catalogs };
 	const modelEndpoints = selectedResource?.model_discovery ?? [];
-	const supported = modelEndpoints.filter(endpoint => endpoint.url && isMappingProtocol(endpoint.protocol));
+	const supported = supportedModelEndpoints(selectedResource);
 	const protocolToRead = supported.find(endpoint => endpoint.protocol === discoveryProtocol)?.protocol ?? supported[0]?.protocol;
 	const groupCandidates = [
 		...(resourceGroup?.manual_models ?? []).map(candidate => ({ ...candidate, source: [resourceGroup?.name, t('custom')].join(' · ') })),

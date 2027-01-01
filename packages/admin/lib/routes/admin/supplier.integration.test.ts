@@ -11,11 +11,53 @@ import { createPostgresStorageContext, PROVIDER_IMPORT_PENDING_API_KEY } from '@
 import { migratePostgresThroughForTest } from '../../../../core/src/migrate/postgres-test-runner.js';
 import { migratePostgres } from '../../../../core/src/migrate/postgres.js';
 import { createAdminApp } from '@/lib/admin-app';
-import { deleteProviderService } from '@/lib/services/admin/providers-service';
+import { deleteProviderService, getProviderService, listProvidersService } from '@/lib/services/admin/providers-service';
 import { getModelService, listModelsService } from '@/lib/services/admin/models-service';
 import type { AdminPermission } from '@/lib/admin-principal';
 
 const databaseUrl = process.env.MOONLIGHT_TEST_DATABASE_URL;
+
+test('provider list and detail count only usable local resource credentials', { skip: !databaseUrl }, async t => {
+	const storage = await createPostgresStorageContext(databaseUrl!);
+	assert.equal(storage.client.driver, 'postgres');
+	const sql = storage.client.raw;
+	const site = randomUUID();
+	const resource = randomUUID();
+	const env = { CATALOG_BASE_URL: 'http://127.0.0.1:18487' };
+	t.after(async () => {
+		try { await sql`DELETE FROM octafuse_gateway.providers WHERE id = ${site}`; }
+		finally { await sql.end(); }
+	});
+	await sql`INSERT INTO octafuse_gateway.providers (id, name, api_key, status)
+		VALUES (${site}, ${site}, ${PROVIDER_IMPORT_PENDING_API_KEY}, 'disabled')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind)
+		VALUES (${site}, ${site}, 'Local', 'custom')`;
+	await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, resource_kind)
+		VALUES (${resource}, ${site}, ${resource}, 'Test resource', 'api_key')`;
+	async function check(expected: boolean) {
+		const list = await listProvidersService(storage.repositories, env);
+		const detail = await getProviderService(storage.repositories, site, env);
+		assert.equal(list.find(provider => provider.id === site)?.has_resource_key, expected);
+		assert.equal(detail.has_resource_key, expected);
+		assert.equal(detail.has_pending_key, true);
+	}
+	async function setKey(value: string) {
+		await sql`INSERT INTO octafuse_gateway.moonlight_resource_credentials (resource_id, api_key) VALUES (${resource}, ${value})
+			ON CONFLICT (resource_id) DO UPDATE SET api_key = excluded.api_key`;
+	}
+	await check(false);
+	await setKey(' \t\n ');
+	await check(false);
+	await setKey(' ' + PROVIDER_IMPORT_PENDING_API_KEY + ' ');
+	await check(false);
+	await setKey(randomUUID());
+	await check(true);
+	await sql`UPDATE octafuse_gateway.moonlight_resources SET status = 'disabled' WHERE id = ${resource}`;
+	await check(false);
+	await sql`UPDATE octafuse_gateway.moonlight_resources SET status = 'active' WHERE id = ${resource}`;
+	await sql`UPDATE octafuse_gateway.moonlight_supplier_accounts SET status = 'disabled' WHERE id = ${site}`;
+	await check(false);
+});
 
 test('M7: provider deletion returns 409 and retains supplier wallet and usage history', { skip: !databaseUrl }, async t => {
 	const storage = await createPostgresStorageContext(databaseUrl!);

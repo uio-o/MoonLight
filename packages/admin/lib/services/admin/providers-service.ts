@@ -121,20 +121,26 @@ async function readProviderPresentationCatalog(env?: CatalogEnv): Promise<Provid
 	return snapshot ? getProviderCatalog(snapshot.rows) : null;
 }
 
+// The credential badge is independent of whether the provider itself is enabled.
+async function withResourceKeyStatus(repos: GatewayRepositories, rows: AdminProviderRow[]) {
+	if (repos.client?.driver !== 'postgres' || !rows.length) return rows;
+	const sql = repos.client.raw;
+	const resources = await sql`SELECT DISTINCT a.provider_id
+		FROM octafuse_gateway.moonlight_supplier_accounts a
+		JOIN octafuse_gateway.moonlight_resources r ON r.supplier_account_id = a.id
+		JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id
+		WHERE a.provider_id IN ${sql(rows.map(row => row.id))}
+			AND a.status = 'active' AND r.status = 'active'
+			AND btrim(c.api_key, ${' \t\n\r\f\v'}) NOT IN ('', ${PROVIDER_IMPORT_PENDING_API_KEY})`;
+	const keyed = new Set(resources.map(row => row.provider_id));
+	return rows.map(row => ({ ...row, has_resource_key: keyed.has(row.id) }));
+}
+
 export async function listProvidersService(repos: GatewayRepositories, env?: CatalogEnv): Promise<AdminProviderRow[]> {
 	const providers = (await repos.providers.listProviders()) as AdminProviderRow[];
 	if (providers.length === 0) return [];
 	const catalog = await readProviderPresentationCatalog(env);
-	const rows = providers.map(provider => enrichProviderRow(provider, catalog));
-	if (repos.client?.driver === 'postgres') {
-		const resources = await repos.client.raw`SELECT DISTINCT a.provider_id
-			FROM octafuse_gateway.moonlight_supplier_accounts a
-			JOIN octafuse_gateway.moonlight_resources r ON r.supplier_account_id = a.id
-			JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id`;
-		const keyed = new Set(resources.map(row => row.provider_id));
-		for (const row of rows) row.has_resource_key = keyed.has(row.id);
-	}
-	return rows;
+	return withResourceKeyStatus(repos, providers.map(provider => enrichProviderRow(provider, catalog)));
 }
 
 export async function listProviderKindLabelsByKindService(env?: CatalogEnv): Promise<Record<string, ProviderKindLabels>> {
@@ -191,7 +197,9 @@ export async function createProviderService(
 export async function getProviderService(repos: GatewayRepositories, id: string, env?: CatalogEnv): Promise<AdminProviderRow> {
 	const provider = await repos.providers.getProviderRowById(id);
 	if (!provider) throw notFound('Provider not found');
-	return enrichProviderRow(provider as AdminProviderRow, await readProviderPresentationCatalog(env));
+	const row = enrichProviderRow(provider as AdminProviderRow, await readProviderPresentationCatalog(env));
+	const [result] = await withResourceKeyStatus(repos, [row]);
+	return result;
 }
 
 /** 揭示供应商明文 API Key。 */
