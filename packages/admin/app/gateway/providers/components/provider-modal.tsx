@@ -1,5 +1,6 @@
 "use client";
 
+import { useFeedback } from "@/components/feedback";
 import { SupplierResources } from "./supplier-resources";
 import { useAdminPagePermissions } from "@/lib/admin-page-permissions";
 
@@ -33,6 +34,7 @@ import {
 	formDataToEndpointsMap,
 	getProtocolEndpointMode,
 	getSelectedProtocolCapabilities,
+	providerCustomParamsToFormData,
 	toggleProtocolCapability,
 	suggestProtocolEndpointUrl,
 	protocolFormHasOverrides,
@@ -79,7 +81,7 @@ type ProviderModalProps = {
 	isDeleting: boolean;
 	onClose: () => void;
 	onFormChange: (form: ProviderFormData) => void;
-	onSave: () => void;
+	onSave: (keepOpen?: boolean) => Promise<GatewayProvider | undefined>;
 	onDelete: (id: string) => void;
 	onDuplicate: (provider: GatewayProvider) => void;
 	onRoutesChanged: () => Promise<void>;
@@ -107,6 +109,14 @@ const PROTOCOL_TABS: Array<{
 	{ key: "volcengine", labelKey: "volcengineOptional" },
 	{ key: "elevenlabs", labelKey: "elevenlabsOptional" },
 ];
+
+function initialParamsTab(params: ProviderFormData["customParams"]): UpstreamProtocol {
+	const configured = PROTOCOL_TABS.find(({ key }) => {
+		const entry = params[key];
+		return entry && (entry.headers.length > 0 || entry.bodyText.trim());
+	});
+	return configured?.key ?? "openai";
+}
 
 /** Arrow/Home/End navigation for both levels of tabs. */
 function navigateTabs(event: KeyboardEvent<HTMLButtonElement>) {
@@ -598,7 +608,7 @@ export function ProviderModal(props: ProviderModalProps) {
 		isSaving,
 		isDeleting,
 		onClose,
-		onFormChange,
+		onFormChange: changeForm,
 		onSave,
 		onDelete,
 		onDuplicate,
@@ -614,7 +624,10 @@ export function ProviderModal(props: ProviderModalProps) {
 	const canReadRoutes = permissions.includes("routes.read");
 	const [activeTab, setActiveTab] = useState<
 		"basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings"
-	>("basic");
+	>(initialTab);
+	const { confirm } = useFeedback();
+	const [supplierDraft, setSupplierDraft] = useState(false);
+	const [providerDraft, setProviderDraft] = useState(false);
 	const managingResources = activeTab === "supplier" || activeTab === "mappings";
 	const routesState = useProviderRoutes(
 		open && !managingResources ? editingProvider?.id ?? null : null,
@@ -646,7 +659,7 @@ export function ProviderModal(props: ProviderModalProps) {
 	const titleId = useId();
 	const tabsId = useId();
 	const [endpointDraft, setEndpointDraft] = useState(false);
-	const [paramsTab, setParamsTab] = useState<UpstreamProtocol>("openai");
+	const [paramsTab, setParamsTab] = useState(() => initialParamsTab(formData.customParams));
 	const [showEndpointsJson, setShowEndpointsJson] = useState(false);
 	const mainTabs: Array<{
 		key: "basic" | "endpoints" | "params" | "routes" | "supplier" | "mappings";
@@ -691,23 +704,6 @@ export function ProviderModal(props: ProviderModalProps) {
 	const catalogLinks = savedKind?.catalog_links ?? selectedKind?.links;
 
 	useEffect(() => {
-		setActiveTab(editingProvider?.id ? initialTab : "basic");
-		setShowEndpointsJson(false);
-	}, [open, editingProvider?.id, duplicateSourceId, initialTab]);
-
-	useEffect(() => {
-		if (!open) return;
-		setEndpointDraft(false);
-		const firstConfiguredParams = PROTOCOL_TABS.find(({ key }) => {
-			const entry = formData.customParams[key];
-			return Boolean(entry && (entry.headers.length > 0 || entry.bodyText.trim()));
-		});
-		setParamsTab(firstConfiguredParams?.key ?? "openai");
-		// 仅在打开不同供应商时选中已配置协议；输入过程中不重置 Tab。
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [open, editingProvider?.id, duplicateSourceId]);
-
-	useEffect(() => {
 		if (!open) return;
 		const previous =
 			document.activeElement instanceof HTMLElement
@@ -731,6 +727,26 @@ export function ProviderModal(props: ProviderModalProps) {
 
 	if (!open) return null;
 
+	function onFormChange(next: ProviderFormData) {
+		setProviderDraft(true);
+		changeForm(next);
+	}
+	async function canDiscardDrafts() {
+		return (!providerDraft && !supplierDraft) || await confirm({
+			title: tSupplier("discardTitle"), message: tSupplier("discardHint"),
+			confirmLabel: tSupplier("discardTitle"), danger: true,
+		});
+	}
+	async function closeDialog() {
+		if (!busy && await canDiscardDrafts()) onClose();
+	}
+	async function saveProvider(keepOpen = false) {
+		const created = !editingProvider;
+		if (!await onSave(keepOpen || supplierDraft)) return;
+		setProviderDraft(false);
+		setEndpointDraft(false);
+		if (created) setActiveTab("supplier");
+	}
 	function enabled(key: UpstreamProtocol) {
 		return formData[key].enabled ?? protocolFormIsConfigured(key, formData[key]);
 	}
@@ -758,9 +774,9 @@ export function ProviderModal(props: ProviderModalProps) {
 		<button
 			type="button"
 			onClick={() => {
-				if (!deleteDisabled) void onDelete(editingProvider.id);
+				if (!deleteDisabled && !supplierDraft) void onDelete(editingProvider.id);
 			}}
-			disabled={deleteDisabled}
+			disabled={deleteDisabled || supplierDraft}
 			className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-100 disabled:pointer-events-none disabled:opacity-50"
 		>
 			<TrashIcon className="h-4 w-4" aria-hidden />
@@ -773,7 +789,7 @@ export function ProviderModal(props: ProviderModalProps) {
 			className="providers-design-workspace fixed inset-0 z-50 flex items-center justify-center bg-gray-950/40 p-3 sm:p-6"
 			onMouseDown={(e) => {
 				if (e.target === e.currentTarget && !busy) {
-					onClose();
+					void closeDialog();
 				}
 			}}
 		>
@@ -789,7 +805,7 @@ export function ProviderModal(props: ProviderModalProps) {
 						!document.querySelector('[role="alertdialog"]')
 					) {
 						event.stopPropagation();
-						onClose();
+						void closeDialog();
 					}
 					if (
 						event.key !== "Tab" ||
@@ -798,9 +814,9 @@ export function ProviderModal(props: ProviderModalProps) {
 						return;
 					const focusable = Array.from(
 						event.currentTarget.querySelectorAll<HTMLElement>(
-							'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]'
+							'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]'
 						)
-					).filter((element) => element.getClientRects().length > 0);
+					).filter((element) => (element.tabIndex >= 0 || element.matches("summary")) && element.getClientRects().length > 0);
 					const first = focusable[0];
 					const last = focusable[focusable.length - 1];
 					if (
@@ -837,7 +853,7 @@ export function ProviderModal(props: ProviderModalProps) {
 					<button
 						type="button"
 						onClick={() => {
-							if (!busy) onClose();
+							void closeDialog();
 						}}
 						className="rounded-lg p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
 						disabled={busy}
@@ -893,7 +909,7 @@ export function ProviderModal(props: ProviderModalProps) {
 						</button>
 					) : null}
 				</div>
-				<div className="provider-dialog-body flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-7">
+				<div className="provider-dialog-body flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6 sm:px-7">
 					{saveError && (
 						<div role="alert" className="mb-4 shrink-0 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-600">
 							{saveError}
@@ -1183,8 +1199,17 @@ export function ProviderModal(props: ProviderModalProps) {
 						{editingProvider && (
 							<section hidden={!managingResources} role="tabpanel"
 								id={`${tabsId}-supplier-panel`} aria-labelledby={`${tabsId}-${activeTab === "mappings" ? "mappings" : "supplier"}`}>
-								{unsavedEndpoints && <p role="status" className="mb-3 text-sm text-amber-800">{tSupplier("unsavedEndpoints")}</p>}
-								<SupplierResources canReadRoutes={canReadRoutes} key={editingProvider.id} siteId={editingProvider.id} endpoints={editingProvider.endpoints}
+								{unsavedEndpoints && <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+									<p role="status" className="min-w-0 flex-1 basis-52">{tSupplier("unsavedEndpoints")}</p>
+									<button type="button" className="rounded-md border border-amber-300 bg-white px-3 py-2 text-xs"
+										disabled={busy || !canWrite} onClick={() => {
+											if (invalidEndpoint) { setActiveTab("endpoints"); setShowEndpointsJson(false); }
+											else void saveProvider(true);
+										}}>{tSupplier(invalidEndpoint ? "fixEndpoints" : "saveEndpointsAndContinue")}</button>
+								</div>}
+								<fieldset className="min-w-0" disabled={isSaving || Boolean(unsavedEndpoints && canWrite)}>
+								<SupplierResources keyManager onDraftChange={setSupplierDraft} onOpenKeys={() => setActiveTab("supplier")}
+									canReadRoutes={canReadRoutes} key={editingProvider.id} siteId={editingProvider.id} endpoints={editingProvider.endpoints} providerVersion={editingProvider.version}
 									initialAccount={initialAccount}
 									initialResource={initialResource}
 									visible={managingResources} mapping={activeTab === "mappings"}
@@ -1192,6 +1217,7 @@ export function ProviderModal(props: ProviderModalProps) {
 										setSupplierBusy(busy);
 										if (!busy) void onRoutesChanged();
 									}} />
+								</fieldset>
 							</section>
 						)}
 						{editingProvider ? (
@@ -1234,7 +1260,7 @@ export function ProviderModal(props: ProviderModalProps) {
 						<button
 							type="button"
 							onClick={() => {
-								if (!busy) onClose();
+								void closeDialog();
 							}}
 							className="rounded-md border border-gray-300 px-4 py-2 text-gray-700 hover:bg-gray-50"
 							disabled={busy}
@@ -1244,7 +1270,16 @@ export function ProviderModal(props: ProviderModalProps) {
 						{!managingResources && editingProvider && canWrite && (
 							<button
 								type="button"
-								onClick={() => onDuplicate(editingProvider)}
+								onClick={async () => {
+									if (!await canDiscardDrafts()) return;
+									setSupplierDraft(false);
+									setProviderDraft(false);
+									setActiveTab("basic");
+									setEndpointDraft(false);
+									setParamsTab(initialParamsTab(providerCustomParamsToFormData(editingProvider)));
+									setShowEndpointsJson(false);
+									onDuplicate(editingProvider);
+								}}
 								disabled={busy}
 								className="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
 							>
@@ -1258,7 +1293,7 @@ export function ProviderModal(props: ProviderModalProps) {
 								if (needsEndpoint || invalidEndpoint) {
 									setActiveTab("endpoints");
 									setShowEndpointsJson(false);
-								} else void onSave();
+								} else void saveProvider();
 							}}
 							disabled={busy || (activeTab === "endpoints" && (invalidEndpoint || needsEndpoint))}
 							className="rounded-md admin-primary px-4 py-2 text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"

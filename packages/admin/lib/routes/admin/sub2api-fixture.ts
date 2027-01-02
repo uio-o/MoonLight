@@ -40,7 +40,7 @@ export async function sub2ApiFixture() {
 					if (fields.email !== login.email || fields.password !== login.password) return reject(401, 'INVALID_CREDENTIALS');
 					if (fault === '2fa') return reply({ requires_2fa: true, temp_token: login.temp });
 				}
-				reply({ access_token: tokens[rotation.subject - 1], refresh_token: fault === 'single' ? undefined : rotation.refresh,
+				reply({ access_token: tokens[rotation.subject - 1], refresh_token: fault === 'single' || fault === 'singleShort' ? undefined : rotation.refresh,
 					user: { id: fault === 'mismatch' ? 2 : rotation.subject }, expires_in: 3600 });
 			});
 			return;
@@ -62,7 +62,7 @@ export async function sub2ApiFixture() {
 			return;
 		}
 		if (fault === 'unsupported') return res.writeHead(405).end();
-		if (fault === 'expired') return res.writeHead(401).end();
+		if (fault === 'expired' || fault === 'refreshExpired') return res.writeHead(401).end();
 		if (url.pathname === '/panel/v1/models' && subject) return res.end(JSON.stringify({ data: [{ id: 'visible' }] }));
 		if (url.pathname === '/panel/v1/usage' && subject) {
 			const usage = { mode: 'unrestricted', isValid: true, unit: 'USD' };
@@ -130,7 +130,7 @@ export async function sub2ApiFixture() {
 						status: 'active', group_id: id === 3 ? null : id <= 2 ? 1 : 2, expires_at: null,
 						quota: id === 1 ? 0 : 100, quota_used: fault === 'quota' ? undefined : 2 };
 				}).slice((page - 1) * 100, page * 100);
-				if (page === 2 && fault === 'short') items.pop();
+				if (page === 2 && (fault === 'short' || fault === 'singleShort')) items.pop();
 				if (page === 2 && fault === 'duplicate') items[0].id = 1;
 				if (page === 2 && fault === 'drift' && state.inventories % 2 === 0) items[0].group_id = 1;
 				return reply({ items, page, page_size: 100, total, pages: fault === 'pages' ? 3 : Math.max(1, Math.ceil(total / 100)) });

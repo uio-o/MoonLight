@@ -162,10 +162,11 @@ function ProviderKeysContent() {
 							onOpenKeys={() => setMapping(false)}
 							mapping={mapping}
 							onOpenMapping={() => setMapping(true)}
-							key={JSON.stringify([provider.id, provider.version, account, resource])}
+							key={JSON.stringify([provider.id, account, resource])}
 							initialResource={resource}
 							siteId={provider.id}
 							endpoints={provider.endpoints}
+							providerVersion={provider.version}
 							visible
 							canWrite={canWrite}
 							setBusy={setBusy}

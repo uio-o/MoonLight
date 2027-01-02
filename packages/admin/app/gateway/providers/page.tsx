@@ -6,7 +6,7 @@ import { AdminPageTitle } from '@/components/admin-page-title';
 import { useAdminPagePermissions } from '@/lib/admin-page-permissions';
 
 /**
- * 上游供应商：目录模板、协议端点与站点管理；上游凭据在独立 Key 管理页按资源管理。
+ * 上游供应商：目录模板、协议端点、账号、密钥与模型映射。
  * 已配置实例支持卡片与列表切换；`?q=` / `?filter=` 持久化筛选（`useSearchParams` + Suspense）。
  */
 import { Suspense, useState } from 'react';
@@ -174,6 +174,12 @@ function ProvidersContent() {
 								setInitialTab('routes');
 								state.handleEdit(provider);
 							}}
+							onManageKeys={(provider) => {
+								setInitialAccount('');
+								setInitialResource(undefined);
+								setInitialTab('supplier');
+								state.handleEdit(provider);
+							}}
 							onToggleStatus={state.handleToggleStatus}
 							onCopyApiKey={state.handleCopyApiKey}
 							onReviewOfficialUpdate={() =>
@@ -239,7 +245,7 @@ function ProvidersContent() {
 				onImport={state.runImportSelectedPresets}
 			/>
 
-			<ProviderModal
+			{state.showModal && <ProviderModal
 				catalogRows={state.importCatalogRows}
 				catalogLoading={state.importCatalogLoading}
 				catalogError={state.importCatalogError}
@@ -259,7 +265,7 @@ function ProvidersContent() {
 				onDelete={state.handleDelete}
 				onDuplicate={state.handleDuplicate}
 				onRoutesChanged={state.refreshProviders}
-			/>
+			/>}
 		</div>
 	);
 }

@@ -15,7 +15,7 @@ export type DiscoverySnapshot = {
 };
 export type DiscoveryRead = (path: string, scope: string) => Promise<unknown>;
 export type FailureCode = 'invalid' | 'groupModelsUnsupported' | 'forbidden' | 'access' | 'identity' | 'revoked' | 'timeout' | 'network' | 'limit' | 'drift' | 'storage' | 'unsupported'
-	| 'captcha' | 'invalidCode' | 'loginFailed' | 'refreshExpired' | 'throttled' | 'subForbidden' | 'inactive';
+	| 'captcha' | 'invalidCode' | 'loginFailed' | 'refreshExpired' | 'throttled' | 'subForbidden' | 'inactive' | 'fetchFailed' | 'redirect';
 export class DiscoveryError extends Error {
 	constructor(readonly scope: string, readonly code: FailureCode = 'invalid') {
 		super(code);
@@ -58,6 +58,7 @@ export async function readKeyPages(read: DiscoveryRead, adapter: 'new_api' | 'su
 	const items: DiscoveryItem[] = [];
 	const seen = new Set<string>();
 	let total: number | undefined;
+	let pageSize: number | undefined;
 	const prefix = adapter === 'new_api' ? '/api/token/?p=' : '/keys?page=';
 	for (let page = 1; ; page++) {
 		const scope = 'keys.page.' + page;
@@ -65,13 +66,18 @@ export async function readKeyPages(read: DiscoveryRead, adapter: 'new_api' | 'su
 		const count = numeric(data.total, scope + '.total', true);
 		if (count > 10000) throw new DiscoveryError(scope, 'limit');
 		total ??= count;
-		if (data.page !== page || data.page_size !== 100 || count !== total || data.total_is_lower_bound ||
-			(adapter === 'sub2api' && data.pages !== Math.max(1, Math.ceil(total / 100))) ||
-			!Array.isArray(data.items) || data.items.length !== Math.min(100, total - items.length)) {
+		const actualPageSize = data.page_size;
+		if (typeof actualPageSize !== 'number' || !Number.isSafeInteger(actualPageSize) || actualPageSize < 1 || actualPageSize > 100) {
 			throw new DiscoveryError(scope, 'drift');
 		}
-		for (const raw of data.items) {
-			const item = project(raw, scope + '[' + items.length + ']');
+		pageSize ??= actualPageSize;
+		if (data.page !== page || actualPageSize !== pageSize || count !== total || data.total_is_lower_bound ||
+			(adapter === 'sub2api' && data.pages !== Math.max(1, Math.ceil(total / pageSize))) ||
+			!Array.isArray(data.items) || data.items.length !== Math.min(pageSize, total - items.length)) {
+			throw new DiscoveryError(scope, 'drift');
+		}
+		for (const [index, raw] of data.items.entries()) {
+			const item = project(raw, scope + '[' + index + ']');
 			if (seen.has(item.external_id) || (adapter === 'new_api' && items.length &&
 				Number(item.external_id) >= Number(items[items.length - 1].external_id))) throw new DiscoveryError(scope, 'drift');
 			seen.add(item.external_id);
@@ -116,8 +122,12 @@ export function discoveryClient(base: string, token = '', newApi?: { userId?: st
 						...headers,
 					},
 				});
+				if (response.status >= 300 && response.status < 400) {
+					await response.body?.cancel();
+					throw new DiscoveryError(scope, 'redirect');
+				}
 				if ((!response.ok && !payload) || !response.body) {
-					if (payload) throw sub2AuthError(scope, response.status, null);
+					if (payload) throw response.ok ? new DiscoveryError(scope) : sub2AuthError(scope, response.status, null);
 					await response.body?.cancel();
 					if (!newApi && response.status === 403 && base.endsWith('/api/v1')) throw new DiscoveryError(scope, 'subForbidden');
 					if (newApi && response.status === 403) throw new DiscoveryError(scope, 'forbidden');
@@ -125,7 +135,7 @@ export function discoveryClient(base: string, token = '', newApi?: { userId?: st
 					if ([404, 405].includes(response.status)) throw new DiscoveryError(scope, 'unsupported');
 					if (response.status === 429 && attempt) throw new DiscoveryError(scope, 'throttled');
 					if (response.status >= 500 || response.status === 429) throw new DiscoveryError(scope, 'network');
-					throw new DiscoveryError(scope);
+					throw new DiscoveryError(scope, response.ok ? 'invalid' : 'fetchFailed');
 				}
 				const reader = response.body.getReader();
 				const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -149,7 +159,7 @@ export function discoveryClient(base: string, token = '', newApi?: { userId?: st
 					if (!response.ok) throw sub2AuthError(scope, response.status, null);
 					throw new DiscoveryError(scope);
 				}
-				if (!response.ok) throw sub2AuthError(scope, response.status, result.reason);
+				if (!response.ok) throw sub2AuthError(scope, response.status, result.reason ?? result.error ?? result.message);
 				return result;
 			} catch (error) {
 				const failure = error instanceof DiscoveryError ? error : new DiscoveryError(scope, signal.aborted ? 'timeout' : 'network');

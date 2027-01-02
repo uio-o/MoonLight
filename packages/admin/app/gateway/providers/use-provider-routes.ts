@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
+import { deferQuery } from '@/lib/defer-query';
 import { useFeedback } from '@/components/feedback';
 import type { GatewayProvider } from '@/lib/types';
 import { loadSupplierData } from './components/supplier-mutation-error';
@@ -29,11 +30,13 @@ export function useProviderRoutes(
 	const reload = useCallback(() => setRevision((value) => value + 1), []);
 
 	useEffect(() => {
-		setData(null);
-		setError('');
-		if (!providerId) return;
 		const controller = new AbortController();
-		setLoading(true);
+		const cancelReset = deferQuery(() => {
+			setData(null);
+			setError('');
+			setLoading(Boolean(providerId));
+		});
+		if (!providerId) return cancelReset;
 		void Promise.all([
 			loadSupplierData<GatewayProvider>('/api/admin/providers/' + encodeURIComponent(providerId), controller.signal),
 			canReadRoutes ? fetchProviderRoutes(providerId, controller.signal) : [],
@@ -48,7 +51,10 @@ export function useProviderRoutes(
 			.finally(() => {
 				if (!controller.signal.aborted) setLoading(false);
 			});
-		return () => controller.abort();
+		return () => {
+			cancelReset();
+			controller.abort();
+		};
 	}, [providerId, canReadRoutes, revision, t]);
 
 	const current = data?.provider.id === providerId && data.canReadRoutes === canReadRoutes ? data : null;

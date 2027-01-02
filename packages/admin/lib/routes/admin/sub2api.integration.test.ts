@@ -374,6 +374,34 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 	assert.equal((await authorize({ refresh_token: rotation.refresh }, 422)).failure.code, 'identity');
 	assert.deepEqual(await stored(), bound);
 	rotation.subject = 1;
+	state.fault = 'short';
+	assert.equal((await authorize({ ...credentials, base_url: base + '/api/v1/' }, 422)).failure.scope, 'keys.page.2');
+	const partialLogin = await request(loginPath);
+	assert.equal(partialLogin.snapshot_id, bound.snapshot_id);
+	assert.equal(partialLogin.rotation_pending, true);
+	const loginCalls = calls.filter(call => call.endsWith('/auth/login')).length;
+	const beforeResume = rotation.count;
+	state.fault = 'expired';
+	await sync(loginPath);
+	assert.equal(rotation.count, beforeResume + 1);
+	assert.equal((await request(loginPath)).rotation_pending, false);
+	assert.equal(calls.filter(call => call.endsWith('/auth/login')).length, loginCalls);
+	const successful = await request(loginPath);
+	for (const [fault, rejection, expected] of [
+		['short', 'refreshExpired', 'refreshExpired'], ['short', 'access', 'access'], ['singleShort', 'expired', 'access'],
+	]) {
+		state.fault = fault;
+		await authorize(credentials, 422);
+		assert.equal((await request(loginPath)).rotation_pending, true);
+		const count = rotation.count;
+		state.fault = rejection;
+		await sync(loginPath, 422);
+		const refused = await request(loginPath);
+		assert.equal(refused.failure.code, expected);
+		assert.equal(refused.snapshot_id, successful.snapshot_id);
+		assert.equal(refused.rotation_pending, false);
+		assert.equal(rotation.count, count + (fault === 'singleShort' ? 0 : 1));
+	}
 	state.fault = 'single';
 	assert.equal((await authorize(credentials)).failure, null);
 	assert.equal((await request(loginPath)).renewable, false);
@@ -390,10 +418,24 @@ test('M2: Sub2API snapshots and distinct group usage through admin routes', { sk
 	assert.equal(staged.configured, false);
 	assert.equal(staged.subject, null);
 	assert.equal(staged.rotation_pending, true);
-	state.fault = '';
+	state.fault = 'expired';
+	rotation.after = '';
 	await sync(freshPath);
 	assert.equal((await request(freshPath)).subject, '1');
-	assert.equal(rotation.count, rotations + 1);
+	assert.equal(rotation.count, rotations + 2);
+	const unbound = await add('accounts', { name: 'Unbound login', account_kind: 'sub2api' });
+	const unboundPath = url + '/accounts/' + unbound + '/discovery';
+	state.fault = 'short';
+	await sync(unboundPath, 422, credentials);
+	assert.equal((await request(unboundPath)).rotation_pending, true);
+	rotation.subject = 2;
+	state.fault = 'expired';
+	await sync(unboundPath, 422);
+	const mismatched = await request(unboundPath);
+	assert.equal(mismatched.subject, null);
+	assert.equal(mismatched.snapshot_id, null);
+	assert.equal(mismatched.rotation_pending, false);
+	assert.equal(mismatched.failure.code, 'access');
 	const logs = await sql`SELECT * FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
 	for (const secret of [...tokens, discarded, login.password, temp, challenge, rotation.refresh, initial.refresh_token]) assert.ok(!JSON.stringify(logs).includes(secret));
 });

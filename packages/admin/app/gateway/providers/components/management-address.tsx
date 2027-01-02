@@ -3,7 +3,15 @@
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { readApiJson } from '@/lib/api-json';
+import { deferQuery } from '@/lib/defer-query';
 import { normalizeManagementUrl } from '@/lib/discovery-input';
+
+export function failureStage(code: string) {
+	if (['access', 'forbidden', 'identity', 'revoked', 'captcha', 'invalidCode', 'loginFailed', 'refreshExpired', 'subForbidden', 'inactive'].includes(code)) return 'authStage';
+	if (code === 'invalid') return 'parseStage';
+	if (code === 'storage') return 'saveStage';
+	return 'fetchStage';
+}
 
 export type AuthorizationState = {
 	version: string;
@@ -15,6 +23,26 @@ export type AuthorizationState = {
 	running: boolean;
 	failure: { code: string; scope: string } | null;
 };
+
+export function useManagementAddress(state: AuthorizationState, inherited: string, clearCredentials: () => void) {
+	const saved = state.management_base ?? state.base_url ?? inherited;
+	const [address, setAddress] = useState(saved);
+	const [lastSaved, setLastSaved] = useState(saved);
+	useEffect(() => {
+		if (saved === lastSaved) return;
+		return deferQuery(() => {
+			setLastSaved(saved);
+			// Keep an unsaved override. Adopt the canonical URL once the server has saved it.
+			const current = normalizeManagementUrl(address.trim());
+			if (current === normalizeManagementUrl(saved)) setAddress(saved);
+			else if (address === lastSaved) {
+				clearCredentials();
+				setAddress(saved);
+			}
+		});
+	}, [address, saved, lastSaved, clearCredentials]);
+	return [address, setAddress] as const;
+}
 
 function useSiteVersion(url: string, address: string) {
 	const [preview, setPreview] = useState<{ url: string; address: string; version: string | null }>();
@@ -49,7 +77,7 @@ export function ManagementAddress({ url, open, state, inherited, address, onChan
 	const version = useSiteVersion(url, open ? base : '');
 	const source = base === state.management_base ? 'accountBase' : base === state.site_base ? 'siteBase'
 		: base === inherited ? 'defaultBase' : 'overrideBase';
-	const reset = state.base_url || inherited;
+	const reset = state.management_base ?? state.base_url ?? inherited;
 	return <div className="min-w-0 space-y-1">
 		<label className="block">{t('address')}
 			<input type="url" className="mt-1 block min-h-11 w-full rounded-md border px-3 py-2 text-sm" value={address}

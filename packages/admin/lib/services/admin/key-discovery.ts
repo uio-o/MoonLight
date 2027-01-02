@@ -1,6 +1,6 @@
 import { isPendingProviderImportApiKey, sha256Hex, stableStringify, type GatewayRepositories } from '@octafuse/core';
 import { parseProviderEndpoints, type ProviderEndpointsMap } from '@octafuse/core/provider-endpoints';
-import { normalizeManagementUrl } from '@/lib/discovery-input';
+import { normalizeUpstreamUrl } from '@/lib/discovery-input';
 import { isMappingProtocol, type MappingProtocol } from '@/lib/moonlight-mapping-operations';
 import { discoveryClient, DiscoveryError, label, numeric, record, type FailureCode } from './discovery-client';
 import { badRequest, conflict, notFound } from './errors';
@@ -30,7 +30,7 @@ type Snapshot = {
 };
 
 function catalogUrl(endpoints: ProviderEndpointsMap, protocol: MappingProtocol) {
-	const base = normalizeManagementUrl(endpoints[protocol]?.base);
+	const base = normalizeUpstreamUrl(endpoints[protocol]?.base);
 	if (!base) return null;
 	const { pathname, hostname } = new URL(base);
 	if (/[{}]|%7[BD]/i.test(pathname)) return null;
