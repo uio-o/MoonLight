@@ -136,6 +136,17 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	assert.equal(inherited.metadata.inherited, true);
 	assert.equal(keys[0].group_key, 'auto');
 	assert.deepEqual(keys[0].metadata.autoGroups, ['team / A']);
+	state.fault = 'mixedGroups';
+	assert.equal((await sync()).failure, null);
+	assert.equal((await read(path + '?kind=key&page=6')).items.length, 1);
+	state.fault = 'autoGroupsBad';
+	assert.equal((await sync()).failure, null);
+	const optionalMetadata = (await read(path + '?kind=key')).items[0].metadata;
+	assert.deepEqual(optionalMetadata.autoGroups, []);
+	assert.equal(optionalMetadata.autoGroupsState, 'unknown');
+	state.fault = 'clamped';
+	assert.equal((await sync()).failure, null);
+	state.fault = '';
 	assert.deepEqual((await read(path + '?kind=model')).items.map(i => i.external_id), ['auto-model', 'active', 'model-1']);
 	state.display = 'CNY';
 	const b = await sync(200, second, { base_url: base, management_token: tokens[1] });
@@ -158,11 +169,12 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	const local = async () => sql`SELECT r.name, r.status, r.cost_multiplier, c.api_key FROM octafuse_gateway.moonlight_resources r
 		JOIN octafuse_gateway.moonlight_resource_credentials c ON c.resource_id = r.id WHERE r.id = ${resource}`;
 	const original = await local();
-	const patch = { request_id: crypto.randomUUID(), version: keys[0].version, resource_id: resource };
-	assert.equal((await request(second + '/' + keys[0].id, 'PATCH', patch)).status, 404);
-	assert.equal((await request(path + '/' + keys[0].id, 'PATCH', patch, ['providers.read'])).status, 403);
-	assert.equal((await request(path + '/' + keys[0].id, 'PATCH', patch)).status, 200);
-	const ignored = first.items[0];
+	const currentKey = (await read(path + '?kind=key')).items[0];
+	const patch = { request_id: crypto.randomUUID(), version: currentKey.version, resource_id: resource };
+	assert.equal((await request(second + '/' + currentKey.id, 'PATCH', patch)).status, 404);
+	assert.equal((await request(path + '/' + currentKey.id, 'PATCH', patch, ['providers.read'])).status, 403);
+	assert.equal((await request(path + '/' + currentKey.id, 'PATCH', patch)).status, 200);
+	const ignored = (await read(path)).items[0];
 	assert.equal((await request(path + '/' + ignored.id, 'PATCH', { request_id: crypto.randomUUID(), version: ignored.version, ignored: true })).status, 200);
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_models (id, name) VALUES (${site}, ${site})`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_groups (id, name) VALUES (${site}, ${site})`;
@@ -176,7 +188,8 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	assert.equal(good.items[0].is_new, false);
 	assert.equal(await unused(), 3);
 	assert.equal(JSON.parse(JSON.stringify(good.summary)).balance.value, 6);
-	for (const fault of ['short', 'timeout', 'access', 'business', 'duplicate', 'total', 'page', 'estimate', 'owner', 'unit', 'models', 'empty', 'ratio', 'redirect', 'drift', 'storage']) {
+	for (const fault of ['short', 'timeout', 'access', 'business', 'duplicate', 'total', 'page', 'estimate', 'owner', 'unit', 'models',
+		'empty', 'ratio', 'redirect', 'drift', 'storage', 'groupsDrift', 'keyBusiness', 'missingStatus']) {
 		state.fault = fault;
 		state.inventories = 0;
 		const failed = await sync(422);
@@ -185,6 +198,10 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 		assert.deepEqual(failed.items, good.items);
 		assert.deepEqual(failed.summary, good.summary);
 		assert.ok(failed.failure);
+		if (fault === 'groupsDrift') assert.deepEqual(failed.failure, { scope: 'key.1', code: 'drift' });
+		if (fault === 'missingStatus') assert.deepEqual(failed.failure, { scope: 'keys.page.2[0].status', code: 'invalid' });
+		if (fault === 'keyBusiness') assert.deepEqual(failed.failure, { scope: 'keys.page.2', code: 'fetchFailed' });
+		if (fault === 'redirect') assert.equal(failed.failure.code, 'redirect');
 		if (fault === 'models' || fault === 'empty' || fault === 'ratio') assert.equal(failed.failure.code, 'invalid');
 		if (fault === 'storage') assert.deepEqual(failed.failure, { scope: 'snapshot', code: 'storage' });
 	}
@@ -328,7 +345,7 @@ test('M2: New API account snapshots through authenticated admin routes', { skip:
 	assert.deepEqual([...new Set(calls)].sort(), [
 		'GET /panel/api/status', 'GET /panel/api/user/self', 'GET /panel/api/user/self/groups',
 		'GET /panel/api/user/models?group=auto', 'GET /panel/api/user/models?group=team%20%2F%20A',
-		'GET /panel/api/token/?p=1&page_size=100', 'GET /panel/api/token/?p=2&page_size=100',
+		'GET /panel/api/token/?p=1&page_size=100', 'GET /panel/api/token/?p=2&page_size=100', 'GET /panel/api/token/?p=3&page_size=100',
 	].sort());
 	const logs = await sql`SELECT * FROM octafuse_gateway.moonlight_admin_audit_logs WHERE actor_id = ${actor}`;
 	for (const secret of [...tokens, legacyToken, discarded]) assert.ok(!JSON.stringify(logs).includes(secret));

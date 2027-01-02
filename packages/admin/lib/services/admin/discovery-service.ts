@@ -208,6 +208,7 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 	if ('replay' in claim) return claim.replay;
 
 	const sensitive = [claim.token, claim.refresh];
+	const resuming = claim.pending;
 	let expectedSubject = claim.subject;
 	let resumingOverride = false;
 	if (login?.password) sensitive.push(login.password);
@@ -235,10 +236,13 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 					management_base = ${claim.base!}, management_token = ${sealed!}, pending_rotation = NULL, renewable = ${Boolean(claim.refresh)},
 					summary = ${JSON.stringify(snapshot.summary)}::text::jsonb, snapshot_id = ${id}
 					WHERE account_id = ${account}`;
-			} else if (claim.pending && (failure?.code === 'identity' || failure?.code === 'revoked' || failure?.code === 'inactive')) {
+			} else if (claim.pending && failure && (
+				['identity', 'revoked', 'inactive', 'refreshExpired'].includes(failure.code) ||
+				(failure.code === 'access' && (!claim.refresh || failure.scope === 'refresh' || resuming))
+			)) {
 				await sql`UPDATE octafuse_gateway.moonlight_discovery_accounts SET pending_rotation = NULL WHERE account_id = ${account}`;
 			}
-			const reauthorize = failure?.code === 'revoked' || (claim.pending && !exchange && failure?.code === 'identity');
+			const reauthorize = failure?.code === 'revoked' || (claim.pending && !replacing && failure?.code === 'identity');
 			const awaitingSecondFactor = !snapshot && !failure;
 			const problem = failure && { code: reauthorize ? 'access' : failure.code,
 				scope: sensitive.some(value => value && failure.scope.includes(value)) ? 'inventory' : failure.scope };
@@ -284,19 +288,21 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 				claim.base = managementUrl(credentials.candidateBase);
 				resumingOverride = true;
 			}
+			if (claim.pending && credentials.candidateSubject) {
+				if (expectedSubject && expectedSubject !== credentials.candidateSubject) throw new DiscoveryError('profile.id', 'identity');
+				expectedSubject = credentials.candidateSubject;
+			}
 			claim.token = credentials.token;
 			claim.refresh = credentials.refresh;
 			legacyUserId ??= credentials.compatibilityUserId;
 			sensitive.push(claim.token, claim.refresh);
 		}
-		const rotate = async (refreshToken: string) => {
-			const rotated = await refreshSub2Api(claim.base, refreshToken);
-			sensitive.push(rotated.token, rotated.refresh);
-			claim.token = rotated.token;
-			claim.refresh = rotated.refresh;
-			// Bind staging to the active address so a retry can recover the encrypted replacement address.
-			sealed = await sealCredentials(account, claim.activeBase, rotated.token, rotated.refresh,
-				{ candidateBase: claim.base === claim.activeBase ? undefined : claim.base });
+		// Keep a successful Sub2API exchange recoverable until the complete inventory can be published.
+		const stage = async () => {
+			sealed = await sealCredentials(account, claim.activeBase, claim.token, claim.refresh, {
+				candidateBase: claim.base === claim.activeBase ? undefined : claim.base,
+				candidateSubject: expectedSubject ?? undefined,
+			});
 			const [lease] = await client.raw`UPDATE octafuse_gateway.moonlight_discovery_accounts SET
 				pending_rotation = ${sealed}, management_base = COALESCE(management_base, ${claim.activeBase}), attempted_at = clock_timestamp()
 				WHERE account_id = ${account} AND subject IS NOT DISTINCT FROM ${claim.subject} AND attempt_id = ${id}
@@ -306,6 +312,14 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 			claim.generation = lease.generation;
 			claim.pending = true;
 		};
+		const rotate = async (refreshToken: string) => {
+			const rotated = await refreshSub2Api(claim.base, refreshToken);
+			sensitive.push(rotated.token, rotated.refresh);
+			claim.token = rotated.token;
+			claim.refresh = rotated.refresh;
+			await stage();
+		};
+		if (login) await stage();
 		if (exchange) await rotate(exchange);
 		let snapshot: DiscoverySnapshot;
 		try {
@@ -313,7 +327,9 @@ export async function syncDiscovery(client: PgClient, target: Target, data: unkn
 				: await discoverSub2Api(claim.base, claim.token, expectedSubject);
 		} catch (error) {
 			if (!(error instanceof DiscoveryError) || error.code !== 'access' || !claim.refresh || claim.kind !== 'sub2api') throw error;
-			if (claim.pending || login || !claim.subject) throw error;
+			// A saved candidate can expire before the user resumes, even before the first snapshot.
+			// Never repeat a login or a refresh exchange in the same attempt.
+			if (login || exchange || (!resuming && !claim.subject)) throw error;
 			await rotate(claim.refresh);
 			snapshot = await discoverSub2Api(claim.base, claim.token, expectedSubject);
 		}

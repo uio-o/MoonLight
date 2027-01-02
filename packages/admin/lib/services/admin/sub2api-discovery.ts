@@ -131,7 +131,8 @@ export async function loginSub2Api(base: string, login: Sub2Login) {
 	const scope = second ? 'login2fa' : 'login';
 	const path = second ? '/api/v1/auth/login/2fa' : '/api/v1/auth/login';
 	const result = await discoveryClient(base)(path, scope, login);
-	if (result.code !== 0) throw sub2AuthError(scope, Number(result.code), result.reason);
+	if (typeof result.code !== 'number') throw new DiscoveryError(scope);
+	if (result.code !== 0) throw sub2AuthError(scope, result.code, result.reason ?? result.error ?? result.message);
 	const data = record(result.data, scope);
 	if (data.requires_2fa === true) {
 		if (second || !isSub2Token(data.temp_token)) throw new DiscoveryError(scope);
@@ -149,12 +150,13 @@ export function isSub2Token(value: unknown): value is string {
 
 export async function refreshSub2Api(base: string, refresh: string) {
 	const result = await discoveryClient(base)('/api/v1/auth/refresh', 'refresh', { refresh_token: refresh });
-	if (result.code !== 0) throw sub2AuthError('refresh', Number(result.code), result.reason);
+	if (typeof result.code !== 'number') throw new DiscoveryError('refresh');
+	if (result.code !== 0) throw sub2AuthError('refresh', result.code, result.reason ?? result.error ?? result.message);
 	const data = record(result.data, 'refresh');
 	const token = data.access_token;
-	const rotated = data.refresh_token;
+	const rotated = data.refresh_token ?? refresh;
 	if (!isSub2Token(token) || !isSub2Token(rotated)) {
-		throw new DiscoveryError('refresh', 'access');
+		throw new DiscoveryError('refresh');
 	}
 	return { token, refresh: rotated };
 }
@@ -163,8 +165,9 @@ export async function discoverSub2Api(base: string, token: string, expected: str
 	const get = discoveryClient(base + '/api/v1', token);
 	const read: DiscoveryRead = async (path, scope) => {
 		const result = await get(path, scope);
+		if (typeof result.code !== 'number') throw new DiscoveryError(scope);
 		if (result.code === 403) throw new DiscoveryError(scope, 'subForbidden');
-		if (result.code !== 0) throw new DiscoveryError(scope, result.code === 401 ? 'access' : 'invalid');
+		if (result.code !== 0) throw new DiscoveryError(scope, result.code === 401 ? 'access' : 'fetchFailed');
 		return result.data;
 	};
 	async function profile() {

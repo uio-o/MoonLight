@@ -48,18 +48,17 @@ try {
 		return (await response.json()).data;
 	};
 	await api('auth/login', { username, password: passphrase });
-	const site = randomUUID();
 	const legacy = randomUUID();
 	const legacyAccount = randomUUID();
 	const legacyKey = randomUUID();
 	const gatewayGroup = randomUUID();
 	const gateway = randomUUID();
-	const name = '模型发现夹具 ' + site.slice(0, 8);
+	const name = '模型发现夹具 ' + gateway.slice(0, 8);
 	const oldName = '旧供应商夹具 ' + legacy.slice(0, 8);
 	const root = 'admin/moonlight/sites/';
 	const endpoints = { openai: { base: base + '/openai/v1' }, anthropic: { base: base + '/anthropic' },
 		gemini: { base: base + '/gemini/v1beta/models' }, dashscope: { base: base + '/dashscope' } };
-	await api('admin/providers', { id: site, name, kind: '__custom__', status: 'active', resource_only: true, endpoints });
+
 	await api('admin/providers', { id: legacy, name: oldName, kind: '__custom__', status: 'active', api_key: keys[0], endpoints });
 	await sql`INSERT INTO octafuse_gateway.moonlight_supplier_accounts (id, provider_id, name, account_kind) VALUES (${legacyAccount}, ${legacy}, '旧账号', 'custom')`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_resources (id, supplier_account_id, external_id, name, credential_ref)
@@ -72,27 +71,105 @@ try {
 	await sql`INSERT INTO octafuse_gateway.moonlight_group_models (gateway_group_id, gateway_model_id) VALUES (${gatewayGroup}, ${gateway})`;
 	await sql`INSERT INTO octafuse_gateway.moonlight_gateway_group_resources (gateway_group_id, resource_id) VALUES (${gatewayGroup}, ${legacyKey})`;
 
+	await page.goto('/gateway/providers');
+	await page.getByRole('button', { name: messages.providers.addCard.title, exact: true }).click();
+	const editor = page.getByRole('dialog');
+	const modal = messages.providers.modal;
+	const basicTab = editor.getByRole('tab', { name: modal.basicInfo, exact: true });
+	const endpointsTab = editor.getByRole('tab', { name: modal.endpointSettings, exact: true });
+	const keysTab = editor.getByRole('tab', { name: labels.title, exact: true });
+	await editor.getByLabel(modal.kindRequired, { exact: true }).selectOption('__custom__');
+	await editor.getByLabel(modal.nameRequired, { exact: true }).fill(name);
+	await editor.getByRole('checkbox', { name: modal.enableSite, exact: true }).check();
+	await basicTab.press('ArrowRight');
+	assert.equal(await endpointsTab.getAttribute('aria-selected'), 'true');
+	for (const [protocol, label] of [['openai', 'openaiOptional'], ['anthropic', 'anthropicOptional'], ['gemini', 'geminiOptional'], ['dashscope', 'dashscopeOptional']]) {
+		await editor.getByRole('checkbox', { name: modal[label], exact: true }).check();
+		await editor.getByRole('group', { name: modal[label], exact: true }).getByLabel(modal.baseUrl, { exact: true }).fill(endpoints[protocol].base);
+	}
+	const created = page.waitForResponse(response => response.url().endsWith('/api/admin/providers') && response.request().method() === 'POST');
+	await editor.getByRole('button', { name: common.create, exact: true }).click();
+	const createResponse = await created;
+	assert.ok(createResponse.ok());
+	const site = createResponse.request().postDataJSON().id;
+	assert.equal(new URL(page.url()).pathname, '/gateway/providers');
+	assert.equal(context.pages().length, 1);
+	await editor.getByRole('tab', { name: labels.title, selected: true }).waitFor();
+	const form = editor.locator('form.provider-credentials');
+	const keyName = form.getByLabel(common.name, { exact: true });
+	const keyField = form.getByLabel(labels.secret, { exact: true });
+	await editor.getByRole('button', { name: labels.addKey, exact: true }).click();
+	await keyName.fill('调用 Key 1');
+	await keyField.fill(keys[0]);
+	const keyBoxes = async () => Promise.all([keyName.boundingBox(), keyField.boundingBox()]);
+	const [wideName, wideKey] = await keyBoxes();
+	assert.equal(wideName.y, wideKey.y);
+	assert.equal(wideName.height, wideKey.height);
+	await endpointsTab.click();
+	const firstBase = editor.getByRole('group', { name: modal.openaiOptional, exact: true }).getByLabel(modal.baseUrl, { exact: true });
+	await firstBase.fill(endpoints.openai.base + '/');
+	await keysTab.click();
+	await editor.getByRole('button', { name: labels.saveEndpointsAndContinue, exact: true }).click();
+	await editor.getByRole('button', { name: labels.saveEndpointsAndContinue, exact: true }).waitFor({ state: 'hidden' });
+	assert.equal(await keyName.inputValue(), '调用 Key 1');
+	assert.equal(await keyField.inputValue(), keys[0]);
+	await keyName.press('Escape');
+	await page.getByRole('alertdialog').getByRole('button', { name: common.cancel, exact: true }).click();
+	assert.equal(await keyName.inputValue(), '调用 Key 1');
+	const createdKey = () => page.waitForResponse(response => response.url().endsWith(root + site + '/resources') && response.request().method() === 'POST');
+	const firstKey = createdKey();
+	await form.getByRole('button', { name: labels.saveAndAddKey, exact: true }).click();
+	assert.equal((await firstKey).status(), 201);
+	await editor.getByText(labels.keySaved.replace('{name}', '调用 Key 1'), { exact: true }).waitFor();
+	assert.equal(await keyName.inputValue(), '');
+	assert.equal(await keyField.inputValue(), '');
+	await page.waitForFunction(input => document.activeElement === input, await keyName.elementHandle());
+	await page.setViewportSize({ width: 320, height: 880 });
+	const [narrowName, narrowKey] = await keyBoxes();
+	assert.equal(narrowName.x, narrowKey.x);
+	assert.ok(narrowKey.y > narrowName.y);
+	assert.ok(await editor.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+	await keyName.fill('重复 Key');
+	await keyField.fill(keys[0]);
+	const duplicateKey = createdKey();
+	await keyField.press('Enter');
+	assert.equal((await duplicateKey).status(), 409);
+	await editor.getByRole('alert').filter({ hasText: labels.duplicateCredential }).waitFor();
+	assert.equal(await keyName.inputValue(), '重复 Key');
+	assert.equal(await keyField.inputValue(), keys[0]);
+	await keyName.fill('调用 Key 2');
+	await keyField.fill(keys[1]);
+	const secondKey = createdKey();
+	await keyField.press('Enter');
+	assert.equal((await secondKey).status(), 201);
+	await form.waitFor({ state: 'hidden' });
+	const keyRow = editor.locator('div.border-t').filter({ has: page.getByText('调用 Key 2', { exact: true }) });
+	await keyRow.getByRole('button', { name: labels.edit, exact: true }).click();
+	await form.getByRole('button', { name: labels.changeKey, exact: true }).click();
+	await keyField.fill(keys[0]);
+	await form.getByRole('button', { name: labels.cancelKeyChange, exact: true }).click();
+	await form.getByRole('button', { name: labels.changeKey, exact: true }).click();
+	assert.equal(await keyField.inputValue(), '');
+	await form.getByRole('button', { name: common.cancel, exact: true }).click();
+	await form.waitFor({ state: 'hidden' });
+	assert.equal(new URL(page.url()).pathname, '/gateway/providers');
+	assert.equal(context.pages().length, 1);
+	console.log('zh 1280/320: first save, endpoint draft, two Keys, keyboard validation, duplicate retry, alignment and canceled replacement in one supplier dialog');
+	await page.setViewportSize({ width: 1280, height: 880 });
 	await page.goto('/gateway/providers/' + site + '/keys');
 	const keyPanel = page.getByRole('region', { name: labels.keyManagerTitle, exact: true });
-	const form = keyPanel.locator('form.provider-credentials');
-	for (const [index, key] of keys.entries()) {
-		await keyPanel.getByRole('button', { name: labels.addKey, exact: true }).click();
-		await form.locator('input').first().fill('调用 Key ' + (index + 1));
-		await form.getByLabel(labels.secret, { exact: true }).fill(key);
-		const saved = page.waitForResponse(response => response.url().endsWith(root + site + '/resources') && response.request().method() === 'POST');
-		await form.getByRole('button', { name: common.save, exact: true }).click();
-		assert.equal((await saved).status(), 201);
-		await form.waitFor({ state: 'hidden' });
-	}
 	const supplier = await api(root + site);
-	const [keyA, keyB] = supplier.resources;
+	const keyA = supplier.resources.find(resource => resource.name === '调用 Key 1');
+	const keyB = supplier.resources.find(resource => resource.name === '调用 Key 2');
+	assert.ok(keyA && keyB);
 	assert.equal(supplier.accounts.length, 1);
 	assert.deepEqual(supplier.groups, []);
 	assert.ok(supplier.resources.every(resource => resource.upstream_group_id === null));
 	console.log('zh 1280: created two calling keys without a pre-existing account or group');
 
 	const openKeys = () => page.goto('/gateway/providers/' + site + '/keys');
-	const readFromRow = keyPanel.getByRole('button', { name: labels.readModels, exact: true }).first();
+	const readFromRow = keyPanel.locator('div.border-t').filter({ has: page.getByText('调用 Key 1', { exact: true }) })
+		.getByRole('button', { name: labels.readModels, exact: true });
 	await readFromRow.click();
 	const keyPagePicker = keyPanel.getByRole('combobox', { name: labels.resourceMappings, exact: true });
 	await keyPagePicker.waitFor();
@@ -103,10 +180,10 @@ try {
 	for (const protocol of ['anthropic', 'gemini']) {
 		await sql`UPDATE octafuse_gateway.providers SET endpoints = ${JSON.stringify({ [protocol]: endpoints[protocol] })} WHERE id = ${site}`;
 		await openKeys();
-		const submitted = page.waitForResponse(response => response.url().endsWith(root + site + '/resources/' + keyA.id + '/discovery') &&
-			response.request().method() === 'POST');
-		await readFromRow.click();
-		const response = await submitted;
+		const [response] = await Promise.all([
+			page.waitForResponse(response => response.url().endsWith(root + site + '/resources/' + keyA.id + '/discovery') && response.request().method() === 'POST'),
+			readFromRow.click(),
+		]);
 		assert.equal(response.status(), 200);
 		assert.equal(response.request().postDataJSON().protocol, protocol);
 		await keyPanel.getByText(new RegExp(' · ' + protocol + ' · .* · 3')).waitFor();
@@ -119,7 +196,10 @@ try {
 		await page.goto('/gateway/providers');
 		const card = page.locator('article.provider-account').filter({ hasText: providerName });
 		const editPrefix = messages.providers.card.editProvider.split('{name}')[0];
-		await card.getByRole('button', { name: editPrefix }).press('Enter');
+		if (providerName.startsWith(oldName)) await card.getByRole('button', { name: editPrefix }).press('Enter');
+		else await card.getByRole('button', { name: labels.keyManager, exact: true }).press('Enter');
+		assert.equal(new URL(page.url()).pathname, '/gateway/providers');
+		assert.equal(context.pages().length, 1);
 		const dialog = page.getByRole('dialog');
 		await dialog.getByRole('tab', { name: labels.mappingTab, exact: true }).click();
 		await dialog.getByRole('combobox', { name: labels.resourceMappings, exact: true }).waitFor();
@@ -155,6 +235,8 @@ try {
 	assert.equal(shared.length, 3);
 	assert.ok(shared.some(option => option.includes('/anthropic/v1/models')));
 	assert.ok(shared.some(option => option.includes('/gemini/v1beta/models')));
+	const gatewaySearch = dialog.getByRole('searchbox', { name: labels.searchGatewayModels, exact: true });
+	await gatewaySearch.fill('夹具网关模型 ' + gateway.slice(0, 8));
 	await dialog.getByRole('combobox', { name: common.model, exact: true }).selectOption(gateway);
 	const options = await candidateOptions().allTextContents();
 	const choice = options.findIndex(option => option.startsWith('shared-model · anthropic'));
@@ -166,7 +248,42 @@ try {
 	const [saved] = (await api(mappingsPath)).mappings;
 	assert.equal(saved.upstream_protocol, 'anthropic');
 	assert.equal(saved.upstream_model_name, 'shared-model');
-	console.log('zh 1280: three catalog contracts, same-name sources and explicit mapping save');
+	const mappingSearch = dialog.getByRole('searchbox', { name: labels.searchMappings, exact: true });
+	const filter = dialog.getByRole('combobox', { name: labels.mappingStatus, exact: true });
+	await mappingSearch.fill('shared-model');
+	await filter.selectOption('unmapped');
+	assert.equal((await candidateOptions().allTextContents()).filter(option => option.startsWith('shared-model ')).length, 2);
+	await filter.selectOption('mapped');
+	assert.ok((await candidateOptions().allTextContents()).some(option => option.includes('anthropic') && option.includes(labels.mappedStatus)));
+	await filter.selectOption('all');
+	await mappingSearch.fill('');
+	await dialog.getByRole('textbox', { name: labels.upstreamModel, exact: true }).fill('切换前草稿');
+	for (const enabled of [false, true]) {
+		await endpointsTab.click();
+		await dialog.getByRole('checkbox', { name: modal.anthropicOptional, exact: true }).setChecked(enabled);
+		if (enabled) await dialog.getByRole('group', { name: modal.anthropicOptional, exact: true })
+			.getByLabel(modal.baseUrl, { exact: true }).fill(endpoints.anthropic.base);
+		await dialog.getByRole('tab', { name: labels.mappingTab, exact: true }).click();
+		const refreshed = page.waitForResponse(response => response.url().endsWith(mappingsPath) && response.request().method() === 'GET');
+		await dialog.getByRole('button', { name: labels.saveEndpointsAndContinue, exact: true }).click();
+		assert.ok((await refreshed).ok());
+		const draft = dialog.getByRole('textbox', { name: labels.upstreamModel, exact: true });
+		await draft.waitFor();
+		assert.equal(await draft.inputValue(), '切换前草稿');
+		assert.equal((await api(mappingsPath)).mappings[0].endpoints[0].usable, enabled);
+		assert.equal((await dialog.innerText()).includes(labels.endpointUnavailable), !enabled);
+	}
+	console.log('Endpoint availability refreshed twice with the mapping draft retained');
+	await selectKey(keyB.id);
+	await page.getByRole('alertdialog').getByRole('button', { name: common.cancel, exact: true }).click();
+	assert.equal(await dialog.getByRole('textbox', { name: labels.upstreamModel, exact: true }).inputValue(), '切换前草稿');
+	await dialog.getByRole('tab', { name: labels.title, exact: true }).click();
+	await dialog.getByRole('tab', { name: labels.mappingTab, exact: true }).click();
+	assert.equal(await dialog.getByRole('textbox', { name: labels.upstreamModel, exact: true }).inputValue(), '切换前草稿');
+	await selectKey(keyB.id);
+	await page.getByRole('alertdialog').getByRole('button', { name: labels.discardTitle, exact: true }).click();
+	await dialog.getByRole('textbox', { name: labels.upstreamModel, exact: true }).waitFor();
+	console.log('zh 1280: three catalog contracts, candidate search and mapped status, resource drafts and explicit mapping save');
 
 	await selectKey(keyB.id);
 	await fetchModels(keyB.id, 'openai');
@@ -196,16 +313,84 @@ try {
 	assert.ok((await candidateOptions().allTextContents()).every(option => !option.includes('removed-model')));
 	assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
 	assert.equal((await api(mappingsPath)).mappings[0].id, saved.id);
+	const impactDialog = page.getByRole('alertdialog');
+	const currentMapping = () => api(mappingsPath).then(data => data.mappings.find(mapping => mapping.id === saved.id));
+	await dialog.getByRole('button', { name: labels.manualOperations, exact: true }).click();
+	await dialog.getByRole('checkbox', { name: 'openai / chat', exact: true }).check();
+	await dialog.getByRole('button', { name: common.save, exact: true }).click();
+	await impactDialog.getByRole('button', { name: common.save, exact: true }).click();
+	await dialog.getByText(labels.confirmedMappings.replace('{count}', '1'), { exact: true }).waitFor();
+	assert.ok((await currentMapping()).endpoints.some(endpoint => endpoint.protocol === 'openai' && endpoint.operation === 'chat' && endpoint.source !== 'protocol_default'));
+	await dialog.getByRole('button', { name: labels.disableMapping, exact: true }).click();
+	await impactDialog.getByRole('button', { name: labels.disableMapping, exact: true }).click();
+	await dialog.getByRole('button', { name: labels.enableMapping, exact: true }).waitFor();
+	assert.equal((await currentMapping()).enabled, false);
+	dialog = await openMappings(name);
+	await selectKey(keyA.id);
+	await dialog.getByRole('combobox', { name: labels.mappingStatus, exact: true }).selectOption('inactive');
+	await dialog.getByRole('button', { name: labels.enableMapping, exact: true }).waitFor();
+	assert.ok((await dialog.innerText()).includes('openai / chat'));
+	await dialog.getByRole('button', { name: labels.enableMapping, exact: true }).click();
+	await dialog.getByRole('combobox', { name: labels.mappingStatus, exact: true }).selectOption('all');
+	await dialog.getByRole('button', { name: labels.disableMapping, exact: true }).waitFor();
+	assert.equal((await currentMapping()).enabled, true);
+	console.log('zh 390: edited operation and disabled mapping survived reload, then enabled the same mapping');
 	console.log('zh 390: two permission scopes, old snapshot on denial, retry, diff and persisted mapping');
 	await selectKey(keyB.id);
 	await dialog.getByRole('combobox', { name: common.model, exact: true }).selectOption(gateway);
 	await dialog.getByRole('textbox', { name: labels.upstreamModel, exact: true }).fill('manual-override-model');
-	await dialog.getByRole('button', { name: labels.confirmMapping, exact: true }).click();
+	// The real POST commits, but the browser loses the reply and reads one stale snapshot.
+	const mappingUrl = origin + '/api/' + root + site + '/resources/' + keyB.id + '/mappings';
+	let writes = 0;
+	let stale;
+	await page.route(mappingUrl, async route => {
+		const response = await route.fetch();
+		if (route.request().method() === 'POST') {
+			writes++;
+			assert.equal(response.status(), 201);
+			return route.abort();
+		}
+		if (!writes) stale = await response.json();
+		else if (stale) {
+			const json = stale;
+			stale = undefined;
+			return route.fulfill({ json });
+		}
+		return route.fulfill({ response });
+	});
+	const confirmMapping = dialog.getByRole('button', { name: labels.confirmMapping, exact: true });
+	await confirmMapping.click();
+	await dialog.getByRole('alert').filter({ hasText: labels.unconfirmed }).waitFor();
+	await confirmMapping.click();
 	await dialog.getByText(labels.confirmedMappings.replace('{count}', '1'), { exact: true }).waitFor();
+	assert.equal(writes, 1);
+	await page.unroute(mappingUrl);
+	console.log('A lost mapping response and stale read were reconciled without a duplicate POST');
 	assert.equal((await api(root + site + '/resources/' + keyB.id + '/mappings')).mappings[0].upstream_model_name, 'manual-override-model');
 	assert.deepEqual((await api(root + site)).groups, []);
 	console.log('zh 390: manual model mapping saved after unsupported discovery, with no group created');
 
+
+	await keysTab.click();
+	await dialog.getByRole('button', { name: labels.addKey, exact: true }).click();
+	await keyName.fill('临时草稿资源');
+	await keyField.fill(crypto.randomUUID());
+	await form.getByRole('button', { name: common.save, exact: true }).click();
+	await form.waitFor({ state: 'hidden' });
+	await dialog.getByRole('tab', { name: labels.mappingTab, exact: true }).click();
+	await dialog.getByRole('textbox', { name: labels.upstreamModel, exact: true }).fill('将被删除的草稿');
+	await keysTab.click();
+	const temporaryRow = dialog.locator('div.border-t').filter({ has: page.getByText('临时草稿资源', { exact: true }) });
+	await temporaryRow.getByRole('button', { name: common.delete, exact: true }).click();
+	await impactDialog.getByText(labels.discardHint, { exact: false }).waitFor();
+	await impactDialog.getByRole('button', { name: common.delete, exact: true }).click();
+	await temporaryRow.waitFor({ state: 'detached' });
+	await basicTab.click();
+	await page.waitForFunction(label => [...document.querySelectorAll('button')].some(button => button.textContent.trim() === label && !button.matches(':disabled')), modal.deleteProvider);
+	await dialog.getByRole('button', { name: common.cancel, exact: true }).click();
+	await dialog.waitFor({ state: 'hidden' });
+	assert.equal(await impactDialog.count(), 0);
+	console.log('Deleting a resource with a draft released the supplier dialog');
 
 	dialog = await openMappings(oldName);
 	await dialog.getByText('旧手动模型', { exact: true }).waitFor();
@@ -226,6 +411,13 @@ try {
 	const visibleText = await dialog.innerText();
 	assert.ok(keys.every(key => !visibleText.includes(key)));
 	console.log('zh 390: legacy key, resource and mapping IDs, and route reference survived edit and reload');
+	const params = dialog.getByRole('tab', { name: modal.paramsSettings, exact: true });
+	await params.click();
+	await dialog.locator('#provider-params-tab-gemini').click();
+	await dialog.getByRole('button', { name: common.duplicate, exact: true }).click();
+	await params.click();
+	assert.equal(await dialog.locator('#provider-params-tab-openai').getAttribute('aria-selected'), 'true');
+	console.log('Duplicating a provider reset the custom parameter tab');
 } finally {
 	server.kill();
 	fixture.close();

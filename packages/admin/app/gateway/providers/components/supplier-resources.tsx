@@ -73,7 +73,7 @@ type Draft = {
 	models: Candidate[];
 	discoveryGroupId?: string;
 };
-type Mutation = { collection: Collection; method: 'POST' | 'PATCH' | 'DELETE'; item?: Item; fields?: object; discover?: boolean };
+type Mutation = { collection: Collection; method: 'POST' | 'PATCH' | 'DELETE'; item?: Item; fields?: object; discover?: boolean; fromDraft?: boolean; continueAdding?: boolean };
 const button = 'rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50';
 const input = 'mt-1 block w-full rounded-md border bg-white px-3 py-2 text-sm';
 
@@ -82,7 +82,7 @@ function supportedModelEndpoints(resource?: Resource) {
 		Boolean(endpoint.url) && isMappingProtocol(endpoint.protocol));
 }
 
-export function SupplierResources({ siteId, endpoints, visible, canWrite, setBusy, initialAccount, initialResource, initialModel, mapping = false, keyManager = false, onOpenKeys, onOpenMapping, canReadRoutes = false }: {
+export function SupplierResources({ siteId, endpoints, providerVersion, visible, canWrite, setBusy, initialAccount, initialResource, initialModel, mapping = false, keyManager = false, onOpenKeys, onOpenMapping, onDraftChange, canReadRoutes = false }: {
 	canReadRoutes?: boolean;
 	initialAccount?: string;
 	initialResource?: string;
@@ -90,8 +90,10 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	mapping?: boolean;
 	keyManager?: boolean;
 	onOpenKeys?: () => void;
+	onDraftChange?: (dirty: boolean) => void;
 	onOpenMapping?: () => void;
 	endpoints?: string | null;
+	providerVersion?: string;
 	siteId: string; visible: boolean; canWrite: boolean; setBusy: (busy: boolean) => void;
 }) {
 	const t = useTranslations('providers.supplier');
@@ -103,6 +105,14 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const [unused, setUnused] = useState<number>();
 	const [target, setTarget] = useState(initialResource);
 	const [mappingResource, setMappingResource] = useState(initialResource ?? '');
+	const [visited, setVisited] = useState({ keys: false, mappings: false });
+	const panel = mapping ? 'mappings' : 'keys';
+	useEffect(() => {
+		if (visible && !visited[panel]) {
+			return deferQuery(() => setVisited(previous => ({ ...previous, [panel]: true })));
+		}
+	}, [visible, panel, visited]);
+	const [mappingDirty, setMappingDirty] = useState(false);
 	const [discoveryProtocol, setDiscoveryProtocol] = useState('');
 	const mappingHeading = useId();
 	const { confirm } = useFeedback();
@@ -111,6 +121,11 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const [selected, setSelected] = useState(initialAccount ?? '');
 	const resourcesPanel = useRef<HTMLDivElement>(null);
 	const focused = useRef<HTMLDivElement>(null);
+	const nameInput = useRef<HTMLInputElement>(null);
+	const draftTrigger = useRef<HTMLElement | null>(null);
+	const restoreDraftFocus = useRef<'name' | 'trigger' | undefined>(undefined);
+	const writing = useRef(false);
+	const [loadedProviderVersion, setLoadedProviderVersion] = useState(providerVersion);
 	const loaded = Boolean(site);
 	const keysUrl = '/gateway/providers/' + encodeURIComponent(siteId) + '/keys';
 	useEffect(() => {
@@ -123,6 +138,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const [saving, setSaving] = useState(false);
 	const [readingModels, setReadingModels] = useState(false);
 	const [mappingWriting, setMappingWriting] = useState(false);
+	const [notice, setNotice] = useState('');
 	const [error, setError] = useState('');
 	const initialOwner = site?.resources.find(resource => resource.id === initialResource)?.supplier_account_id;
 	const account = site?.accounts.find(a => a.id === (selected || initialOwner)) ?? site?.accounts[0];
@@ -135,8 +151,9 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	const load = useCallback(async () => {
 		const data = await loadSupplierData<Site>(url);
 		setSite(data);
+		setLoadedProviderVersion(providerVersion);
 		return data;
-	}, [url]);
+	}, [providerVersion, url]);
 	const refresh = useCallback(() => {
 		setError('');
 		void load().catch(error => setError(supplierRequestError(error, t, common('requestFailed'))));
@@ -144,6 +161,18 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	useEffect(() => {
 		if (visible && !site) return deferQuery(refresh);
 	}, [visible, site, refresh]);
+	useEffect(() => {
+		if (!visible || mapping || saving || !restoreDraftFocus.current) return;
+		const target = restoreDraftFocus.current === 'name' ? nameInput.current : draftTrigger.current;
+		restoreDraftFocus.current = undefined;
+		target?.focus();
+	}, [draft, mapping, saving, visible]);
+	const hasDraft = Boolean(draft || pending || mappingDirty);
+	useEffect(() => { onDraftChange?.(hasDraft); }, [hasDraft, onDraftChange]);
+	const refreshingEndpoints = loaded && loadedProviderVersion !== providerVersion;
+	useEffect(() => {
+		if (refreshingEndpoints) return deferQuery(refresh);
+	}, [refreshingEndpoints, refresh]);
 
 	useEffect(() => {
 		if (!account || !visible || showGroups) return;
@@ -154,8 +183,19 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		return () => controller.abort();
 	}, [account, visible, url, showGroups]);
 
+	async function chooseResource(id: string) {
+		if (id === selectedId) return true;
+		if (mappingDirty && !await confirm({ title: t('discardTitle'), message: t('discardMappingHint'),
+			confirmLabel: t('discardTitle'), danger: true })) return false;
+		setMappingDirty(false);
+		setMappingResource(id);
+		setDiscoveryProtocol('');
+		return true;
+	}
 	function edit(collection: Collection, item?: Item, remote?: { id: string; name: string }) {
 		setError('');
+		setNotice('');
+		draftTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		const resourceGroupId = item?.upstream_group_id ?? undefined;
 		const existingResourceKind = item?.resource_kind;
 		const resourceKind = existingResourceKind === 'legacy' ? 'api_key' : existingResourceKind;
@@ -176,6 +216,8 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 	}
 
 	async function submit(change: Mutation, requestId: string = generateCustomProviderId()) {
+		if (writing.current) return;
+		writing.current = true;
 		const { collection, method, item, fields } = change;
 		setReadingModels(Boolean(change.discover));
 		setSaving(true);
@@ -198,30 +240,44 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 			const row = saved[collection].find(entry => entry.id === id);
 			if (method === 'DELETE' ? Boolean(row) : row?.version !== version) {
 				// Acknowledged creates must not become a second POST after a concurrent edit.
-				if (method === 'POST' && !change.discover) setDraft(undefined);
+				if (method === 'POST' && change.fromDraft) setDraft(undefined);
 				setPending(undefined);
 				setError(t('versionConflict'));
 				return;
 			}
 			if (collection === 'accounts') setSelected(id);
-			if (collection === 'resources' && method !== 'DELETE' && !change.discover) setMappingResource(id);
-			if (collection === 'resources' && typeof (fields as Record<string, unknown> | undefined)?.supplier_account_id === 'string') {
-				setSelected((fields as Record<string, string>).supplier_account_id);
+			const resource = collection === 'resources' ? saved.resources.find(entry => entry.id === id) : undefined;
+			if (resource && change.fromDraft) {
+				setSelected(resource.supplier_account_id);
+				if (!mappingDirty) setMappingResource(id);
+				setNotice(t('keySaved', { name: resource.name }));
 			}
-			setDraft(undefined);
+			if (resource && change.discover) {
+				setDraft(previous => previous?.item?.id === id && previous.item.version === item?.version
+					? { ...previous, item: resource } : previous);
+			}
+			if (change.fromDraft) {
+				setDraft(previous => change.continueAdding && previous && resource ? {
+					...previous, accountId: resource.supplier_account_id, name: '', secret: '', kind: 'api_key',
+					groupId: undefined, cost: '1', replaceSecret: false,
+				} : undefined);
+				restoreDraftFocus.current = change.continueAdding ? 'name' : 'trigger';
+			}
 			setPending(undefined);
 		} catch {
 			// Reuse the receipt when the response or read-back was lost.
 			setPending({ ...change, requestId });
 			setError(t('unconfirmed'));
 		} finally {
+			writing.current = false;
 			setReadingModels(false);
 			setSaving(false);
 			setBusy(false);
 		}
 	}
 
-	function save(form: Draft) {
+	function save(form: Draft, continueAdding: boolean) {
+		if (saving || pending || !form.name.trim() || (needsCredential && !form.secret.trim())) return;
 		const { collection, item, groupId } = form;
 		const fields: Record<string, unknown> = { name: form.name.trim() };
 		if (collection === 'accounts') fields.account_kind = form.kind;
@@ -247,7 +303,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 			if (form.secret.trim()) fields.api_key = form.secret.trim();
 			fields.cost_multiplier = Number(form.cost);
 		}
-		void submit({ collection, item, method: item ? 'PATCH' : 'POST', fields });
+		void submit({ collection, item, method: item ? 'PATCH' : 'POST', fields, fromDraft: true, continueAdding });
 	}
 
 	function actions(collection: Collection, item: Item) {
@@ -257,12 +313,14 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		return <div className="flex flex-wrap items-center gap-3 text-xs">
 			<span className={active ? 'text-emerald-700' : 'text-gray-500'}>{active ? common('active') : common('inactive')}</span>
 			{editable && <>
-				<button type="button" className="text-gray-700 hover:underline" onClick={() => edit(collection, item)}>{t(needsAssignment ? 'assign' : 'edit')}</button>
-				<button type="button" onClick={() => void submit({ collection, item, method: 'PATCH', fields: { status: active ? 'disabled' : 'active' } })}>
+				<button type="button" className={button} onClick={() => edit(collection, item)}>{t(needsAssignment ? 'assign' : 'edit')}</button>
+				<button type="button" className={button} onClick={() => void submit({ collection, item, method: 'PATCH', fields: { status: active ? 'disabled' : 'active' } })}>
 					{active ? t('disable') : t('enable')}
 				</button>
-				<button type="button" className="text-red-700 hover:underline" onClick={async () => {
-					if (await confirm({ title: common('delete'), message: t('remove', { name: item.name }), danger: true, confirmLabel: common('delete') })) {
+				<button type="button" className={button + " !text-red-700"} onClick={async () => {
+					const discardsMapping = mappingDirty && collection === 'resources' && item.id === selectedResource?.id;
+					const message = t('remove', { name: item.name }) + (discardsMapping ? ' ' + t('discardHint') : '');
+					if (await confirm({ title: common('delete'), message, danger: true, confirmLabel: common('delete') })) {
 						await submit({ collection, method: 'DELETE', item });
 					}
 				}}>{common('delete')}</button>
@@ -318,11 +376,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 						fields: { protocol: readQuota ? undefined : firstEndpoint.protocol, endpoint_version: resource.endpoint_version ?? undefined } })}>
 					{t(readQuota ? 'readKey' : 'readModels')}
 				</button>}
-				<button type="button" className={button} onClick={() => {
-					setMappingResource(resource.id);
-					setDiscoveryProtocol('');
-					onOpenMapping?.();
-				}}>{t(canReadModels && endpoints.length > 1 ? 'readModels' : canWrite ? 'configureMappings' : 'viewMappings')}</button>
+				<button type="button" className={button} onClick={async () => { if (await chooseResource(resource.id)) onOpenMapping?.(); }}>{t(canReadModels && endpoints.length > 1 ? 'readModels' : canWrite ? 'configureMappings' : 'viewMappings')}</button>
 				{actions('resources', resource)}
 			</div>
 		</div>;
@@ -361,23 +415,26 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 		: draft?.collection === 'resources'
 		? t('addKey')
 		: t(draft?.collection === 'groups' ? 'addGroup' : 'addAccount');
-	return <div className="space-y-4 pb-5 text-sm text-gray-800" aria-busy={saving || mappingWriting}>
+	return <div className="space-y-4 pb-5 text-sm text-gray-800" aria-busy={saving || mappingWriting || refreshingEndpoints}>
 		{error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-50 p-3 text-red-700">
 			{error}
-			<button className={button} disabled={saving} onClick={() => pending ? void submit(pending, pending.requestId) : refresh()}>
+			<button type="button" className={button} disabled={saving} onClick={() => pending ? void submit(pending, pending.requestId) : refresh()}>
 				{pending ? t('retry') : common('reload')}
 			</button>
 		</div>}
-		{!site && !error && common('loading')}
+		{(!site || refreshingEndpoints) && !error && <p role="status">{common('loading')}</p>}
+		{notice && !mapping && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-900 [overflow-wrap:anywhere]">{notice}</p>}
 		{site && !keyManager && <button type="button" className={button} disabled={saving || mappingWriting || Boolean(draft || pending)} onClick={refresh}>
 			{t('refreshKeys')}
 		</button>}
 		{site?.provider.status === 'disabled' && <p className="text-xs text-amber-800">{t('paused')}</p>}
-		{!mapping && draft && <form className="provider-credentials" onSubmit={event => { event.preventDefault(); save(draft); }}>
-			<fieldset disabled={saving || Boolean(pending)} className="min-w-0 space-y-3">
+		{draft && <form hidden={mapping} className="provider-credentials" onSubmit={event => { event.preventDefault();
+			const submitter = (event.nativeEvent as SubmitEvent).submitter;
+			save(draft, submitter?.getAttribute('value') === 'continue'); }}>
+			<fieldset disabled={saving || Boolean(pending) || loadedProviderVersion !== providerVersion} className="min-w-0 space-y-3">
 				<legend className="block max-w-full whitespace-normal break-words font-medium">{heading} · {draft.item?.name ?? (draft.collection === 'accounts' ? t('accounts') : account?.name ?? t('localAccount'))}</legend>
 				<div className="grid min-w-0 gap-3 sm:grid-cols-2 [&>label]:min-w-0">
-					<label>{common('name')}<input className={input} autoFocus required maxLength={160} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
+					<label>{common('name')}<input className={input + " h-10"} ref={nameInput} autoFocus required pattern=".*\S.*" maxLength={160} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
 					{draft.collection === 'accounts' && <label>{t('kind')}
 						<select className={input} value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value })}>
 							{(['custom', 'new_api', 'sub2api'] as const).map(kind => <option key={kind} value={kind}>{t(kind)}</option>)}
@@ -387,35 +444,22 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 						<input className={input} inputMode="decimal" pattern="[0-9]{1,10}([.][0-9]{1,8})?" value={draft.ratio}
 							placeholder={common('unknown')} onChange={event => setDraft({ ...draft, ratio: event.target.value })} />
 					</label>}
-					{draft.collection === 'resources' && (
-						<div className="min-w-0">
-							{Boolean(draft.item?.fingerprint) && (
-								<button
-									type="button"
-									className={button}
-									aria-label={draft.replaceSecret ? t('cancelKeyChange') : t('changeKey')}
-									aria-pressed={draft.replaceSecret}
-									onClick={() => setDraft(toggleKeyReplacement(draft))}
-								>
-									{draft.replaceSecret ? t('cancelKeyChange') : t('changeKey')}
-								</button>
-							)}
-							{needsCredential && (
-								<label className="mt-2 block min-w-0">
-									{draft.kind === 'authorized_account' ? t('directSecret') : t('secret')}
-									<input
-										type="password"
-										autoComplete="new-password"
-										className={input}
-										aria-label={draft.kind === 'authorized_account' ? t('directSecret') : t('secret')}
-										required pattern=".*\S.*"
-										value={draft.secret}
-										onChange={(event) => setDraft({ ...draft, secret: event.target.value })}
-									/>
-								</label>
-							)}
-						</div>
-					)}
+					{draft.collection === 'resources' && <div className="min-w-0">
+						<label className="block min-w-0">
+							{draft.kind === 'authorized_account' ? t('directSecret') : t('secret')}
+							{needsCredential ? <input
+								type="password"
+								autoComplete="new-password"
+								className={input + " h-10"}
+								required pattern=".*\S.*" value={draft.secret}
+								onChange={event => setDraft({ ...draft, secret: event.target.value })}
+							/> : <input className={input + ' h-10 bg-slate-50 font-mono'} value={draft.item?.fingerprint ?? ''} readOnly />}
+						</label>
+						{draft.item?.fingerprint && <button type="button" className={button + " mt-2"}
+							onClick={() => setDraft(toggleKeyReplacement(draft))}>
+							{draft.replaceSecret ? t('cancelKeyChange') : t('changeKey')}
+						</button>}
+					</div>}
 				</div>
 				{draft.collection === 'groups' && <div className="space-y-2">
 					{draft.models.map((entry, index) => <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]" key={index}>
@@ -466,23 +510,28 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 						<label className="mt-2 block max-w-xs">{t('cost')}<input className={input} type="number" min="0" step="0.00000001" required value={draft.cost} onChange={e => setDraft({ ...draft, cost: e.target.value })} /></label>
 					</details>
 				</>}
-				<div className="flex justify-end gap-2">
-					<button className={button} type="button" onClick={() => { setDraft(undefined); setError(''); }}>{common('cancel')}</button>
-					<button className="admin-primary rounded-md px-4 py-2 text-xs text-white" disabled={!draft.name.trim() || (needsCredential && !draft.secret.trim())}>{saving ? common('saving') : common('save')}</button>
+				<div className="flex flex-wrap justify-end gap-2">
+					<button className={button} type="button" onClick={() => {
+						restoreDraftFocus.current = 'trigger';
+						setDraft(undefined); setError('');
+					}}>{common('cancel')}</button>
+					<button type="submit" className="admin-primary rounded-md px-4 py-2 text-xs text-white" disabled={!draft.name.trim() || (needsCredential && !draft.secret.trim())}>{saving ? common('saving') : common('save')}</button>
+					{draft.collection === 'resources' && !draft.item && <button type="submit" value="continue" className={button}
+						disabled={!draft.name.trim() || !draft.secret.trim()}>{t('saveAndAddKey')}</button>}
 				</div>
 			</fieldset>
 		</form>}
-		{site && mapping && <fieldset aria-labelledby={mappingHeading} disabled={mappingWriting || saving || Boolean(pending)} className="min-w-0 space-y-3">
+		{site && visited.mappings && <fieldset hidden={!mapping} aria-labelledby={mappingHeading} disabled={mappingWriting || saving || Boolean(pending) || refreshingEndpoints} className="min-w-0 space-y-3">
 			<h3 id={mappingHeading} className="font-medium">{t('mappingTab')}</h3>
 			{site.resources.length ? <label className="block min-w-0">{t('resourceMappings')}
-				<select className={input} value={selectedId} onChange={event => setMappingResource(event.target.value)}>
+				<select className={input} value={selectedResource?.id ?? ''} onChange={event => void chooseResource(event.target.value)}>
 					<option value="">{t('chooseMappingResource')}</option>
 					{site.resources.map(resource => <option key={resource.id} value={resource.id}>{resourceLabel(resource)}{resource.status !== 'active' ? ' · ' + common('inactive') : ''}</option>)}
 				</select>
 			</label> : <p role="status">{t('noMappingResources')}</p>}
 			{selectedResource && <>
 				<div className="space-y-2 rounded-lg border bg-white p-3 text-xs">
-					{selectedResource.endpoint_name && <p>{t('endpointSource')} · {selectedResource.endpoint_name}</p>}
+					<p className="break-words [overflow-wrap:anywhere]">{[selectedResource.endpoint_name && t('endpointSource') + ' · ' + selectedResource.endpoint_name, t('mapped', { count: selectedResource.mapping_count })].filter(Boolean).join(' · ')}</p>
 					{readingModels && <p role="status">{common('loading')}</p>}
 					{canWrite && protocolToRead && <div className="flex flex-wrap items-end gap-2">
 						<label className="min-w-0">{t('catalogEndpoint')}
@@ -518,16 +567,16 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 						})}
 					</ul>
 				</div>
-				<SupplierMappingEditor key={selectedResource.id} siteId={siteId} resourceId={selectedResource.id}
+				<SupplierMappingEditor key={selectedResource.id} providerVersion={providerVersion} siteId={siteId} resourceId={selectedResource.id}
 					resourceLabel={resourceLabel(selectedResource)} initialModel={initialModel} candidates={mappingCandidates} reload={load}
-					canWrite={canWrite} setBusy={busy => { setMappingWriting(busy); setBusy(busy); }} focus={visible} />
+					canWrite={canWrite} setBusy={busy => { setMappingWriting(busy); setBusy(busy); }} focus={visible && mapping} onDraftChange={setMappingDirty} />
 			</>}
 			{mappingResource && !selectedResource && <p role="status">{t('mappingResourceMissing')}</p>}
 			{!site.resources.length && (onOpenKeys
 				? <button className={button} type="button" onClick={onOpenKeys}>{t('keyManager')}</button>
-				: <a className="inline-block text-blue-700 underline" href={keysUrl} target="_blank" rel="noopener noreferrer">{t('keyManager')}</a>)}
+				: <a className="inline-block text-blue-700 underline" href={keysUrl}>{t('keyManager')}</a>)}
 		</fieldset>}
-		{site && !mapping && <fieldset disabled={saving || Boolean(draft) || Boolean(pending)} className="min-w-0 space-y-4">
+		{site && visited.keys && <fieldset hidden={mapping} disabled={saving || Boolean(draft) || Boolean(pending) || refreshingEndpoints} className="min-w-0 space-y-4">
 			<div className="provider-credentials space-y-3">
 				<div className="flex flex-wrap items-center gap-2">
 					<h3 className="provider-section-title"><UserCircleIcon className="h-4 w-4" aria-hidden />{t('accounts')}</h3>
@@ -540,7 +589,7 @@ export function SupplierResources({ siteId, endpoints, visible, canWrite, setBus
 				<div className="flex flex-wrap items-center gap-3">
 					{keyManager ? canWrite && (!account || account.status === 'active') &&
 						<button className="admin-primary rounded-md px-4 py-2 text-sm text-white" onClick={() => edit('resources')}>{t('addKey')}</button>
-						: <a href={keysUrl + (account ? '?account=' + encodeURIComponent(account.id) : '')} target="_blank" rel="noopener noreferrer"
+						: <a href={keysUrl + (account ? '?account=' + encodeURIComponent(account.id) : '')}
 							className="admin-primary rounded-md px-4 py-2 text-sm text-white">{t('keyManager')}</a>}
 					<p className="text-xs">{t('keyOnly')}</p>
 				</div>

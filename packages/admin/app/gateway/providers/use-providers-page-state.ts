@@ -2,7 +2,7 @@
 
 import { deferQuery } from '@/lib/defer-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { providerImportCatalogMatchesQuery } from '@/lib/provider-catalog-pure';
 import { CUSTOM_PROVIDER_KIND, sortProvidersByKindThenName } from '@/lib/provider-kind';
@@ -72,7 +72,6 @@ export function useProvidersPageState() {
 	const pendingSave = useRef<ProviderSaveAttempt | null>(null);
 	const tCommon = useTranslations('common');
 	const { notify, confirm } = useFeedback();
-	const router = useRouter();
 	const searchParams = useSearchParams();
 	const [rawProviders, setProviders] = useState<GatewayProvider[]>([]);
 	/** 管理员手动「检查官方更新」的结果；null = 还没检查过。 */
@@ -101,13 +100,13 @@ export function useProvidersPageState() {
 	const [statusTogglingId, setStatusTogglingId] = useState<string | null>(null);
 	const catalogLoadingRef = useRef(false);
 
-	useEffect(() => {
+	useEffect(() => deferQuery(() => {
 		const q = searchParams.get('q');
 		setProviderSearch(q ?? '');
 		const filters = parseProviderListFilters(searchParams.get('filter'), searchParams.get('protocol'));
 		setSelectedFilter(filters.status);
 		setSelectedProtocol(filters.protocol);
-	}, [searchParams]);
+	}), [searchParams]);
 
 	const buildFilterParams = useCallback(() => {
 		const params = new URLSearchParams();
@@ -326,7 +325,7 @@ export function useProvidersPageState() {
 	}, [canReadCatalog]);
 
 	useEffect(() => {
-		if (showModal && importCatalogRows.length === 0) void loadImportCatalog();
+		if (showModal && importCatalogRows.length === 0) return deferQuery(loadImportCatalog);
 	}, [showModal, importCatalogRows.length, loadImportCatalog]);
 
 	const openImportModal = useCallback(() => {
@@ -390,7 +389,7 @@ export function useProvidersPageState() {
 		}
 	}, [importSelected, locale, notify, refreshProviders, tImport]);
 
-	const handleSave = useCallback(async () => {
+	const handleSave = useCallback(async (keepOpen = false) => {
 		if (!editingProvider && !Object.keys(formDataToEndpointsMap(formData)).length) {
 			setSaveError(tSupplier('address'));
 			return;
@@ -425,15 +424,26 @@ export function useProvidersPageState() {
 				setSaveError(tSupplier('unconfirmed'));
 				return;
 			}
+			const saved = result.rows.find(row => row.id === attempt.id);
+			if (!saved) {
+				setSaveError(tSupplier('unconfirmed'));
+				return;
+			}
 			pendingSave.current = null;
-			setShowModal(false);
-			if (!editingProvider) router.push(`/gateway/providers/${encodeURIComponent(attempt.id)}/keys`);
+			if (keepOpen || !editingProvider) {
+				setEditingProvider(saved);
+				setDuplicateSourceId(null);
+				setFormData({ id: saved.id, name: saved.name, ...providerToFormData(saved), note: saved.note ?? '' });
+			} else {
+				setShowModal(false);
+			}
+			return saved;
 		} catch {
 			setSaveError(tSupplier('unconfirmed'));
 		} finally {
 			setIsSaving(false);
 		}
-	}, [editingProvider, formData, router, tCommon, tModal, tSupplier]);
+	}, [editingProvider, formData, tCommon, tModal, tSupplier]);
 
 	const closeProviderModal = useCallback(() => {
 		if (isSaving || isDeleting) return;

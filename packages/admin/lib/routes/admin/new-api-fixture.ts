@@ -65,7 +65,7 @@ export async function newApiFixture() {
 					custom_currency_exchange_rate: 3, custom_currency_symbol: 'pt' });
 			case '/panel/api/user/self/groups':
 				state.inventories++;
-				return reply({ 'team / A': { ratio: fault === 'ratio' ? undefined : id - 1, desc: 'Team' },
+				return reply({ 'team / A': { ratio: fault === 'ratio' ? undefined : id - 1, desc: fault === 'mixedGroups' ? null : 'Team' },
 					...(!retired && { auto: { ratio: legacy ? '自动' : 'auto', desc: 'Auto' } }) });
 			case '/panel/api/user/models':
 				if (fault === 'empty') return reply([]);
@@ -74,17 +74,36 @@ export async function newApiFixture() {
 				return reply(retired ? ['active'] : ['active', 'model-' + id, 'active']);
 			case '/panel/api/token/': {
 				const page = Number(url.searchParams.get('p'));
+				if (page === 2) {
+					if (fault === 'keyBusiness') return res.end(JSON.stringify({ success: false, message: discarded }));
+					if (fault === 'keyForbidden') return res.end(JSON.stringify({ success: false, code: 'ACCESS_TOKEN_SCOPE_DENIED' }));
+					if (fault === 'keyExpired') return res.end(JSON.stringify({ success: false, code: 'ACCESS_TOKEN_EXPIRED' }));
+					if (fault === 'keyUnsupported') return res.end(JSON.stringify({ success: false, code: 404 }));
+					if (fault === 'keyMalformed') return res.end(JSON.stringify({ message: discarded }));
+				}
 				const total = retired ? 100 : 101;
+				const pageSize = fault === 'clamped' ? 50 : 100;
+				const mixedGroups = [undefined, null, [], ['team / A'], [''], [' '], ['x'.repeat(513)], ['bad\0'],
+					['team / A', 1], 'invalid', 7, {}, ['vip', 'team / A', 'vip']];
+				function groupsForKey(index: number) {
+					if (legacy || fault === 'autoGroupsMissing') return undefined;
+					if (fault === 'mixedGroups') return mixedGroups[index];
+					if (fault === 'autoGroupsBad') return { unexpected: true };
+					if (fault === 'groupsDrift' && index === 100) return state.inventories % 2 ? [] : {};
+					return index === 100 ? ['team / A'] : null;
+				}
 				const items = Array.from({ length: total }, (_, i) => ({
 					id: 101 - i, user_id: fault === 'owner' ? id + 1 : id, name: 'Key ' + i, key: discarded,
 					status: i % 4 + 1, expired_time: -1, remain_quota: 10, unlimited_quota: i % 2 === 0,
-					group: i === 100 ? 'auto' : i ? 'team / A' : '', auto_groups: legacy ? undefined : i === 100 ? ['team / A'] : null,
-					model_limits_enabled: false, model_limits: '',
-				})).slice((page - 1) * 100, page * 100);
+					group: i === 100 ? 'auto' : i ? 'team / A' : '',
+					auto_groups: groupsForKey(i),
+					model_limits_enabled: false, model_limits: fault === 'mixedGroups' ? null : '',
+				})).slice((page - 1) * pageSize, page * pageSize);
+				if (page === 2 && fault === 'missingStatus') Reflect.deleteProperty(items[0], 'status');
 				if (page === 2 && fault === 'short') items.pop();
 				if (page === 2 && fault === 'duplicate') items[0].id = 101;
 				if (page === 2 && fault === 'drift' && state.inventories % 2 === 0) items[0].group = 'team / A';
-				return reply({ items, page: fault === 'page' ? 1 : page, page_size: 100,
+				return reply({ items, page: fault === 'page' ? 1 : page, page_size: pageSize,
 					total: page === 2 && fault === 'total' ? 102 : total, total_is_lower_bound: fault === 'estimate' });
 			}
 			default: return res.writeHead(404).end();

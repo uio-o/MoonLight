@@ -11,9 +11,9 @@ async function encryptionKey(account: string) {
 		salt: encoder.encode(prefix + account) }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
-type Credentials = { token: string; refresh: string | null; expiresAt?: number; candidateBase?: string; compatibilityUserId?: string };
+type Credentials = { token: string; refresh: string | null; expiresAt?: number; candidateBase?: string; candidateSubject?: string; compatibilityUserId?: string };
 
-export async function sealCredentials(account: string, base: string, token: string, refresh: string | null, options?: Pick<Credentials, 'expiresAt' | 'candidateBase' | 'compatibilityUserId'>) {
+export async function sealCredentials(account: string, base: string, token: string, refresh: string | null, options?: Pick<Credentials, 'expiresAt' | 'candidateBase' | 'candidateSubject' | 'compatibilityUserId'>) {
 	const iv = crypto.getRandomValues(new Uint8Array(12));
 	const payload = encoder.encode(JSON.stringify({ token, refresh, ...options }));
 	const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(base) },

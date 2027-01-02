@@ -428,7 +428,10 @@ for (const scenario of ['other subject', 'inventory timeout', 'profile timeout',
 		assert.deepEqual(await sync(attempt), failed);
 		assert.equal(rotation.count, 1);
 		assert.ok((await read()).pending_rotation === after.pending_rotation);
-		state.fault = '';
+		// Concurrent resumes of an expired staged override must only rotate once at the candidate site.
+		const expiredOverride = candidate !== fixture;
+		state.fault = expiredOverride ? 'expired' : '';
+		rotation.after = '';
 		const retry = { request_id: randomUUID(), version: failed.version,
 			...(reauthorize ? { base_url: base, management_token: tokens[0], refresh_token: rotation.refresh } : {}) };
 		const attempts = await Promise.allSettled([sync(retry), sync(retry)]);
@@ -438,7 +441,7 @@ for (const scenario of ['other subject', 'inventory timeout', 'profile timeout',
 		}
 		assert.ok(attempts.some(result => result.status === 'fulfilled'));
 		assert.equal((await sync(retry)).failure, null);
-		assert.equal(rotation.count, 1);
+		assert.equal(rotation.count, expiredOverride ? 2 : 1);
 		const final = await read();
 		assert.equal(final.subject, '1');
 		assert.ok(final.pending_rotation === null);
@@ -446,7 +449,7 @@ for (const scenario of ['other subject', 'inventory timeout', 'profile timeout',
 		if (explicit) {
 			const resumed = await sync(retry);
 			assert.equal((await sync({ version: resumed.version, request_id: randomUUID() })).failure, null);
-			assert.equal(rotation.count, 1);
+			assert.equal(rotation.count, expiredOverride ? 2 : 1);
 		}
 		else if (!reauthorize) assert.ok(final.management_token === after.pending_rotation);
 		else assert.ok(final.management_token !== before.management_token);

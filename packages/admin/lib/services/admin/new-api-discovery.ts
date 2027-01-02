@@ -39,7 +39,7 @@ async function groups(read: Read, legacy: boolean) {
 		// v0.11.8 ignores ?group and returns the union across all groups.
 		const models = legacy ? [] : strings(await read('/api/user/models?group=' + encodeURIComponent(group), scope + '.models'), scope + '.models');
 		items.push({ kind: 'group', external_id: group, group_key: group, scope: '', metadata: {
-			name: label(info.desc, scope + '.desc', true) || group, ratio, ratioSource: '/api/user/self/groups.ratio',
+			name: label(info.desc ?? '', scope + '.desc', true) || group, ratio, ratioSource: '/api/user/self/groups.ratio',
 			modelSource: legacy ? null : '/api/user/models', modelState: legacy ? 'unsupported' : undefined, modelCount: models.length || null,
 			// New API may return an empty list on query failure.
 			modelScopes: models.length ? [group] : [],
@@ -50,6 +50,17 @@ async function groups(read: Read, legacy: boolean) {
 		if (items.length > 50000) throw new DiscoveryError(scope, 'limit');
 	}
 	return items;
+}
+
+// v0.11 has no override field. rc.53 also serializes an empty override as null.
+function autoGroups(value: unknown, legacy: boolean) {
+	if (value === null || (legacy && value === undefined)) return { autoGroups: [], autoGroupsState: 'known' };
+	try {
+		return { autoGroups: strings(value, 'auto_groups'), autoGroupsState: 'known' };
+	} catch (error) {
+		if (!(error instanceof DiscoveryError)) throw error;
+		return { autoGroups: [], autoGroupsState: 'unknown' };
+	}
 }
 
 function keyItem(raw: unknown, scope: string, subject: string, fallback: string, legacy: boolean): DiscoveryItem {
@@ -63,20 +74,40 @@ function keyItem(raw: unknown, scope: string, subject: string, fallback: string,
 	if (expires < -1 || expires > 8640000000000) throw new DiscoveryError(scope + '.expired_time');
 	if (typeof item.unlimited_quota !== 'boolean') throw new DiscoveryError(scope + '.unlimited_quota');
 	if (typeof item.model_limits_enabled !== 'boolean') throw new DiscoveryError(scope + '.model_limits_enabled');
-	if (typeof item.model_limits !== 'string' || item.model_limits.includes('\0')) throw new DiscoveryError(scope + '.model_limits');
+	const limits = item.model_limits_enabled ? item.model_limits : item.model_limits ?? '';
+	if (typeof limits !== 'string' || limits.includes('\0')) throw new DiscoveryError(scope + '.model_limits');
 	return { kind: 'key', external_id: id, group_key: group || fallback, scope: '', metadata: {
 		name: label(item.name, scope + '.name', true), status: ['active', 'disabled', 'expired', 'quota_exhausted'][status - 1],
-		expires, inherited: !group, autoGroups: (legacy && item.auto_groups === undefined) || item.auto_groups === null ? [] : strings(item.auto_groups, scope + '.auto_groups'),
+		expires, inherited: !group,
+		...autoGroups(item.auto_groups, legacy),
 		remaining: numeric(item.remain_quota, scope + '.remain_quota', true), unlimited: item.unlimited_quota,
-		modelLimitsEnabled: item.model_limits_enabled, modelLimits: item.model_limits,
+		modelLimitsEnabled: item.model_limits_enabled, modelLimits: limits,
 	} };
+}
+
+// Some sites return HTTP 200 on failure. Only match known codes and exact legacy messages.
+function businessFailure(scope: string, { code, message }: Record<string, unknown>) {
+	if (code === 401 || ['AUTH_TOKEN_EXPIRED', 'AUTH_SESSION_REVOKED', 'AUTH_UNAUTHORIZED', 'AUTH_USER_DISABLED',
+		'AUTH_USER_INVALID', 'ACCESS_TOKEN_EXPIRED', 'ACCESS_TOKEN_LEGACY_RETIRED'].some(value => value === code) ||
+		message === '无权进行此操作，access token 无效' || message === 'Unauthorized, invalid access token' ||
+		(scope === 'self' && message === '无权进行此操作，未登录且未提供 access token')) return new DiscoveryError(scope, 'access');
+	if (code === 403 || ['AUTH_INSUFFICIENT_PRIVILEGE', 'AUTH_SESSION_REQUIRED', 'ACCESS_TOKEN_ROUTE_UNDECLARED',
+		'ACCESS_TOKEN_SCOPE_DENIED'].some(value => value === code) || message === '无权进行此操作，权限不足' ||
+		message === 'Unauthorized, insufficient privileges' || message === '无权进行此操作，未提供 New-Api-User' ||
+		message === '无权进行此操作，New-Api-User 格式错误' || message === '无权进行此操作，New-Api-User 与登录用户不匹配') {
+		return new DiscoveryError(scope, 'forbidden');
+	}
+	if (code === 404 || code === 405) return new DiscoveryError(scope, 'unsupported');
+	if (code === 429) return new DiscoveryError(scope, 'throttled');
+	return new DiscoveryError(scope, 'fetchFailed');
 }
 
 function newApiReader(base: string, token: string, legacyUserId?: string): Read {
 	const get = discoveryClient(base, token, { userId: legacyUserId });
 	return async (path, scope) => {
 		const envelope = await get(path, scope);
-		if (envelope.success !== true) throw new DiscoveryError(scope, 'access');
+		if (envelope.success === false) throw businessFailure(scope, envelope);
+		if (envelope.success !== true) throw new DiscoveryError(scope);
 		return envelope.data;
 	};
 }
@@ -85,7 +116,7 @@ async function readSelf(read: Read, expected: string | null) {
 	const self = record(await read('/api/user/self', 'self'), 'self');
 	const subject = identifier(self.id, 'self.id');
 	if (expected && expected !== subject) throw new DiscoveryError('self.id', 'identity');
-	if (self.status !== 1) throw new DiscoveryError('self.status', 'access');
+	if (numeric(self.status, 'self.status', true) !== 1) throw new DiscoveryError('self.status', 'access');
 	return { self, subject };
 }
 
@@ -128,6 +159,7 @@ export async function discoverNewApi(base: string, token: string, expected: stri
 			item.metadata.ratio !== prior.metadata.ratio || item.metadata.status !== prior.metadata.status ||
 			item.metadata.expires !== prior.metadata.expires || item.metadata.modelLimits !== prior.metadata.modelLimits ||
 			item.metadata.modelLimitsEnabled !== prior.metadata.modelLimitsEnabled || item.metadata.inherited !== prior.metadata.inherited ||
+			item.metadata.autoGroupsState !== prior.metadata.autoGroupsState ||
 			JSON.stringify(item.metadata.autoGroups) !== JSON.stringify(prior.metadata.autoGroups)) {
 			throw new DiscoveryError(item.kind + '.' + item.external_id, 'drift');
 		}

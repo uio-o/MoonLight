@@ -6,14 +6,15 @@ import { readApiJson } from '@/lib/api-json';
 import { generateCustomProviderId } from '@/lib/custom-provider-icon';
 import { isLegacyNewApiToken, isNewApiPat, isUpstreamUserId, normalizeManagementUrl } from '@/lib/discovery-input';
 import { supplierMutationError } from './supplier-mutation-error';
-import { ManagementAddress, type AuthorizationState } from './management-address';
+import { failureStage, ManagementAddress, useManagementAddress, type AuthorizationState } from './management-address';
 
 type Verified = { subject: string; username: string | null };
 const button = 'min-h-11 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
 const input = 'mt-1 block min-h-11 w-full min-w-0 rounded-md border bg-white px-3 py-2 text-sm';
 
-export function NewApiAuthorization({ url, accountName, inherited, state, onKeyMode, reload, sync }: {
+export function NewApiAuthorization({ url, feedback, accountName, inherited, state, onKeyMode, reload, sync }: {
 	url: string;
+	feedback: React.ReactNode;
 	accountName: string;
 	inherited: string;
 	state: AuthorizationState;
@@ -24,14 +25,14 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 	const t = useTranslations('providers.discovery');
 	const common = useTranslations('common');
 	const supplier = useTranslations('providers.supplier');
-	const initialBase = state.management_base ?? state.base_url ?? inherited;
 	const [open, setOpen] = useState(false);
-	const [address, setAddress] = useState(initialBase);
+	const [address, setAddress] = useManagementAddress(state, inherited, clear);
 	const [token, setToken] = useState('');
 	const [userId, setUserId] = useState('');
 	const [verificationResult, setVerified] = useState<Verified & { accountVersion: string }>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
+	const [submitted, setSubmitted] = useState(false);
 	const verification = useRef<AbortController | null>(null);
 	const credential = useRef<HTMLInputElement>(null);
 	useEffect(() => () => verification.current?.abort(), []);
@@ -50,6 +51,7 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 		setBusy(false);
 		setVerified(undefined);
 		setError('');
+		setSubmitted(false);
 	}
 	function clear() {
 		invalidate();
@@ -64,6 +66,7 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 		setBusy(true);
 		setError('');
 		setVerified(undefined);
+		setSubmitted(true);
 		try {
 			const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', signal: controller.signal,
 				body: JSON.stringify({ verify: true, request_id: generateCustomProviderId(), version: state.version,
@@ -77,8 +80,11 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 			}
 			if (!response.ok || !result.success || !result.data || result.data.failure) {
 				const failure = result.data?.failure;
-				setError(failure ? t(failure.code) : supplierMutationError(response.status, result.code, supplier, common('requestFailed')));
-				if (failure?.code === 'identity') setError(t('identity') + ' ' + t('switchAccount'));
+				if (!failure) setError(supplierMutationError(response.status, result.code, supplier, common('requestFailed')));
+				else {
+					const hint = failure.code === 'identity' ? t('switchAccount') : t('retryVerification');
+					setError([t(failureStage(failure.code)), failure.scope, t(failure.code), hint].join(' · '));
+				}
 				return;
 			}
 			setVerified({ ...result.data, accountVersion: state.version });
@@ -94,7 +100,6 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 		const userIdForSync = verified.subject;
 		setVerified(undefined);
 		setToken('');
-		setUserId('');
 		void sync({ base_url: base, replace_base: replaceBase, management_token: token.trim(), user_id: userIdForSync, compat_user_id: userId.trim() || undefined });
 	}
 
@@ -106,7 +111,7 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 
 	return <div className="space-y-2">
 	{state.configured && <div className="flex flex-wrap gap-2">
-		<button type="button" className={button} disabled={busy || state.running || state.failure?.code === 'access'} onClick={() => { clear(); void sync({}); }}>{t('sync')}</button>
+		<button type="button" className={button} disabled={busy || state.running} onClick={() => { invalidate(); setToken(''); setSubmitted(true); void sync({}); }}>{t('sync')}</button>
 		<button type="button" className={button} onClick={() => {
 			clear();
 			setOpen(true);
@@ -133,27 +138,29 @@ export function NewApiAuthorization({ url, accountName, inherited, state, onKeyM
 				<ManagementAddress url={url} open={open} state={state} inherited={inherited} address={address}
 					onChange={value => { setAddress(value); clear(); }} />
 				<label className="block">{t('token')}
-					<input ref={credential} type="password" autoComplete="new-password" className={input} value={token} aria-required="true" aria-invalid={!patValid}
+					<input ref={credential} type="password" autoComplete="new-password" className={input} value={token} aria-required="true" aria-invalid={!submitted && !patValid}
 						onChange={event => { setToken(event.target.value); invalidate(); }} />
 				</label>
-				{!patValid && <p aria-live="polite" className="text-amber-800">{t(token.trim() ? 'invalidPat' : 'patRequired')}</p>}
+				{!submitted && !patValid && (token.trim() || !feedback) && <p aria-live="polite" className="text-amber-800">{t(token.trim() ? 'invalidPat' : 'patRequired')}</p>}
 				<label className="block">{t('userId')}
-					<input inputMode="numeric" className={input} value={userId} aria-invalid={!idValid} aria-required={legacy}
+					<input inputMode="numeric" className={input} value={userId} aria-invalid={!submitted && !idValid} aria-required={legacy}
 						onChange={event => { setUserId(event.target.value); invalidate(); }} />
 				</label>
-				<p aria-live="polite" className={idValid ? 'text-slate-600' : 'text-amber-800'}>
-					{t(!idValid ? 'idRequired' : legacy ? 'legacyId' : 'userIdOptional')}
+				<p aria-live="polite" className={!idValid && !submitted ? 'text-amber-800' : 'text-slate-600'}>
+					{t(!submitted && !idValid ? 'idRequired' : legacy ? 'legacyId' : 'userIdOptional')}
 				</p>
 				<div className="flex flex-wrap gap-2">
 					<button type="button" className="admin-primary min-h-11 rounded-md px-3 py-2 text-sm text-white disabled:opacity-50"
 						disabled={blocked} onClick={() => void verify()}>{busy ? common('loading') : t('verify')}</button>
 					{verified && <button disabled={blocked} type="button" className="admin-primary min-h-11 rounded-md px-3 py-2 text-sm text-white" onClick={confirmAndSync}>{t('confirmSync')}</button>}
 				</div>
+				{open && !error && !verified && feedback}
 				{error && <p role="alert" className="text-red-700">{error}</p>}
 				{verified && <p role="status">{t('confirmIdentity', { identity: identityLabel, account: accountName })}</p>}
 				<p className="text-xs text-slate-600">{t('patOnly')} · {t('protected')}</p>
 			</div>
 		</div>
 	</details>
+	{!open && feedback}
 	</div>;
 }

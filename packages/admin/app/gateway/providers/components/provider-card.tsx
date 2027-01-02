@@ -12,7 +12,6 @@ import {
 	ShareIcon,
 	ArrowUpRightIcon,
 } from '@heroicons/react/24/outline';
-import Link from 'next/link';
 import { useLocale, useTranslations } from 'next-intl';
 import { VendorIcon } from '@/components/model-vendor-icon';
 import { StatusSwitchTrack } from '@/components/status-switch-track';
@@ -38,6 +37,7 @@ type ProviderCardProps = {
 	onEdit: (provider: GatewayProvider) => void;
 	onViewRoutes: (provider: GatewayProvider) => void;
 	onViewEndpoints: (provider: GatewayProvider) => void;
+	onManageKeys: (provider: GatewayProvider) => void;
 	onToggleStatus: (provider: GatewayProvider) => void;
 	onCopyApiKey: (provider: GatewayProvider) => void;
 	/** 点击「有更新」徽标：打开与官方同步面板。 */
@@ -79,6 +79,7 @@ export function ProviderCard(props: ProviderCardProps) {
 		onEdit,
 		onViewRoutes,
 		onViewEndpoints,
+		onManageKeys,
 		onToggleStatus,
 		onCopyApiKey,
 		onReviewOfficialUpdate,
@@ -255,10 +256,10 @@ export function ProviderCard(props: ProviderCardProps) {
 						<span className="truncate">{statusLabel}</span>
 					</span>
 					<div className={isList ? 'contents' : 'ml-auto flex shrink-0 items-center gap-1'}>
-						<Link href={`/gateway/providers/${encodeURIComponent(provider.id)}/keys`} onClick={(event) => event.stopPropagation()}
+						<button type="button" onClick={(event) => { event.stopPropagation(); onManageKeys(provider); }}
 							className="pointer-events-auto inline-flex min-h-7 items-center rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
 							{tSupplier('keyManager')}
-						</Link>
+						</button>
 						{canCopyKey ? (
 							<button
 								type="button"

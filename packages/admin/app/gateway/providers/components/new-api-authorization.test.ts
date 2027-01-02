@@ -7,7 +7,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import { act, createElement as h } from 'react';
 import { AccountDiscovery } from './account-discovery';
 
-async function renderAuthorization(t: TestContext, locale: string) {
+async function renderAuthorization(t: TestContext, locale: string, sub2 = false) {
 	const messages = JSON.parse(readFileSync(new URL('../../../../messages/' + locale + '.json', import.meta.url), 'utf8'));
 	const window = new Window();
 	const restoreGlobals: (() => void)[] = [];
@@ -17,10 +17,11 @@ async function renderAuthorization(t: TestContext, locale: string) {
 		restoreGlobals.push(() => { if (previous) Object.defineProperty(globalThis, key, previous); else Reflect.deleteProperty(globalThis, key); });
 	}
 	let version = '1';
+	let managementBase: string | null = null;
 	const attempts: string[] = [];
 	t.mock.method(globalThis, 'fetch', async (_path: string, init?: RequestInit) => {
 		if (init?.method !== 'POST') return Response.json({ success: true, data: {
-			version, configured: false, base_url: 'https://example.test/panel', site_base: 'https://example.test/panel',
+			version, configured: false, management_base: managementBase, base_url: managementBase ?? 'https://example.test/panel', site_base: 'https://example.test/panel',
 			subject: null, counts: [], items: [],
 		} });
 		const body = JSON.parse(String(init.body));
@@ -43,7 +44,7 @@ async function renderAuthorization(t: TestContext, locale: string) {
 		}
 	});
 	await act(async () => root.render(h(NextIntlClientProvider, { locale, messages, timeZone: 'UTC', children: h(AccountDiscovery, {
-		accountName: 'Ordinary user', url: '/discovery', canWrite: true, sub2: false, choices: [], localGroups: [],
+		accountName: 'Ordinary user', url: '/discovery', canWrite: true, sub2, choices: [], localGroups: [],
 		onKeyMode: () => {}, onBusy: () => {}, refresh: async () => {}, onGroup: () => {},
 	}) })));
 	const details = window.document.querySelector('details');
@@ -52,7 +53,43 @@ async function renderAuthorization(t: TestContext, locale: string) {
 		details.open = true;
 		details.dispatchEvent(new window.Event('toggle'));
 	});
-	return { window, details, messages, attempts, bumpVersion: () => { version = '2'; } };
+	async function reloadAddress(base: string) {
+		managementBase = base;
+		version = String(Number(version) + 1);
+		const reload = [...window.document.querySelectorAll('button')].find(button => button.textContent === messages.common.reload);
+		assert.ok(reload);
+		await act(async () => reload.click());
+	}
+	return { window, details, messages, attempts, reloadAddress, bumpVersion: () => { version = '2'; } };
+}
+
+for (const sub2 of [false, true]) {
+	test((sub2 ? 'Sub2API' : 'New API') + ' follows saved addresses until edited and resumes after saving', async t => {
+		const { window, details, reloadAddress } = await renderAuthorization(t, 'zh', sub2);
+		const inputs = [...details.querySelectorAll('input')];
+		const address = inputs.find(input => input.type === 'url');
+		const secret = inputs.find(input => input.type === 'password');
+		const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+		assert.ok(address && secret && setValue);
+		await act(async () => {
+			setValue.call(secret, 'synthetic-input');
+			secret.dispatchEvent(new window.Event('input', { bubbles: true }));
+		});
+		await reloadAddress('https://changed.test');
+		assert.equal(address.value, 'https://changed.test');
+		assert.equal(secret.value, '');
+		assert.ok(details.open && details.isConnected);
+		await act(async () => {
+			setValue.call(address, 'https://draft.test/api/v1');
+			address.dispatchEvent(new window.Event('input', { bubbles: true }));
+		});
+		await reloadAddress('https://remote.test');
+		assert.equal(address.value, 'https://draft.test/api/v1');
+		await reloadAddress('https://draft.test');
+		assert.equal(address.value, 'https://draft.test');
+		await reloadAddress('https://next.test');
+		assert.equal(address.value, 'https://next.test');
+	});
 }
 
 for (const locale of ['en', 'zh', 'ja', 'ko']) {
